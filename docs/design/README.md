@@ -106,3 +106,7 @@ There is no icon set yet. Until one is chosen:
 ## Logo
 
 The **Helix Staff** rune: braided branches weaving around a central `main` spine into a hollow `HEAD` ring, rendered in brushed platinum on an obsidian tile with a subtle platinum rim (part of the Invoke suite alongside Mint for Invoke API and Gold for Invoke DB). Source vector: `crates/app/assets/invoke-git.svg`; Windows multi-size icon: `crates/app/assets/invoke-git.ico`. Set the wordmark "Invoke Git" in Inter 600 in `ink`.
+
+## Welcome screen
+
+The start screen pairs the Helix Staff wordmark and primary repository actions above a unified pinned + recent repository sheet (40px `toolbar` rows, aligned Repository / Branch / Status / Opened columns) and a 28px `row-list` footer showing keyboard hints and the detected git version. Its canvas background uses a procedural 8×8 Bayer ordered dither **Diagonal Sweep** painted strictly in `line` on `bg-app`—zero off-token colours, opacity blends, or external image assets.
