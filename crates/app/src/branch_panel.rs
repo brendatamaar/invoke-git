@@ -898,6 +898,7 @@ impl Render for BranchPanel {
                     .tooltip("Create")
                     .icon(IconName::Plus)
                     .ghost()
+                    .square()
                     .on_click(move |_, _, cx| {
                         toggle_menu.update(cx, |pane, cx| {
                             pane.menu_open = !pane.menu_open;

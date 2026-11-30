@@ -50,6 +50,7 @@ pub struct Button {
     kind: ButtonKind,
     size: ButtonSize,
     full_width: bool,
+    square: bool,
     disabled: bool,
     on_click: Option<ClickHandler>,
 }
@@ -65,6 +66,7 @@ impl Button {
             kind: ButtonKind::Secondary,
             size: ButtonSize::Default,
             full_width: false,
+            square: false,
             disabled: false,
             on_click: None,
         }
@@ -116,6 +118,13 @@ impl Button {
     /// 20px tall (`ROW_DIFF`), tighter padding, small medium label.
     pub fn compact(self) -> Self {
         self.size(ButtonSize::Compact)
+    }
+
+    /// As wide as it is tall, for an icon-only button beside a field that
+    /// should not carry a text button's side padding.
+    pub fn square(mut self) -> Self {
+        self.square = true;
+        self
     }
 
     /// Expands to fill the parent's width (e.g. Commit action or menu row).
@@ -189,6 +198,8 @@ impl RenderOnce for Button {
             .rounded(px(radius));
         button = if self.full_width {
             button.w_full()
+        } else if self.square {
+            button.flex_none().w(px(height)).px(px(0.))
         } else {
             button.flex_none()
         };
