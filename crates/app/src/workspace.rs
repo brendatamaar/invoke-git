@@ -44,7 +44,8 @@ actions!(
         FocusPrev,
         OpenPalette,
         ToggleSearch,
-        ToggleSidebar
+        ToggleSidebar,
+        UndoLast
     ]
 );
 
@@ -598,6 +599,17 @@ impl Workspace {
         route!(NextTab => select_next_tab);
         route!(PreviousTab => select_previous_tab);
         route!(ToggleSidebar => toggle_sidebar);
+        route!(UndoLast => undo_last);
+    }
+
+    /// `Ctrl+Z` outside a text field. With nothing to undo it stays silent
+    /// instead of raising a refusal banner for a stray keypress.
+    fn undo_last(&mut self, cx: &mut Context<Self>) {
+        if let Some(repo) = self.tabs.active_item().cloned()
+            && repo.read(cx).session.read(cx).state.undo.top().is_ok()
+        {
+            repo.update(cx, |view, cx| view.trigger_undo(cx));
+        }
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
