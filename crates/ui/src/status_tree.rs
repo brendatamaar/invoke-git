@@ -14,16 +14,25 @@ use gpui::{
 use invoke_core::{FileChange, StatusSnapshot};
 use tokens::{
     LANE, RADIUS_MD, RADIUS_SM, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_6, SPACE_8,
-    TEXT_BODY, TEXT_BODY_MEDIUM, TEXT_LABEL, TEXT_SMALL,
+    TEXT_BODY, TEXT_BODY_MEDIUM, TEXT_CODE_SMALL, TEXT_LABEL, TEXT_SMALL,
 };
 
 use crate::changes::{Section, letter};
-use crate::components::{Button, Icon, IconName};
+use crate::components::{Button, CheckState, Checkbox, Icon, IconName};
 use crate::convert::hsla;
 use crate::focus;
 use crate::scrollbar::Scrollbar;
 use crate::text::TextStyleExt;
 use crate::theme::ThemeExt;
+
+/// Display mode for the changed files list. Defaults to [`StatusViewMode::File`]
+/// (flat list with muted parent directory hints).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusViewMode {
+    #[default]
+    File,
+    Tree,
+}
 
 /// One row of the tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +170,135 @@ pub fn tree_rows(status: &StatusSnapshot, collapsed: &HashSet<(Section, String)>
     rows
 }
 
+/// Splits a repo-relative path into `(parent_dir, file_name)`.
+pub(crate) fn split_repo_path(path: &str) -> (Option<&str>, &str) {
+    match path.rsplit_once('/') {
+        Some((dir, name)) if !dir.is_empty() => (Some(dir), name),
+        _ => (None, path),
+    }
+}
+
+/// Flat file rows for `status` (`File` mode): staged first (when non-empty),
+/// then unstaged (when non-empty). Every file sits at `depth: 0` with its
+/// basename in `name` and full path in `path`.
+pub fn file_rows(status: &StatusSnapshot) -> Vec<TreeRow> {
+    let mut rows = Vec::new();
+    if status.entries.is_empty() {
+        return rows;
+    }
+    for section in [Section::Staged, Section::Unstaged] {
+        let files: Vec<(&str, &FileChange)> = match section {
+            Section::Staged => status
+                .staged()
+                .map(|(path, change)| (path.0.as_str(), change))
+                .collect(),
+            Section::Unstaged => status
+                .unstaged()
+                .map(|(path, change)| (path.0.as_str(), change))
+                .collect(),
+        };
+        if files.is_empty() {
+            continue;
+        }
+        rows.push(TreeRow::Header {
+            section,
+            count: files.len(),
+        });
+        for (path, change) in files {
+            let (_, name) = split_repo_path(path);
+            rows.push(TreeRow::File {
+                section,
+                path: path.to_owned(),
+                name: name.to_owned(),
+                depth: 0,
+                change: change.clone(),
+            });
+        }
+    }
+    rows
+}
+
+/// Compact folder-grouped rows for `status` (`Tree` mode): collapses deep
+/// single-child folder chains (e.g. `web/src/folio/components`) into one
+/// folder row per leaf directory and omits empty sections.
+pub fn compact_tree_rows(
+    status: &StatusSnapshot,
+    collapsed: &HashSet<(Section, String)>,
+) -> Vec<TreeRow> {
+    let mut rows = Vec::new();
+    if status.entries.is_empty() {
+        return rows;
+    }
+    for section in [Section::Staged, Section::Unstaged] {
+        let files: Vec<(&str, &FileChange)> = match section {
+            Section::Staged => status
+                .staged()
+                .map(|(path, change)| (path.0.as_str(), change))
+                .collect(),
+            Section::Unstaged => status
+                .unstaged()
+                .map(|(path, change)| (path.0.as_str(), change))
+                .collect(),
+        };
+        if files.is_empty() {
+            continue;
+        }
+        rows.push(TreeRow::Header {
+            section,
+            count: files.len(),
+        });
+        let mut dir_order: Vec<&str> = Vec::new();
+        let mut by_dir: HashMap<&str, Vec<(&str, &FileChange)>> = HashMap::new();
+        for (path, change) in files {
+            let (dir, _) = split_repo_path(path);
+            let key = dir.unwrap_or("");
+            if !by_dir.contains_key(key) {
+                dir_order.push(key);
+            }
+            by_dir.entry(key).or_default().push((path, change));
+        }
+        for dir in dir_order {
+            let Some(group) = by_dir.remove(dir) else {
+                continue;
+            };
+            if dir.is_empty() {
+                for (path, change) in group {
+                    rows.push(TreeRow::File {
+                        section,
+                        path: path.to_owned(),
+                        name: path.to_owned(),
+                        depth: 0,
+                        change: change.clone(),
+                    });
+                }
+                continue;
+            }
+            let folded = collapsed.contains(&(section, dir.to_owned()));
+            rows.push(TreeRow::Dir {
+                section,
+                path: dir.to_owned(),
+                name: dir.to_owned(),
+                depth: 0,
+                expanded: !folded,
+                files: group.len(),
+            });
+            if !folded {
+                for (path, change) in group {
+                    let (_, name) = split_repo_path(path);
+                    rows.push(TreeRow::File {
+                        section,
+                        path: path.to_owned(),
+                        name: name.to_owned(),
+                        depth: 1,
+                        change: change.clone(),
+                    });
+                }
+            }
+        }
+    }
+    rows
+}
+
 type OnAction = Rc<dyn Fn(TreeAction, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -169,6 +307,7 @@ pub struct StatusTree {
     selected: Option<(Section, SharedString)>,
     empty_title: Option<SharedString>,
     empty_hint: Option<SharedString>,
+    flat_hints: bool,
     on_action: OnAction,
 }
 
@@ -183,8 +322,15 @@ impl StatusTree {
             selected,
             empty_title: None,
             empty_hint: None,
+            flat_hints: false,
             on_action: Rc::new(on_action),
         }
+    }
+
+    /// Shows the muted parent directory path beside each filename (used in `File` mode).
+    pub fn flat_hints(mut self, flat_hints: bool) -> Self {
+        self.flat_hints = flat_hints;
+        self
     }
 
     /// Custom heading shown when the tree has no visible rows.
@@ -255,6 +401,7 @@ impl RenderOnce for StatusTree {
             .clone();
         let count = self.rows.len();
         let rows = self.rows.clone();
+        let flat_hints = self.flat_hints;
         let (selected, on_action) = (self.selected, self.on_action);
         let list = uniform_list("status-tree", count, move |range, window, cx| {
             let p = cx.palette();
@@ -277,12 +424,28 @@ impl RenderOnce for StatusTree {
                             .px(px(SPACE_2))
                             .child(
                                 div()
+                                    .flex()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .truncate()
-                                    .text_style(&TEXT_LABEL, cx)
-                                    .text_color(hsla(p.ink_muted))
-                                    .child(format!("{title} · {count}")),
+                                    .items_center()
+                                    .gap(px(SPACE_2))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_style(&TEXT_LABEL, cx)
+                                            .text_color(hsla(p.ink_faint))
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .px(px(SPACE_1))
+                                            .rounded(px(RADIUS_SM))
+                                            .bg(hsla(p.bg_raised))
+                                            .text_style(&TEXT_SMALL, cx)
+                                            .text_color(hsla(p.ink_muted))
+                                            .child(count.to_string()),
+                                    ),
                             )
                             .child({
                                 let discard = on_action.clone();
@@ -293,7 +456,8 @@ impl RenderOnce for StatusTree {
                                     .gap(px(SPACE_1))
                                     .children((section == Section::Unstaged && count > 0).then(
                                         || {
-                                            Button::new(("tree-discard-all", index), "Discard all")
+                                            Button::new(("tree-discard-all", index), "")
+                                                .tooltip("Discard all unstaged changes")
                                                 .icon(IconName::Trash)
                                                 .danger_ghost()
                                                 .compact()
@@ -334,14 +498,16 @@ impl RenderOnce for StatusTree {
                         let handle = focus::handle(&id, window, cx);
                         let hover = hsla(p.bg_hover);
                         div()
+                            .group("tree-dir")
                             .relative()
                             .flex()
                             .items_center()
-                            .gap(px(SPACE_2))
+                            .gap(px(SPACE_1))
                             .h(px(ROW_LIST))
-                            .pl(px(SPACE_2 + *depth as f32 * SPACE_3))
-                            .pr(px(SPACE_2))
+                            .pl(px(SPACE_1 + *depth as f32 * SPACE_3))
+                            .pr(px(SPACE_1))
                             .rounded(px(RADIUS_MD))
+                            .hover(move |style| style.bg(hover))
                             .child(
                                 div()
                                     .id(id)
@@ -354,15 +520,15 @@ impl RenderOnce for StatusTree {
                                     .tab_stop(true)
                                     .flex()
                                     .items_center()
-                                    .gap(px(SPACE_2))
+                                    .gap(px(SPACE_1))
                                     .flex_1()
                                     .min_w(px(0.))
                                     .h_full()
+                                    .px(px(SPACE_1))
                                     .rounded(px(RADIUS_MD))
-                                    .text_style(&TEXT_BODY, cx)
+                                    .text_style(&TEXT_CODE_SMALL, cx)
                                     .text_color(hsla(p.ink_muted))
                                     .cursor_pointer()
-                                    .hover(move |style| style.bg(hover))
                                     .focus_visible(move |style| focus::ring(style, ring))
                                     .on_click(move |_, window, cx| {
                                         fold(
@@ -374,11 +540,15 @@ impl RenderOnce for StatusTree {
                                             cx,
                                         )
                                     })
-                                    .child(div().flex_none().w(px(SPACE_3)).child(if *expanded {
-                                        "▾"
-                                    } else {
-                                        "▸"
-                                    }))
+                                    .child(
+                                        Icon::new(if *expanded {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
+                                        })
+                                        .small()
+                                        .color(p.ink_faint),
+                                    )
                                     .child(
                                         div().flex_1().min_w(px(0.)).truncate().child(name.clone()),
                                     )
@@ -391,20 +561,26 @@ impl RenderOnce for StatusTree {
                                     ),
                             )
                             .child(
-                                Button::new(("tree-dir-stage", index), verb)
-                                    .tooltip(tooltip)
-                                    .compact()
-                                    .ghost()
-                                    .on_click(move |_, window, cx| {
-                                        toggle(
-                                            TreeAction::ToggleDir {
-                                                section,
-                                                dir: toggle_path.clone(),
-                                            },
-                                            window,
-                                            cx,
-                                        )
-                                    }),
+                                div()
+                                    .flex_none()
+                                    .opacity(0.)
+                                    .group_hover("tree-dir", |style| style.opacity(1.))
+                                    .child(
+                                        Button::new(("tree-dir-stage", index), verb)
+                                            .tooltip(tooltip)
+                                            .compact()
+                                            .ghost()
+                                            .on_click(move |_, window, cx| {
+                                                toggle(
+                                                    TreeAction::ToggleDir {
+                                                        section,
+                                                        dir: toggle_path.clone(),
+                                                    },
+                                                    window,
+                                                    cx,
+                                                )
+                                            }),
+                                    ),
                             )
                             .into_any_element()
                     }
@@ -419,11 +595,7 @@ impl RenderOnce for StatusTree {
                         let chosen = selected.as_ref().is_some_and(|(s, selected)| {
                             *s == section && selected.as_ref() == path
                         });
-                        let verb = match section {
-                            Section::Staged => "Unstage",
-                            Section::Unstaged => "Stage",
-                        };
-                        let tooltip = format!("{verb} file: {path}");
+                        let is_staged = section == Section::Staged;
 
                         let (select, toggle) = (on_action.clone(), on_action.clone());
                         let (select_path, toggle_path) = (path.clone(), path.clone());
@@ -435,6 +607,9 @@ impl RenderOnce for StatusTree {
                             FileChange::Deleted => p.remove_ink,
                             FileChange::Renamed { .. } => p.accent,
                         };
+                        let dir_hint = flat_hints
+                            .then(|| split_repo_path(&path).0.map(str::to_owned))
+                            .flatten();
                         let hover = hsla(p.bg_hover);
                         let row = div()
                             .relative()
@@ -442,9 +617,30 @@ impl RenderOnce for StatusTree {
                             .items_center()
                             .gap(px(SPACE_2))
                             .h(px(ROW_LIST))
-                            .pl(px(SPACE_2 + SPACE_3 + SPACE_2 + *depth as f32 * SPACE_3))
+                            .pl(px(SPACE_2 + *depth as f32 * SPACE_3))
                             .pr(px(SPACE_2))
                             .rounded(px(RADIUS_MD))
+                            .child(
+                                Checkbox::new(
+                                    ("tree-file-check", index),
+                                    if is_staged {
+                                        CheckState::Checked
+                                    } else {
+                                        CheckState::Unchecked
+                                    },
+                                )
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    toggle(
+                                        TreeAction::ToggleFile {
+                                            section,
+                                            path: toggle_path.clone(),
+                                        },
+                                        window,
+                                        cx,
+                                    )
+                                }),
+                            )
                             .child(
                                 div()
                                     .id(id)
@@ -459,7 +655,14 @@ impl RenderOnce for StatusTree {
                                     .min_w(px(0.))
                                     .h_full()
                                     .rounded(px(RADIUS_MD))
-                                    .text_style(&TEXT_BODY, cx)
+                                    .text_style(
+                                        if chosen {
+                                            &TEXT_BODY_MEDIUM
+                                        } else {
+                                            &TEXT_BODY
+                                        },
+                                        cx,
+                                    )
                                     .text_color(hsla(p.ink))
                                     .cursor_pointer()
                                     .focus_visible(move |style| focus::ring(style, ring))
@@ -483,24 +686,30 @@ impl RenderOnce for StatusTree {
                                             .child(letter(change)),
                                     )
                                     .child(
-                                        div().flex_1().min_w(px(0.)).truncate().child(name.clone()),
+                                        div()
+                                            .flex()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .items_baseline()
+                                            .gap(px(SPACE_2))
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .max_w(px(SIDEBAR))
+                                                    .truncate()
+                                                    .child(name.clone()),
+                                            )
+                                            .children(dir_hint.map(|dir| {
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.))
+                                                    .truncate()
+                                                    .text_style(&TEXT_SMALL, cx)
+                                                    .text_color(hsla(p.ink_faint))
+                                                    .child(dir)
+                                            })),
                                     ),
-                            )
-                            .child(
-                                Button::new(("tree-file-stage", index), verb)
-                                    .tooltip(tooltip)
-                                    .compact()
-                                    .ghost()
-                                    .on_click(move |_, window, cx| {
-                                        toggle(
-                                            TreeAction::ToggleFile {
-                                                section,
-                                                path: toggle_path.clone(),
-                                            },
-                                            window,
-                                            cx,
-                                        )
-                                    }),
                             );
                         if chosen {
                             row.bg(hsla(p.bg_raised))
@@ -640,6 +849,55 @@ mod tests {
         assert!(tree_rows(&StatusSnapshot::default(), &HashSet::new()).is_empty());
     }
 
+    #[test]
+    fn file_rows_defaults_flat_and_omits_empty_sections() {
+        assert_eq!(StatusViewMode::default(), StatusViewMode::File);
+        let snapshot = StatusSnapshot::from_entries([
+            entry("web/src/Hero.astro", false),
+            entry("server/routes/admin.ts", true),
+        ]);
+        let rows = file_rows(&snapshot);
+        assert_eq!(
+            names(&rows),
+            vec!["# Staged 1", "admin.ts", "# Unstaged 1", "Hero.astro"]
+        );
+        let only_unstaged = status(&["a/b/c.rs"], false);
+        assert_eq!(
+            names(&file_rows(&only_unstaged)),
+            vec!["# Unstaged 1", "c.rs"]
+        );
+        assert!(file_rows(&StatusSnapshot::default()).is_empty());
+    }
+
+    #[test]
+    fn compact_tree_collapses_folder_chains_into_leaf_groups() {
+        let rows = compact_tree_rows(
+            &status(
+                &[
+                    "README.md",
+                    "web/src/folio/Hero.astro",
+                    "web/src/folio/Home.astro",
+                ],
+                false,
+            ),
+            &HashSet::new(),
+        );
+        assert_eq!(
+            names(&rows),
+            vec![
+                "# Unstaged 3",
+                "README.md",
+                "web/src/folio/ 2",
+                "  Hero.astro",
+                "  Home.astro",
+            ]
+        );
+        let mut collapsed = HashSet::new();
+        collapsed.insert((Section::Unstaged, "web/src/folio".to_owned()));
+        let folded = compact_tree_rows(&status(&["web/src/folio/Hero.astro"], false), &collapsed);
+        assert_eq!(names(&folded), vec!["# Unstaged 1", "web/src/folio/ +1"]);
+    }
+
     fn path() -> impl Strategy<Value = String> {
         proptest::collection::vec(
             prop_oneof![Just("a"), Just("b"), Just("c.rs"), Just("d")],
@@ -701,6 +959,36 @@ mod tests {
             for p in &paths {
                 let hidden = p.starts_with(&format!("{fold}/"));
                 prop_assert_eq!(shown.contains(p.as_str()), !hidden, "{}", p);
+            }
+        }
+
+        /// Flat `file_rows` and unfolded `compact_tree_rows` list every file exactly once.
+        #[test]
+        fn file_and_compact_rows_list_every_file_once(
+            paths in proptest::collection::btree_set(path(), 1..14),
+        ) {
+            let paths: Vec<String> = paths.into_iter().collect();
+            prop_assume!(!paths.iter().any(|p| paths.iter().any(|q| q.starts_with(&format!("{p}/")))));
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let snap = status(&refs, false);
+
+            let flat = file_rows(&snap);
+            let flat_files: Vec<&str> = flat
+                .iter()
+                .filter_map(|r| match r { TreeRow::File { path, .. } => Some(path.as_str()), _ => None })
+                .collect();
+            prop_assert_eq!(flat_files.len(), paths.len());
+            let has_dirs = flat.iter().any(|r| matches!(r, TreeRow::Dir { .. }));
+            prop_assert!(!has_dirs);
+
+            let compact = compact_tree_rows(&snap, &HashSet::new());
+            let compact_files: HashSet<&str> = compact
+                .iter()
+                .filter_map(|r| match r { TreeRow::File { path, .. } => Some(path.as_str()), _ => None })
+                .collect();
+            prop_assert_eq!(compact_files.len(), paths.len());
+            for p in &paths {
+                prop_assert!(compact_files.contains(p.as_str()));
             }
         }
     }

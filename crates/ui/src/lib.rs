@@ -55,7 +55,9 @@ pub use resize::{ResizeEdge, ResizeHandle};
 pub use sidebar::{
     SideAction, SideRow, Sidebar, filter_and_collapse_rows, section_counts, sidebar_rows,
 };
-pub use status_tree::{StatusTree, TreeAction, TreeRow, tree_rows};
+pub use status_tree::{
+    StatusTree, StatusViewMode, TreeAction, TreeRow, compact_tree_rows, file_rows, tree_rows,
+};
 pub use summary::{RepoSummary, Summary};
 pub use tabs::{TabBar, TabItem};
 pub use text::TextStyleExt;

@@ -11,6 +11,7 @@ pub enum Loaded {
     Diff(Box<DiffData>),
     /// A file whose whole-file actions are available without a text diff.
     FileMessage {
+        path: String,
         text: String,
         mode: StageMode,
     },
@@ -94,12 +95,17 @@ pub fn load(paths: &RepoPaths, path: &RepoPath, section: Section) -> Loaded {
                     Loaded::Message(format!("{}. {text}", lfs.summary))
                 } else {
                     Loaded::FileMessage {
+                        path: path.0.clone(),
                         text: format!("{}. {text}", lfs.summary),
                         mode,
                     }
                 }
             } else {
-                Loaded::FileMessage { text, mode }
+                Loaded::FileMessage {
+                    path: path.0.clone(),
+                    text,
+                    mode,
+                }
             }
         }
         Err(InputsError::Read(error)) => {

@@ -109,6 +109,39 @@ pub fn hunk_header(hunk: &Hunk) -> String {
     text
 }
 
+/// Human-readable line range label for a hunk header (`Lines 29–39`, `Line 42`).
+pub fn hunk_line_label(hunk: &Hunk) -> String {
+    let (start, len) = if hunk.new_len > 0 {
+        (hunk.new_start, hunk.new_len)
+    } else {
+        (hunk.old_start, hunk.old_len)
+    };
+    let mut text = match len {
+        0 => "Changes".to_owned(),
+        1 => format!("Line {start}"),
+        _ => format!("Lines {start}–{}", start.saturating_add(len - 1)),
+    };
+    if let Some(header) = &hunk.header {
+        text.push_str(" · ");
+        text.push_str(header);
+    }
+    text
+}
+
+/// Count of `(added, removed)` lines inside a single hunk.
+pub fn hunk_stats(hunk: &Hunk) -> (usize, usize) {
+    let mut added = 0;
+    let mut removed = 0;
+    for line in &hunk.lines {
+        match line.kind {
+            LineKind::Added => added += 1,
+            LineKind::Removed => removed += 1,
+            LineKind::Context => {}
+        }
+    }
+    (added, removed)
+}
+
 /// The text a cell shows for `line`.
 pub fn line_text<'a>(diff: &'a TextDiff, line: &DiffLine) -> &'a str {
     diff.line_text(line)
@@ -204,7 +237,33 @@ mod tests {
         .prop_map(|lines| lines.iter().map(|l| format!("{l}\n")).collect())
     }
 
+    #[test]
+    fn hunk_line_label_and_stats_read_clearly() {
+        let diff = diff_text("a\nb\nc\n", "a\nB\nc\nd\n", &DiffOptions::default());
+        let hunk = &diff.hunks[0];
+        assert_eq!(hunk_line_label(hunk), "Lines 1–4");
+        assert_eq!(hunk_stats(hunk), (2, 1));
+    }
+
     proptest! {
+        #[test]
+        fn hunk_line_label_is_never_empty_and_stats_match_line_kinds(
+            old in prop::collection::vec("[a-z]{0,8}", 0..16),
+            new in prop::collection::vec("[a-z]{0,8}", 0..16),
+        ) {
+            let old_s = old.join("\n");
+            let new_s = new.join("\n");
+            let diff = diff_text(old_s, new_s, &DiffOptions::default());
+            for hunk in &diff.hunks {
+                prop_assert!(!hunk_line_label(hunk).is_empty());
+                let (add, rem) = hunk_stats(hunk);
+                let expected_add = hunk.lines.iter().filter(|l| l.kind == LineKind::Added).count();
+                let expected_rem = hunk.lines.iter().filter(|l| l.kind == LineKind::Removed).count();
+                prop_assert_eq!(add, expected_add);
+                prop_assert_eq!(rem, expected_rem);
+            }
+        }
+
         /// Unified: every diff line is one row, in order, and each hunk has a header.
         #[test]
         fn unified_shows_every_line_once_in_order(old in text(), new in text(), context in 0u32..4) {

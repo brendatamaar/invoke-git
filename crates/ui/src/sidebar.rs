@@ -416,7 +416,7 @@ fn row_menu_trigger(
     let handle = focus::handle(&id, window, cx);
     let hover_bg = hsla(p.bg_raised);
     let hover_ink = hsla(p.ink);
-    let button = div()
+    let mut button = div()
         .id(id)
         .track_focus(&handle)
         .tab_stop(true)
@@ -430,7 +430,7 @@ fn row_menu_trigger(
         .text_color(hsla(if open { p.ink } else { p.ink_muted }))
         .cursor_pointer()
         .hover(move |style| style.bg(hover_bg).text_color(hover_ink))
-        .focus_visible(move |style| focus::inset_ring(style, ring))
+        .focus_visible(move |style| focus::inset_ring(style, ring).opacity(1.))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             open_state.update(cx, |slot, cx| {
@@ -443,6 +443,11 @@ fn row_menu_trigger(
             });
         })
         .child("···");
+    if !open {
+        button = button
+            .opacity(0.)
+            .group_hover("side-row", |style| style.opacity(1.));
+    }
     (handle, button)
 }
 
@@ -543,6 +548,7 @@ impl RenderOnce for Sidebar {
                             });
                             div()
                                 .id(header_id)
+                                .group("side-header")
                                 .track_focus(&handle)
                                 .tab_stop(true)
                                 .flex()
@@ -572,10 +578,16 @@ impl RenderOnce for Sidebar {
                                         .min_w(px(0.))
                                         .truncate()
                                         .text_style(&TEXT_LABEL, cx)
-                                        .text_color(hsla(p.ink_muted))
+                                        .text_color(hsla(p.ink_faint))
                                         .child(label_text),
                                 )
-                                .children(action_button)
+                                .children(action_button.map(|btn| {
+                                    div()
+                                        .flex_none()
+                                        .opacity(0.)
+                                        .group_hover("side-header", |style| style.opacity(1.))
+                                        .child(btn)
+                                }))
                                 .into_any_element()
                         }
                         SideRow::Local {
@@ -610,20 +622,6 @@ impl RenderOnce for Sidebar {
                                     });
                             if is_open {
                                 row = row.bg(hover);
-                            } else if is_current {
-                                row = row.bg(hsla(p.bg_raised));
-                            }
-                            if is_current {
-                                row = row.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(0.))
-                                        .top(px(SPACE_1))
-                                        .bottom(px(SPACE_1))
-                                        .w(px(focus::ACCENT_BAR_W))
-                                        .rounded(px(RADIUS_SM))
-                                        .bg(hsla(p.accent)),
-                                );
                             }
                             let mut name_cell = div()
                                 .flex_1()
@@ -631,18 +629,23 @@ impl RenderOnce for Sidebar {
                                 .truncate()
                                 .group_hover("side-row", |style| style.pr(px(ROW_ACTIONS_W)))
                                 .font_weight(FontWeight(if is_current { 600.0 } else { 400.0 }))
-                                .text_color(hsla(p.ink))
+                                .text_color(hsla(if is_current { p.ink } else { p.ink_muted }))
                                 .child(name.clone());
                             if is_open {
                                 name_cell = name_cell.pr(px(ROW_ACTIONS_W));
                             }
                             row = row.child(dot).child(name_cell);
                             if let Some(text) = tracking {
+                                let has_delta = text != "↑0 ↓0";
                                 row = row.child(
                                     div()
                                         .flex_none()
                                         .text_style(&TEXT_SMALL, cx)
-                                        .text_color(hsla(p.ink_muted))
+                                        .text_color(hsla(if is_current && has_delta {
+                                            p.accent
+                                        } else {
+                                            p.ink_faint
+                                        }))
                                         .child(text.clone()),
                                 );
                             }
@@ -763,16 +766,21 @@ impl RenderOnce for Sidebar {
                             if is_open {
                                 row = row.bg(hover);
                             }
+                            let short_name = name
+                                .split_once('/')
+                                .map_or(name.as_str(), |(_, rest)| rest)
+                                .to_owned();
                             let mut label_cell = div()
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
                                 .group_hover("side-row", |style| style.pr(px(REMOTE_ACTIONS_W)))
-                                .child(name.clone());
+                                .child(short_name);
                             if is_open {
                                 label_cell = label_cell.pr(px(REMOTE_ACTIONS_W));
                             }
-                            row.child(label_cell)
+                            row.child(Icon::new(IconName::Branch).small().color(p.ink_faint))
+                                .child(label_cell)
                                 .child(menu_trigger)
                                 .child(actions)
                                 .into_any_element()

@@ -8,22 +8,24 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AppContext, Context, ElementId, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px,
 };
 use invoke_core::{
     BranchName, Event, FileChange, Notice, OpId, Phase, PullMode, ReadId, RebasePause, RebaseState,
     RepoPath, Snapshot, StatusSnapshot,
 };
 use tokens::{
-    DIALOG, ROW_DIFF, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_8,
-    TEXT_CODE_SMALL, TEXT_SMALL,
+    DIALOG, RADIUS_LG, RADIUS_MD, RADIUS_SM, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
+    SPACE_6, SPACE_8, TEXT_BODY_MEDIUM, TEXT_CODE_SMALL, TEXT_SMALL, TOOLBAR,
 };
 use ui::convert::hsla;
 use ui::{
-    Banner, BannerKind, Button, DiffContent, DiffEvent, DiffView, EditorEvent, IconName, NavTab,
-    NavTabs, RepoSummary, ResizeEdge, ResizeHandle, Section, StatusTree, Summary, TextEditor,
-    TextStyleExt, ThemeExt, TreeAction, TreeRow, diff_view, tree_rows,
+    Banner, BannerKind, Button, DiffContent, DiffEvent, DiffView, Divider, EditorEvent, Icon,
+    IconName, Pill, ResizeEdge, ResizeHandle, Section, Segmented, StatusTree, StatusViewMode,
+    Summary, TextEditor, TextStyleExt, ThemeExt, TreeAction, TreeRow, compact_tree_rows, diff_view,
+    file_rows, focus,
 };
 
 use crate::branch_panel::{BranchPanel, BranchPanelEvent};
@@ -133,6 +135,8 @@ pub struct RepoView {
     request: u64,
     sidebar_w: f32,
     changes_w: f32,
+    sidebar_collapsed: bool,
+    status_mode: StatusViewMode,
 }
 
 fn has(status: &StatusSnapshot, section: Section, path: &RepoPath) -> bool {
@@ -232,6 +236,11 @@ impl RepoView {
 
     pub fn open_review(&mut self, cx: &mut Context<Self>) {
         self.show(Page::Review, cx);
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
     }
 
     pub fn find_in_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -423,8 +432,12 @@ impl RepoView {
                 history.set_detail_width(state.details, cx)
             });
         }
-        let changes_filter =
-            cx.new(|cx| TextEditor::new("Filter changed files…", 1, cx).single_line());
+        let changes_filter = cx.new(|cx| {
+            TextEditor::new("Filter files…", 1, cx)
+                .single_line()
+                .leading_icon(IconName::Search)
+                .subtle()
+        });
         cx.subscribe(&changes_filter, |_, _, _: &EditorEvent, cx| cx.notify())
             .detach();
         let reflog = cx.new(|cx| ReflogPane::new(session.clone(), cx));
@@ -561,6 +574,8 @@ impl RepoView {
             changes_w: saved_ui.as_ref().map_or(CHANGES_W, |state| {
                 state.changes.clamp(CHANGES_MIN, CHANGES_MAX)
             }),
+            sidebar_collapsed: false,
+            status_mode: StatusViewMode::default(),
         }
     }
 
@@ -803,10 +818,11 @@ impl RepoView {
                             });
                             None
                         }
-                        Loaded::FileMessage { text, mode } => {
+                        Loaded::FileMessage { path, text, mode } => {
                             this.diff.update(cx, |diff, cx| {
                                 diff.set_content(
                                     DiffContent::FileMessage {
+                                        path: path.into(),
                                         text: text.into(),
                                         mode,
                                     },
@@ -856,6 +872,10 @@ impl RepoView {
             return;
         };
         let (part, discard) = match event {
+            DiffEvent::ToggleFile => {
+                self.enqueue(vec![(section, path)], cx);
+                return;
+            }
             DiffEvent::Hunk { hunk } => (Part::Hunk(*hunk), false),
             DiffEvent::Lines { hunk, lines } => (
                 Part::Lines {
@@ -1075,41 +1095,41 @@ impl RepoView {
 }
 
 impl Render for RepoView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
+        let ring = focus::ring_color(cx);
+        let commit_ready = self.page == Page::Changes && self.commit.read(cx).is_ready(cx);
+        self.sync_buttons
+            .update(cx, |sync, _| sync.set_suppress_primary(commit_ready));
+
         let session = self.session.read(cx);
         let repo_path = session.discovered.paths.workdir.display().to_string();
         let summary_state = Summary::of(&session.state);
         let changes_badge = summary_state.badge();
-        let changes_summary = summary_state.changes();
         let summary_reading = summary_state.reading;
-        let repo = &session.discovered;
-        let name = crate::paths::title(&repo.paths.workdir);
-        let identity = if repo.paths.git_dir != repo.common_dir {
-            format!("{name} · Worktree")
-        } else {
-            name
-        };
-        let mut summary = RepoSummary::new(summary_state, repo_path.clone()).repository(identity);
+        let head_label = summary_state.head.clone();
+        let compact_tracking = summary_state.compact_tracking();
+        let phase_warning = summary_state.phase.clone();
+        let summary_stale = summary_state.stale;
+        let watch_error = session.watch_error.clone();
         let has_rebase_banner = session
             .state
             .snapshot
             .disk()
             .is_some_and(|disk| matches!(disk.phase, Phase::Rebasing { .. }));
-        if matches!(self.page, Page::Conflicts | Page::Rebase) || has_rebase_banner {
-            summary = summary.without_phase();
-        }
-        if let Some(error) = &session.watch_error {
-            summary = summary.warning(format!(
-                "Changes made outside Invoke Git will not show up on their own ({error}). Press F5 to refresh."
-            ));
-        }
+        let show_phase_banner = !matches!(self.page, Page::Conflicts | Page::Rebase)
+            && !has_rebase_banner
+            && phase_warning.is_some();
         let filtering = !self.changes_filter.read(cx).text().trim().is_empty();
+        let status_mode = self.status_mode;
         let rows: Vec<TreeRow> = match &session.state.snapshot {
-            Snapshot::Read { disk, .. } => tree_rows(
-                &self.filtered_status(disk.status.clone(), cx),
-                &self.collapsed,
-            ),
+            Snapshot::Read { disk, .. } => {
+                let filtered = self.filtered_status(disk.status.clone(), cx);
+                match status_mode {
+                    StatusViewMode::File => file_rows(&filtered),
+                    StatusViewMode::Tree => compact_tree_rows(&filtered, &self.collapsed),
+                }
+            }
             Snapshot::NotRead => Vec::new(),
         };
         let undo_label = session
@@ -1137,7 +1157,6 @@ impl Render for RepoView {
             .as_ref()
             .map(|(section, path)| (*section, path.0.clone().into()));
         let this = cx.entity();
-        let switch = cx.entity();
         let undo = cx.entity();
         let dismiss = cx.entity();
         let show_rebase_tab = self.page == Page::Rebase
@@ -1149,40 +1168,86 @@ impl Render for RepoView {
                     | RebaseState::Running { .. }
                     | RebaseState::Reading { .. }
             );
-        let repo_tab = {
-            let mut t = NavTab::new("Changes").icon(IconName::Changes);
-            if !changes_badge.is_empty() {
-                t = t.badge(changes_badge);
-            }
-            t
+        let page_title = match self.page {
+            Page::Changes => "Changes",
+            Page::History => "History",
+            Page::Reflog => "Reflog",
+            Page::PullRequests => "Pull requests",
+            Page::Review => "Review & push",
+            Page::Conflicts => "Conflicts",
+            Page::Rebase => "Rebase",
+            Page::FileInsights => "File insights",
         };
-        let nav_tabs = vec![
-            repo_tab,
-            NavTab::new("History").icon(IconName::History),
-            NavTab::new("Pull Requests").icon(IconName::PullRequest),
-        ];
-        let nav_targets = [Page::Changes, Page::History, Page::PullRequests];
-        let active_nav = nav_targets
-            .iter()
-            .position(|page| *page == self.page)
-            .unwrap_or(usize::MAX);
-        let page_switch = NavTabs::new("repo-nav", nav_tabs, active_nav, move |index, _, cx| {
-            if let Some(&target) = nav_targets.get(index) {
-                switch.update(cx, |view, cx| view.show(target, cx));
-            }
-        });
+        let can_show_sidebar = !matches!(self.page, Page::Review | Page::Conflicts | Page::Rebase);
+        let sidebar_visible = can_show_sidebar && !self.sidebar_collapsed;
 
+        // Single unified contextual header inside the elevated workspace sheet.
+        let toggle_sidebar = cx.entity();
         let open_conflicts = cx.entity();
         let open_rebase = cx.entity();
         let back_reflog = cx.entity();
-        let controls = div()
+        let view_header = div()
             .flex()
             .flex_wrap()
-            .flex_1()
-            .min_w(px(0.))
+            .flex_none()
             .items_center()
             .gap(px(SPACE_2))
-            .child(page_switch)
+            .min_h(px(TOOLBAR))
+            .w_full()
+            .px(px(SPACE_3))
+            .py(px(SPACE_1))
+            .bg(hsla(p.bg_panel))
+            .border_b_1()
+            .border_color(hsla(p.line))
+            .children(can_show_sidebar.then(|| {
+                Button::new("toggle-sidebar", "")
+                    .tooltip("Toggle sidebar (Ctrl+B)")
+                    .icon(IconName::PanelLeft)
+                    .ghost()
+                    .compact()
+                    .on_click(move |_, _, cx| {
+                        toggle_sidebar.update(cx, |view, cx| view.toggle_sidebar(cx));
+                    })
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_style(&TEXT_BODY_MEDIUM, cx)
+                    .font_weight(FontWeight(600.0))
+                    .text_color(hsla(p.ink))
+                    .child(page_title),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_style(&TEXT_SMALL, cx)
+                    .text_color(hsla(p.ink_faint))
+                    .child("/"),
+            )
+            .child(if summary_reading {
+                div()
+                    .flex_none()
+                    .text_style(&TEXT_SMALL, cx)
+                    .text_color(hsla(p.ink_muted))
+                    .child("Reading repository…")
+            } else {
+                div()
+                    .flex()
+                    .min_w(px(0.))
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .overflow_hidden()
+                    .child(Icon::new(IconName::Branch).small().color(p.accent))
+                    .child(Pill::new(head_label).compact().max_w(SIDEBAR))
+                    .children(compact_tracking.map(|tracking| {
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_style(&TEXT_CODE_SMALL, cx)
+                            .text_color(hsla(p.ink_muted))
+                            .child(tracking)
+                    }))
+            })
             .children((self.page == Page::Reflog).then(|| {
                 Button::new("reflog-back-workspace", "← Back to History")
                     .ghost()
@@ -1211,12 +1276,31 @@ impl Render for RepoView {
                         open_rebase.update(cx, |view, cx| view.show(Page::Rebase, cx));
                     })
             }))
-            .child(div().flex_1())
+            .child(div().flex_1().min_w(px(SPACE_2)))
             .children((self.page != Page::Review).then(|| self.sync_buttons.clone()));
-        summary = summary.control(controls);
 
         let mut banners = div().flex().flex_col().flex_none().gap(px(SPACE_2));
         let mut any = false;
+        if show_phase_banner && let Some(phase) = phase_warning {
+            banners = banners.child(Banner::new(BannerKind::Warning, phase));
+            any = true;
+        }
+        if let Some(error) = watch_error {
+            banners = banners.child(Banner::new(
+                BannerKind::Warning,
+                format!(
+                    "Changes made outside Invoke Git will not show up on their own ({error}). Press F5 to refresh."
+                ),
+            ));
+            any = true;
+        }
+        if summary_stale {
+            banners = banners.child(Banner::new(
+                BannerKind::Error,
+                "The last read failed. What you see may be out of date.",
+            ));
+            any = true;
+        }
         if !matches!(self.page, Page::Conflicts | Page::Rebase)
             && let Some(disk) = session.state.snapshot.disk()
             && let Phase::Rebasing {
@@ -1406,6 +1490,7 @@ impl Render for RepoView {
                 Page::Changes => {
                     let resize_changes = cx.entity();
                     let clear_filter = cx.entity();
+                    let switch_mode = cx.entity();
                     div()
                         .flex()
                         .flex_1()
@@ -1423,9 +1508,10 @@ impl Render for RepoView {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(SPACE_1))
-                                        .px(px(SPACE_2))
-                                        .pt(px(SPACE_2))
+                                        .gap(px(SPACE_2))
+                                        .p(px(SPACE_2))
+                                        .border_b_1()
+                                        .border_color(hsla(p.line))
                                         .child(
                                             div()
                                                 .flex_1()
@@ -1433,7 +1519,9 @@ impl Render for RepoView {
                                                 .child(self.changes_filter.clone()),
                                         )
                                         .children(filtering.then(|| {
-                                            Button::new("clear-changes-filter", "Clear")
+                                            Button::new("clear-changes-filter", "")
+                                                .tooltip("Clear filter")
+                                                .icon(IconName::Close)
                                                 .ghost()
                                                 .compact()
                                                 .on_click(move |_, _, cx| {
@@ -1444,13 +1532,35 @@ impl Render for RepoView {
                                                             });
                                                     });
                                                 })
-                                        })),
+                                        }))
+                                        .child(Segmented::new(
+                                            "status-view-mode",
+                                            vec!["File".into(), "Tree".into()],
+                                            match status_mode {
+                                                StatusViewMode::File => 0,
+                                                StatusViewMode::Tree => 1,
+                                            },
+                                            move |index, _, cx| {
+                                                switch_mode.update(cx, |view, cx| {
+                                                    let next = if index == 0 {
+                                                        StatusViewMode::File
+                                                    } else {
+                                                        StatusViewMode::Tree
+                                                    };
+                                                    if view.status_mode != next {
+                                                        view.status_mode = next;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            },
+                                        )),
                                 )
                                 .child(
-                                    div().flex().flex_1().min_h(px(0.)).pt(px(SPACE_2)).child(
+                                    div().flex().flex_1().min_h(px(0.)).py(px(SPACE_1)).child(
                                         StatusTree::new(rows, selected, move |action, _, cx| {
                                             this.update(cx, |this, cx| this.tree_action(action, cx))
                                         })
+                                        .flat_hints(status_mode == StatusViewMode::File)
                                         .empty_title(if summary_reading {
                                             "Loading changes"
                                         } else if filtering {
@@ -1494,12 +1604,149 @@ impl Render for RepoView {
                 }
             }
             .min_w(px(0.));
+
+        // Quiet left navigation & refs rail on bg-app (Linear workspace pattern).
+        let nav_items: [(Page, &str, IconName, Option<String>); 3] = [
+            (
+                Page::Changes,
+                "Changes",
+                IconName::Changes,
+                (!changes_badge.is_empty()).then_some(changes_badge),
+            ),
+            (Page::History, "History", IconName::History, None),
+            (
+                Page::PullRequests,
+                "Pull requests",
+                IconName::PullRequest,
+                None,
+            ),
+        ];
+        let mut nav_list = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(SPACE_1 / 2.0))
+            .px(px(SPACE_2))
+            .pt(px(SPACE_1));
+        for (index, (target, label, icon, badge)) in nav_items.into_iter().enumerate() {
+            let active = self.page == target;
+            let switch = cx.entity();
+            let id = ElementId::from(("repo-rail-nav", index));
+            let handle = focus::handle(&id, window, cx);
+            let hover_bg = hsla(p.bg_hover);
+            let hover_ink = hsla(p.ink);
+            let mut item = div()
+                .id(id)
+                .role(Role::Tab)
+                .aria_selected(active)
+                .track_focus(&handle)
+                .tab_stop(true)
+                .flex()
+                .items_center()
+                .gap(px(SPACE_2))
+                .h(px(ROW_LIST))
+                .px(px(SPACE_2))
+                .rounded(px(RADIUS_MD))
+                .text_style(&TEXT_BODY_MEDIUM, cx)
+                .text_color(hsla(if active { p.ink } else { p.ink_muted }))
+                .cursor_pointer()
+                .focus_visible(move |style| focus::inset_ring(style, ring))
+                .on_click(move |_, _, cx| {
+                    switch.update(cx, |view, cx| view.show(target, cx));
+                })
+                .child(
+                    Icon::new(icon)
+                        .small()
+                        .color(if active { p.accent } else { p.ink_muted }),
+                )
+                .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                .children(badge.map(|count| {
+                    div()
+                        .flex_none()
+                        .px(px(SPACE_1))
+                        .rounded(px(RADIUS_SM))
+                        .bg(hsla(if active { p.accent_soft } else { p.bg_panel }))
+                        .text_style(&TEXT_SMALL, cx)
+                        .font_weight(FontWeight(if active { 600.0 } else { 500.0 }))
+                        .text_color(hsla(if active { p.accent } else { p.ink_muted }))
+                        .child(count)
+                }));
+            item = if active {
+                item.bg(hsla(p.bg_raised))
+            } else {
+                item.hover(move |style| style.bg(hover_bg).text_color(hover_ink))
+            };
+            nav_list = nav_list.child(item);
+        }
+
+        let reset_layout = cx.entity();
+        let rail_footer = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(SPACE_1))
+            .px(px(SPACE_2))
+            .pt(px(SPACE_2))
+            .pb(px(SPACE_2))
+            .border_t_1()
+            .border_color(hsla(p.line))
+            .children(undo_label.map(|label| {
+                Button::new("undo", format!("Undo {label}"))
+                    .icon(IconName::Undo)
+                    .ghost()
+                    .compact()
+                    .full_width()
+                    .on_click(move |_, _, cx| undo.update(cx, |view, cx| view.undo(cx)))
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(SPACE_1))
+                    .px(px(SPACE_1))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_style(&TEXT_CODE_SMALL, cx)
+                            .text_color(hsla(p.ink_faint))
+                            .child(repo_path),
+                    )
+                    .child(
+                        Button::new("reset-layout", "Reset")
+                            .tooltip("Reset panel widths to defaults")
+                            .ghost()
+                            .compact()
+                            .on_click(move |_, _, cx| {
+                                reset_layout.update(cx, |view, cx| view.reset_layout(cx));
+                            }),
+                    ),
+            );
+
         let resize_sidebar = cx.entity();
         let sidebar = div()
+            .flex()
+            .flex_col()
             .flex_none()
             .w(px(self.sidebar_w))
             .max_w(gpui::relative(0.28))
-            .child(self.branches.clone());
+            .bg(hsla(p.bg_app))
+            .child(nav_list)
+            .child(
+                div()
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
+                    .child(Divider::horizontal()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(self.branches.clone()),
+            )
+            .child(rail_footer);
         let sidebar_handle = ResizeHandle::new(
             "repo-sidebar-resize",
             self.sidebar_w,
@@ -1514,65 +1761,40 @@ impl Render for RepoView {
                     cx.notify();
                 });
             },
-        );
-        let mut content = div().flex().flex_1().min_h(px(0.)).min_w(px(0.));
-        if !matches!(self.page, Page::Review | Page::Conflicts | Page::Rebase) {
-            content = content.child(sidebar).child(sidebar_handle);
-        }
+        )
+        .on_app_bg();
 
-        let reset_layout = cx.entity();
-        let status_bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(SPACE_3))
-            .h(px(ROW_DIFF + SPACE_1))
-            .px(px(SPACE_3))
-            .bg(hsla(p.bg_app))
-            .border_t_1()
-            .border_color(hsla(p.line))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_style(&TEXT_CODE_SMALL, cx)
-                    .text_color(hsla(p.ink_faint))
-                    .child(repo_path),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_style(&TEXT_SMALL, cx)
-                    .text_color(hsla(p.ink_muted))
-                    .child(changes_summary),
-            )
-            .children(undo_label.map(|label| {
-                Button::new("undo", format!("Undo {label}"))
-                    .icon(IconName::Undo)
-                    .ghost()
-                    .compact()
-                    .on_click(move |_, _, cx| undo.update(cx, |view, cx| view.undo(cx)))
-            }))
-            .child(
-                Button::new("reset-layout", "Reset layout")
-                    .ghost()
-                    .compact()
-                    .on_click(move |_, _, cx| {
-                        reset_layout.update(cx, |view, cx| view.reset_layout(cx));
-                    }),
-            );
-
-        div()
+        // Elevated main workspace sheet inset on bg-app.
+        let mut sheet = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h(px(0.))
             .min_w(px(0.))
-            .child(summary)
+            .mr(px(SPACE_2))
+            .mb(px(SPACE_2))
+            .rounded(px(RADIUS_LG))
+            .border_1()
+            .border_color(hsla(p.line))
+            .bg(hsla(p.bg_panel))
+            .overflow_hidden()
+            .child(view_header)
             .child(self.sync_strip.clone())
             .children(banners)
-            .child(content.child(body))
-            .child(status_bar)
+            .child(body);
+        if !sidebar_visible {
+            sheet = sheet.ml(px(SPACE_2));
+        }
+
+        let mut root = div()
+            .flex()
+            .flex_1()
+            .min_h(px(0.))
+            .min_w(px(0.))
+            .bg(hsla(p.bg_app));
+        if sidebar_visible {
+            root = root.child(sidebar).child(sidebar_handle);
+        }
+        root.child(sheet)
     }
 }

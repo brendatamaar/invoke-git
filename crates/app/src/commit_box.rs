@@ -13,11 +13,9 @@ use invoke_core::{
     Notice, Oid, OpId, OpOutcome, Phase, Refusal, Snapshot, commit,
 };
 use shell::{head_message, merge_message};
-use tokens::{SPACE_2, SPACE_3, TEXT_SMALL};
+use tokens::{SPACE_2, TEXT_CODE_SMALL, TEXT_SMALL};
 use ui::convert::hsla;
-use ui::{
-    Button, CheckState, Checkbox, EditorEvent, SectionLabel, TextEditor, TextStyleExt, ThemeExt,
-};
+use ui::{Button, CheckState, Checkbox, EditorEvent, TextEditor, TextStyleExt, ThemeExt};
 
 use crate::session::RepoSession;
 
@@ -58,7 +56,8 @@ impl EventEmitter<CommitSucceeded> for CommitBox {}
 
 impl CommitBox {
     pub fn new(session: Entity<RepoSession>, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| TextEditor::new("Commit message (subject, then details)", 4, cx));
+        let editor =
+            cx.new(|cx| TextEditor::new("Commit summary (then optional details)", 3, cx).subtle());
         let subscriptions = vec![
             cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
                 EditorEvent::Changed => cx.notify(),
@@ -98,14 +97,18 @@ impl CommitBox {
         }
     }
 
-    fn head_oid(&self, cx: &Context<Self>) -> Option<Oid> {
+    fn head_oid_app(&self, cx: &gpui::App) -> Option<Oid> {
         match &self.session.read(cx).state.snapshot.disk()?.head {
             Head::Branch { oid, .. } | Head::Detached(oid) => Some(oid.clone()),
             Head::Unborn(_) => None,
         }
     }
 
-    fn readiness(&self, text: &str, cx: &Context<Self>) -> Result<(), &'static str> {
+    fn head_oid(&self, cx: &Context<Self>) -> Option<Oid> {
+        self.head_oid_app(cx)
+    }
+
+    fn readiness_app(&self, text: &str, cx: &gpui::App) -> Result<(), &'static str> {
         let state = &self.session.read(cx).state;
         let disk = state.snapshot.disk().ok_or("Reading repository status…")?;
         if self.pending.is_some() {
@@ -115,7 +118,7 @@ impl CommitBox {
             return Err("Another Git process holds the index lock.");
         }
         if self.amend_target.is_some() {
-            if self.amend_target != self.head_oid(cx) {
+            if self.amend_target != self.head_oid_app(cx) {
                 return Err("HEAD changed. Turn off Amend and select the new target.");
             }
             if state.ops.running.is_some()
@@ -137,6 +140,16 @@ impl CommitBox {
             MessageProblem::Empty | MessageProblem::OnlyWhitespace => "Enter a commit message.",
         })?;
         Ok(())
+    }
+
+    fn readiness(&self, text: &str, cx: &Context<Self>) -> Result<(), &'static str> {
+        self.readiness_app(text, cx)
+    }
+
+    /// True when the Commit button is enabled (used to keep at most one primary CTA per view).
+    pub fn is_ready(&self, cx: &gpui::App) -> bool {
+        let text = self.editor.read(cx).text();
+        self.readiness_app(text, cx).is_ok()
     }
 
     fn staged_count(&self, cx: &Context<Self>) -> usize {
@@ -268,9 +281,7 @@ impl Render for CommitBox {
         let text = self.editor.read(cx).text().to_owned();
         let hint = subject_hint(&text);
         let disk = self.session.read(cx).state.snapshot.disk();
-        let unstaged = disk.map_or(0, |disk| disk.status.unstaged().count());
         let staged = self.staged_count(cx);
-        let scope = format!("{staged} staged · {unstaged} unstaged");
         let amend = self.amend_target.is_some();
         let readiness = self.readiness(&text, cx);
         let merging = disk.is_some_and(|disk| matches!(disk.phase, Phase::Merging { .. }));
@@ -294,22 +305,21 @@ impl Render for CommitBox {
             SubjectLevel::PastSoft => p.warning,
             SubjectLevel::PastLimit => p.danger,
         };
+        let show_reason = readiness.as_ref().err().copied().filter(|reason| {
+            !matches!(
+                *reason,
+                "Stage changes to commit." | "Enter a commit message."
+            )
+        });
         let (check, commit) = (cx.entity(), cx.entity());
         div()
             .flex()
             .flex_col()
             .flex_none()
             .gap(px(SPACE_2))
-            .p(px(SPACE_3))
+            .p(px(SPACE_2))
             .border_t_1()
             .border_color(hsla(p.line))
-            .child(SectionLabel::new("Commit message"))
-            .child(
-                div()
-                    .text_style(&TEXT_SMALL, cx)
-                    .text_color(hsla(p.ink_muted))
-                    .child(scope),
-            )
             .child(self.editor.clone())
             .child(
                 div()
@@ -337,16 +347,16 @@ impl Render for CommitBox {
                     .child(
                         div()
                             .flex_none()
-                            .text_style(&TEXT_SMALL, cx)
+                            .text_style(&TEXT_CODE_SMALL, cx)
                             .text_color(hsla(counter_ink))
-                            .child(format!("Subject {} / 72", hint.chars)),
+                            .child(format!("{}/72", hint.chars)),
                     ),
             )
-            .children(readiness.as_ref().err().map(|reason| {
+            .children(show_reason.map(|reason| {
                 div()
                     .text_style(&TEXT_SMALL, cx)
                     .text_color(hsla(p.ink_muted))
-                    .child(*reason)
+                    .child(reason)
             }))
             .child(
                 Button::new("commit", label)

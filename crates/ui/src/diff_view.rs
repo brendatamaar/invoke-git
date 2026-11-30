@@ -14,24 +14,29 @@ use std::sync::Arc;
 
 use diff::{DiffLine, DiffNote, Eol, LineKind, TextDiff};
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, EventEmitter, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, ParentElement, PathBuilder, Render, Role, ScrollStrategy,
-    SharedString, StatefulInteractiveElement, Styled, StyledText, Toggled, UniformListScrollHandle,
-    Window, canvas, deferred, div, point, px, uniform_list,
+    AnyElement, App, Context, DispatchPhase, Div, ElementId, EventEmitter, FontWeight,
+    HighlightStyle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, PathBuilder, Render, Role, ScrollDelta, ScrollEvent,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledText, Toggled,
+    UniformListScrollHandle, Window, canvas, deferred, div, point, px, uniform_list,
 };
 use highlight::{Capture, Span};
 use tokens::{
-    RADIUS_LG, RADIUS_MD, RADIUS_SM, ROW_DIFF, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3,
-    SPACE_4, SPACE_8, TEXT_BODY, TEXT_BODY_MEDIUM, TEXT_CODE, TEXT_CODE_SMALL, TEXT_SMALL, TOOLBAR,
-    Theme,
+    RADIUS_LG, RADIUS_MD, RADIUS_SM, ROW_DIFF, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
+    SPACE_8, TEXT_BODY, TEXT_BODY_MEDIUM, TEXT_CODE, TEXT_CODE_SMALL, TEXT_SMALL, TOOLBAR, Theme,
 };
 
 use crate::code_text::{expand_tabs, expanded_offset, merge_styles};
-use crate::components::{Banner, BannerKind, Button, Divider, Icon, IconName, Pill, Segmented};
-use crate::convert::{hsla, shadows};
-use crate::diff_rows::{Layout, Row, hunk_header, rows};
+use crate::components::{
+    Banner, BannerKind, Button, Divider, Icon, IconName, MenuItem, Pill, PillTone, Segmented,
+    menu_label, menu_surface, text_tooltip,
+};
+use crate::convert::hsla;
+use crate::diff_rows::{Layout, Row, hunk_header, hunk_line_label, hunk_stats, rows};
 use crate::focus;
-use crate::scrollbar::Scrollbar;
+use crate::resize::HANDLE_WIDTH;
+use crate::scrollbar::{HorizontalScrollbar, Scrollbar};
+use crate::status_tree::split_repo_path;
 use crate::text::TextStyleExt;
 use crate::theme::ThemeExt;
 
@@ -45,6 +50,30 @@ const DIGIT_W: f32 = 8.0;
 /// Width of the `+` / `−` column.
 const SIGN_W: f32 = 14.0;
 const NO_NEWLINE: &str = "  \\ No newline at end of file";
+const SPLIT_RATIO_MIN: f32 = 0.25;
+const SPLIT_RATIO_MAX: f32 = 0.75;
+
+/// Clamps horizontal scroll offset to `[0, max(0, content_w - viewport_w)]`.
+pub fn clamp_scroll_x(scroll_x: f32, content_w: f32, viewport_w: f32) -> f32 {
+    if !scroll_x.is_finite() || !content_w.is_finite() || !viewport_w.is_finite() {
+        return 0.0;
+    }
+    let max_scroll = (content_w - viewport_w).max(0.0);
+    scroll_x.clamp(0.0, max_scroll)
+}
+
+/// Computes the left pane width in Split diff mode for a ratio clamped to `[0.25, 0.75]`.
+pub fn split_left_width(total_w: f32, ratio: f32) -> f32 {
+    if !total_w.is_finite() || total_w <= 1.0 {
+        return 0.0;
+    }
+    let clamped = if ratio.is_finite() {
+        ratio.clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX)
+    } else {
+        0.5
+    };
+    ((total_w - 1.0) * clamped).round()
+}
 
 /// What the viewer shows.
 pub enum Content {
@@ -53,6 +82,7 @@ pub enum Content {
     /// A message instead of a diff: no file selected, binary, not text.
     Message(SharedString),
     FileMessage {
+        path: SharedString,
         text: SharedString,
         mode: StageMode,
     },
@@ -87,6 +117,8 @@ pub struct InputsMeta {
 /// A request from the diff: stage or unstage a part of the file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffEvent {
+    /// Stage or unstage the entire file currently shown in the viewer.
+    ToggleFile,
     /// Every change in the hunk (an index into the hunks as shown).
     Hunk { hunk: usize },
     /// The selected lines of one hunk.
@@ -147,9 +179,17 @@ impl Around {
 
     fn label(self) -> &'static str {
         match self {
-            Around::Three => "3 lines",
-            Around::Ten => "10 lines",
-            Around::WholeFile => "Whole file",
+            Around::Three => "Compact",
+            Around::Ten => "Expanded",
+            Around::WholeFile => "Full file",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Around::Three => "Default surrounding context",
+            Around::Ten => "Expanded surrounding context",
+            Around::WholeFile => "Show every unchanged line",
         }
     }
 }
@@ -157,6 +197,7 @@ impl Around {
 pub struct DiffView {
     content: Content,
     layout: Layout,
+    allow_split: bool,
     around: Around,
     rows: Vec<Row>,
     /// Width of a line number column: as many digits as the longest number.
@@ -166,6 +207,24 @@ pub struct DiffView {
     scroll: UniformListScrollHandle,
     hunk_rows: Vec<usize>,
     navigated_hunk: usize,
+    /// Horizontal pan offset in logical pixels (Unified view, or left side of Split).
+    scroll_x: f32,
+    /// Independent horizontal pan offset for the right side of Split view.
+    scroll_x_right: f32,
+    /// Widest rendered code line in logical pixels (all lines, for Unified).
+    max_line_px: f32,
+    /// Widest rendered code line on the left side of Split (`Context` / `Removed`).
+    max_left_px: f32,
+    /// Widest rendered code line on the right side of Split (`Context` / `Added`).
+    max_right_px: f32,
+    /// Measured origin x of the diff list viewport (to route Shift+Scroll to left/right split side).
+    list_origin_x: f32,
+    /// Measured width of the diff list viewport (excluding vertical scrollbar).
+    list_w: f32,
+    /// Left/right divider ratio for `Layout::Split` (`0.25..=0.75`).
+    split_ratio: f32,
+    /// Active drag state for the split divider: `(start_x, start_ratio)`.
+    split_drag: Option<(f32, f32)>,
     /// When true, show Blame and File history buttons in the toolbar when a file is loaded.
     show_file_insights: bool,
     context_menu_open: bool,
@@ -185,6 +244,7 @@ impl DiffView {
         Self {
             content: Content::Message("No file selected".into()),
             layout: Layout::default(),
+            allow_split: true,
             around: Around::default(),
             rows: Vec::new(),
             number_w: NUMBER_W,
@@ -192,6 +252,15 @@ impl DiffView {
             scroll: UniformListScrollHandle::new(),
             hunk_rows: Vec::new(),
             navigated_hunk: 0,
+            scroll_x: 0.0,
+            scroll_x_right: 0.0,
+            max_line_px: 0.0,
+            max_left_px: 0.0,
+            max_right_px: 0.0,
+            list_origin_x: 0.0,
+            list_w: 0.0,
+            split_ratio: 0.5,
+            split_drag: None,
             show_file_insights: false,
             context_menu_open: false,
             actions_menu_open: false,
@@ -204,6 +273,41 @@ impl DiffView {
         self
     }
 
+    /// Sets the initial diff layout (`Layout::Split` or `Layout::Unified`).
+    pub fn with_layout(mut self, layout: Layout) -> Self {
+        self.layout = if self.allow_split {
+            layout
+        } else {
+            Layout::Unified
+        };
+        self
+    }
+
+    /// Controls whether the `Split` layout option is available in the toolbar.
+    /// When false, the viewer stays in `Unified` and hides the Split switcher.
+    pub fn with_allow_split(mut self, allow: bool) -> Self {
+        self.allow_split = allow;
+        if !allow {
+            self.layout = Layout::Unified;
+        }
+        self
+    }
+
+    pub fn set_allow_split(&mut self, allow: bool, cx: &mut Context<Self>) {
+        if self.allow_split == allow {
+            return;
+        }
+        self.allow_split = allow;
+        if !allow && self.layout != Layout::Unified {
+            self.layout = Layout::Unified;
+            let hunk = self.navigated_hunk;
+            self.rebuild();
+            self.show_hunk(hunk, cx);
+        }
+        self.clamp_horizontal();
+        cx.notify();
+    }
+
     pub fn layout(&self) -> Layout {
         self.layout
     }
@@ -211,6 +315,8 @@ impl DiffView {
     pub fn set_content(&mut self, content: Content, cx: &mut Context<Self>) {
         self.content = content;
         self.selection.clear();
+        self.scroll_x = 0.0;
+        self.scroll_x_right = 0.0;
         self.context_menu_open = false;
         self.actions_menu_open = false;
         self.rebuild();
@@ -219,6 +325,11 @@ impl DiffView {
     }
 
     pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        let layout = if self.allow_split {
+            layout
+        } else {
+            Layout::Unified
+        };
         let had_menu = self.context_menu_open || self.actions_menu_open;
         self.context_menu_open = false;
         self.actions_menu_open = false;
@@ -226,9 +337,81 @@ impl DiffView {
             self.layout = layout;
             let hunk = self.navigated_hunk;
             self.rebuild();
+            self.clamp_horizontal();
             self.show_hunk(hunk, cx);
             cx.notify();
         } else if had_menu {
+            cx.notify();
+        }
+    }
+
+    fn unified_viewport_w(&self) -> f32 {
+        if self.list_w <= 0.0 {
+            return 0.0;
+        }
+        (self.list_w - (SELECT_SLOT + 2.0 * self.number_w + SIGN_W)).max(0.0)
+    }
+
+    fn split_side_viewport_w(&self, left: bool) -> f32 {
+        if self.list_w <= 1.0 {
+            return 0.0;
+        }
+        let left_w = split_left_width(self.list_w, self.split_ratio);
+        let side_w = if left {
+            left_w
+        } else {
+            (self.list_w - left_w - 1.0).max(0.0)
+        };
+        (side_w - (SELECT_SLOT + self.number_w + SIGN_W)).max(0.0)
+    }
+
+    fn clamp_horizontal(&mut self) {
+        match self.layout {
+            Layout::Unified => {
+                self.scroll_x =
+                    clamp_scroll_x(self.scroll_x, self.max_line_px, self.unified_viewport_w());
+                self.scroll_x_right = 0.0;
+            }
+            Layout::Split => {
+                self.scroll_x = clamp_scroll_x(
+                    self.scroll_x,
+                    self.max_left_px,
+                    self.split_side_viewport_w(true),
+                );
+                self.scroll_x_right = clamp_scroll_x(
+                    self.scroll_x_right,
+                    self.max_right_px,
+                    self.split_side_viewport_w(false),
+                );
+            }
+        }
+    }
+
+    fn set_scroll_x(&mut self, next: f32, cx: &mut Context<Self>) {
+        let (max_px, vp_w) = match self.layout {
+            Layout::Unified => (self.max_line_px, self.unified_viewport_w()),
+            Layout::Split => (self.max_left_px, self.split_side_viewport_w(true)),
+        };
+        let clamped = clamp_scroll_x(next, max_px, vp_w);
+        if (clamped - self.scroll_x).abs() >= 0.5 {
+            self.scroll_x = clamped;
+            cx.notify();
+        }
+    }
+
+    fn set_scroll_x_right(&mut self, next: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_scroll_x(next, self.max_right_px, self.split_side_viewport_w(false));
+        if (clamped - self.scroll_x_right).abs() >= 0.5 {
+            self.scroll_x_right = clamped;
+            cx.notify();
+        }
+    }
+
+    fn set_split_ratio(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        let clamped = ratio.clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX);
+        if (clamped - self.split_ratio).abs() >= 0.002 {
+            self.split_ratio = clamped;
+            self.clamp_horizontal();
             cx.notify();
         }
     }
@@ -274,6 +457,9 @@ impl DiffView {
         self.hunk_rows.clear();
         let Content::Text(data) = &mut self.content else {
             self.rows.clear();
+            self.max_line_px = 0.0;
+            self.max_left_px = 0.0;
+            self.max_right_px = 0.0;
             return;
         };
         if data.diff.note.is_none() {
@@ -281,6 +467,34 @@ impl DiffView {
         }
         self.rows = rows(&data.diff, self.layout);
         self.number_w = number_width(&data.diff);
+        let (mut max_all, mut max_left, mut max_right) = (0usize, 0usize, 0usize);
+        for l in data.diff.hunks.iter().flat_map(|h| h.lines.iter()) {
+            let extra = if l.eol == Eol::None {
+                NO_NEWLINE.len()
+            } else {
+                0
+            };
+            let len = expand_tabs(data.diff.line_text(l)).chars().count() + extra;
+            max_all = max_all.max(len);
+            match l.kind {
+                LineKind::Context => {
+                    max_left = max_left.max(len);
+                    max_right = max_right.max(len);
+                }
+                LineKind::Removed => max_left = max_left.max(len),
+                LineKind::Added => max_right = max_right.max(len),
+            }
+        }
+        let to_px = |chars: usize| {
+            if chars == 0 {
+                0.0
+            } else {
+                chars as f32 * DIGIT_W + SPACE_4
+            }
+        };
+        self.max_line_px = to_px(max_all);
+        self.max_left_px = to_px(max_left);
+        self.max_right_px = to_px(max_right);
         self.hunk_rows.extend(
             self.rows
                 .iter()
@@ -312,38 +526,66 @@ impl DiffView {
             Content::FileMessage { mode, .. } => *mode,
             _ => StageMode::ReadOnly,
         };
+        left = left.children(match mode {
+            StageMode::Stage => Some(Pill::new("Unstaged").compact()),
+            StageMode::Unstage => Some(Pill::new("Staged").tone(PillTone::Success).compact()),
+            StageMode::ReadOnly => None,
+        });
+        let file_path = match &self.content {
+            Content::Text(data) => Some(data.path.clone()),
+            Content::FileMessage { path, .. } => Some(path.clone()),
+            _ => None,
+        };
+        if let Some(path) = file_path {
+            let (dir, name) = split_repo_path(path.as_ref());
+            let mut crumb = div().flex().min_w(px(0.)).items_center().overflow_hidden();
+            if let Some(dir) = dir {
+                crumb = crumb
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_style(&TEXT_BODY, cx)
+                            .text_color(hsla(p.ink_muted))
+                            .child(dir.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_style(&TEXT_BODY, cx)
+                            .text_color(hsla(p.ink_faint))
+                            .child("/"),
+                    );
+            }
+            crumb = crumb.child(
+                div()
+                    .flex_none()
+                    .text_style(&TEXT_BODY_MEDIUM, cx)
+                    .font_weight(FontWeight(600.0))
+                    .text_color(hsla(p.ink))
+                    .child(name.to_owned()),
+            );
+            left = left.child(crumb);
+        }
         if let Content::Text(data) = &self.content {
             let stats = data.diff.stats;
             left = left
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_style(&TEXT_BODY_MEDIUM, cx)
-                        .text_color(hsla(p.ink))
-                        .child(data.path.clone()),
-                )
                 .children(data.lfs.as_ref().map(|_| Pill::new("LFS").compact()))
                 .child(
                     div()
                         .flex_none()
-                        .text_style(&TEXT_SMALL, cx)
+                        .text_style(&TEXT_CODE_SMALL, cx)
                         .text_color(hsla(p.add_ink))
                         .child(format!("+{}", stats.added)),
                 )
                 .child(
                     div()
                         .flex_none()
-                        .text_style(&TEXT_SMALL, cx)
+                        .text_style(&TEXT_CODE_SMALL, cx)
                         .text_color(hsla(p.remove_ink))
                         .child(format!("−{}", stats.removed)),
                 );
         }
-        left = left.children(match mode {
-            StageMode::Stage => Some(Pill::new("Unstaged").compact()),
-            StageMode::Unstage => Some(Pill::new("Staged").compact()),
-            StageMode::ReadOnly => None,
-        });
         let layout_view = cx.entity();
         let has_file = matches!(self.content, Content::Text(_) | Content::FileMessage { .. });
         let can_discard = match &self.content {
@@ -386,9 +628,11 @@ impl DiffView {
             .text_color(hsla(p.ink))
             .cursor_pointer()
             .focus_visible(move |style| focus::inset_ring(style, ring))
+            .tooltip(|_, cx| text_tooltip("Diff context".into(), cx))
             .on_click(move |_, _, cx| {
                 toggle_ctx.update(cx, |view, cx| view.toggle_context_menu(cx));
             })
+            .child(Icon::new(IconName::Lines).small().color(p.ink_muted))
             .child(self.around.label())
             .child(Icon::new(IconName::ChevronDown).small().color(p.ink_muted));
         if !self.context_menu_open {
@@ -396,55 +640,29 @@ impl DiffView {
         }
 
         let ctx_popover = self.context_menu_open.then(|| {
-            let mut menu = div()
-                .id("diff-context-popover")
-                .occlude()
+            let mut menu = menu_surface("diff-context-popover", SIDEBAR - SPACE_4, cx)
                 .absolute()
                 .top(px(ROW_DIFF + SPACE_1))
                 .right(px(0.))
-                .flex()
-                .flex_col()
-                .min_w(px(SIDEBAR - SPACE_8 * 3.0))
-                .gap(px(SPACE_1 / 2.0))
-                .p(px(SPACE_1))
-                .rounded(px(RADIUS_LG))
-                .border_1()
-                .border_color(hsla(p.line))
-                .bg(hsla(p.bg_raised))
-                .shadow(shadows(p.shadow_overlay))
                 .on_mouse_down_out(move |_, _, cx| {
                     cx.stop_propagation();
                     close_ctx.update(cx, |view, cx| {
                         view.context_menu_open = false;
                         cx.notify();
                     });
-                });
+                })
+                .child(menu_label("DIFF CONTEXT", cx));
             for (index, around) in Around::ALL.into_iter().enumerate() {
                 let active = around == self.around;
                 let pick = cx.entity();
-                let item_hover = hsla(p.bg_hover);
-                let mut row = div()
-                    .id(ElementId::from(("diff-around-opt", index)))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(ROW_LIST))
-                    .px(px(SPACE_2))
-                    .rounded(px(RADIUS_MD))
-                    .text_style(&TEXT_SMALL, cx)
-                    .text_color(hsla(if active { p.accent } else { p.ink }))
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        pick.update(cx, |view, cx| view.set_around(around, cx));
-                    })
-                    .child(around.label())
-                    .children(active.then_some("✓"));
-                row = if active {
-                    row.bg(hsla(p.accent_soft))
-                } else {
-                    row.hover(move |s| s.bg(item_hover))
-                };
-                menu = menu.child(row);
+                menu = menu.child(
+                    MenuItem::new(("diff-around-opt", index), IconName::Lines, around.label())
+                        .description(around.description())
+                        .active(active)
+                        .on_click(move |_, _, cx| {
+                            pick.update(cx, |view, cx| view.set_around(around, cx));
+                        }),
+                );
             }
             deferred(menu)
         });
@@ -457,36 +675,23 @@ impl DiffView {
             let history_view = cx.entity();
             let discard_view = cx.entity();
             let popover = self.actions_menu_open.then(|| {
-                let mut menu = div()
-                    .id("diff-actions-popover")
-                    .occlude()
+                let mut menu = menu_surface("diff-actions-popover", SIDEBAR, cx)
                     .absolute()
                     .top(px(ROW_DIFF + SPACE_1))
                     .right(px(0.))
-                    .flex()
-                    .flex_col()
-                    .min_w(px(SIDEBAR - SPACE_8 * 2.0))
-                    .gap(px(SPACE_1 / 2.0))
-                    .p(px(SPACE_1))
-                    .rounded(px(RADIUS_LG))
-                    .border_1()
-                    .border_color(hsla(p.line))
-                    .bg(hsla(p.bg_raised))
-                    .shadow(shadows(p.shadow_overlay))
                     .on_mouse_down_out(move |_, _, cx| {
                         cx.stop_propagation();
                         close_actions.update(cx, |view, cx| {
                             view.actions_menu_open = false;
                             cx.notify();
                         });
-                    });
+                    })
+                    .child(menu_label("FILE ACTIONS", cx));
                 if show_insights {
                     menu = menu
                         .child(
-                            Button::new("diff-file-blame", "Blame")
-                                .icon(IconName::FileText)
-                                .ghost()
-                                .full_width()
+                            MenuItem::new("diff-file-blame", IconName::FileText, "Blame")
+                                .description("View line-by-line authorship")
                                 .on_click(move |_, _, cx| {
                                     blame_view.update(cx, |view, cx| {
                                         view.actions_menu_open = false;
@@ -496,10 +701,8 @@ impl DiffView {
                                 }),
                         )
                         .child(
-                            Button::new("diff-file-history", "File history")
-                                .icon(IconName::History)
-                                .ghost()
-                                .full_width()
+                            MenuItem::new("diff-file-history", IconName::History, "File history")
+                                .description("Browse commits touching this file")
                                 .on_click(move |_, _, cx| {
                                     history_view.update(cx, |view, cx| {
                                         view.actions_menu_open = false;
@@ -514,10 +717,9 @@ impl DiffView {
                 }
                 if can_discard {
                     menu = menu.child(
-                        Button::new("diff-discard-file", "Discard file")
-                            .icon(IconName::Trash)
-                            .danger_ghost()
-                            .full_width()
+                        MenuItem::new("diff-discard-file", IconName::Trash, "Discard file")
+                            .description("Revert unstaged edits in this file")
+                            .danger()
                             .on_click(move |_, _, cx| {
                                 discard_view.update(cx, |view, cx| {
                                     view.actions_menu_open = false;
@@ -546,38 +748,56 @@ impl DiffView {
                 .children(popover)
         });
 
+        let toggle_file_btn = (mode != StageMode::ReadOnly).then(|| {
+            let toggle_view = cx.entity();
+            let label = match mode {
+                StageMode::Stage => "Stage",
+                StageMode::Unstage => "Unstage",
+                StageMode::ReadOnly => "",
+            };
+            Button::new("diff-toggle-file", label)
+                .compact()
+                .on_click(move |_, _, cx| {
+                    toggle_view.update(cx, |_, cx| cx.emit(DiffEvent::ToggleFile));
+                })
+        });
+        let is_text = matches!(self.content, Content::Text(_));
+
         let controls = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(SPACE_2))
-            .child(
+            .children(toggle_file_btn)
+            .children(is_text.then(|| {
                 div()
                     .relative()
                     .flex_none()
                     .child(ctx_trigger)
-                    .children(ctx_popover),
-            )
-            .child(Segmented::new(
-                "diff-layout",
-                vec!["Split".into(), "Unified".into()],
-                match self.layout {
-                    Layout::Split => 0,
-                    Layout::Unified => 1,
-                },
-                move |index, _, cx| {
-                    layout_view.update(cx, |view, cx| {
-                        view.set_layout(
-                            if index == 0 {
-                                Layout::Split
-                            } else {
-                                Layout::Unified
-                            },
-                            cx,
-                        )
-                    })
-                },
-            ))
+                    .children(ctx_popover)
+            }))
+            .children((is_text && self.allow_split).then(|| {
+                Segmented::new(
+                    "diff-layout",
+                    vec!["Split".into(), "Unified".into()],
+                    match self.layout {
+                        Layout::Split => 0,
+                        Layout::Unified => 1,
+                    },
+                    move |index, _, cx| {
+                        layout_view.update(cx, |view, cx| {
+                            view.set_layout(
+                                if index == 0 {
+                                    Layout::Split
+                                } else {
+                                    Layout::Unified
+                                },
+                                cx,
+                            )
+                        })
+                    },
+                )
+            }))
             .children(actions_menu);
         let count = self.hunk_rows.len();
         let hunk = self.navigated_hunk;
@@ -661,14 +881,55 @@ impl DiffView {
         let rows = &self.rows;
         let selection = &self.selection;
         let number_w = self.number_w;
+        let scroll_x = self.scroll_x;
+        let scroll_x_right = self.scroll_x_right;
+        let total_hunks = self.hunk_rows.len();
+        let active_hunk = (total_hunks > 1).then_some(self.navigated_hunk);
+        let split_left = (self.layout == Layout::Split && self.list_w > 1.0)
+            .then(|| split_left_width(self.list_w, self.split_ratio));
         range
             .map(|index| match rows.get(index) {
-                Some(Row::HunkHeader { hunk }) => hunk_row(data, &view, selection, p, *hunk, cx),
+                Some(Row::HunkHeader { hunk }) => hunk_row(
+                    data,
+                    &view,
+                    selection,
+                    p,
+                    *hunk,
+                    total_hunks,
+                    active_hunk == Some(*hunk),
+                    cx,
+                ),
                 Some(Row::Unified { hunk, line }) => unified_row(
-                    data, &view, selection, number_w, theme, p, ring, *hunk, *line, window, cx,
+                    data,
+                    &view,
+                    selection,
+                    number_w,
+                    scroll_x,
+                    active_hunk == Some(*hunk),
+                    theme,
+                    p,
+                    ring,
+                    *hunk,
+                    *line,
+                    window,
+                    cx,
                 ),
                 Some(Row::Split { hunk, left, right }) => split_row(
-                    data, &view, selection, number_w, theme, p, ring, *hunk, *left, *right, window,
+                    data,
+                    &view,
+                    selection,
+                    number_w,
+                    scroll_x,
+                    scroll_x_right,
+                    split_left,
+                    active_hunk == Some(*hunk),
+                    theme,
+                    p,
+                    ring,
+                    *hunk,
+                    *left,
+                    *right,
+                    window,
                     cx,
                 ),
                 None => div().h(px(ROW_DIFF)),
@@ -698,8 +959,105 @@ impl Render for DiffView {
         let p = cx.palette();
         let body: AnyElement = match &self.content {
             Content::Loading => self.message("Reading the diff…".into(), cx),
-            Content::Message(text) | Content::FileMessage { text, .. } => {
-                self.message(text.clone(), cx)
+            Content::Message(text) => self.message(text.clone(), cx),
+            Content::FileMessage { path, text, mode } => {
+                let (_, name) = split_repo_path(path.as_ref());
+                let name = name.to_owned();
+                let path = path.clone();
+                let text = text.clone();
+                let mode = *mode;
+                let toggle_view = cx.entity();
+                let discard_view = cx.entity();
+                div()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .p(px(SPACE_8))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(SPACE_3))
+                            .w(px(SIDEBAR + SPACE_8 * 4.0))
+                            .max_w_full()
+                            .p(px(SPACE_8))
+                            .rounded(px(RADIUS_LG))
+                            .border_1()
+                            .border_color(hsla(p.line))
+                            .bg(hsla(p.bg_app))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(TOOLBAR))
+                                    .rounded(px(RADIUS_MD))
+                                    .border_1()
+                                    .border_color(hsla(p.line))
+                                    .bg(hsla(p.bg_raised))
+                                    .child(Icon::new(IconName::FileText).color(p.accent)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(SPACE_1))
+                                    .child(
+                                        div()
+                                            .text_style(&TEXT_BODY_MEDIUM, cx)
+                                            .font_weight(FontWeight(600.0))
+                                            .text_color(hsla(p.ink))
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_style(&TEXT_CODE_SMALL, cx)
+                                            .text_color(hsla(p.ink_faint))
+                                            .child(path),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_style(&TEXT_SMALL, cx)
+                                    .text_color(hsla(p.ink_muted))
+                                    .text_center()
+                                    .child(text),
+                            )
+                            .children((mode != StageMode::ReadOnly).then(|| {
+                                let label = match mode {
+                                    StageMode::Stage => "Stage file",
+                                    StageMode::Unstage => "Unstage file",
+                                    StageMode::ReadOnly => "",
+                                };
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(SPACE_2))
+                                    .pt(px(SPACE_1))
+                                    .child(
+                                        Button::new("file-msg-toggle", label).primary().on_click(
+                                            move |_, _, cx| {
+                                                toggle_view.update(cx, |_, cx| {
+                                                    cx.emit(DiffEvent::ToggleFile)
+                                                });
+                                            },
+                                        ),
+                                    )
+                                    .children((mode == StageMode::Stage).then(|| {
+                                        Button::new("file-msg-discard", "Discard file")
+                                            .danger_ghost()
+                                            .on_click(move |_, _, cx| {
+                                                discard_view.update(cx, |_, cx| {
+                                                    cx.emit(DiffEvent::DiscardFile)
+                                                });
+                                            })
+                                    }))
+                            })),
+                    )
+                    .into_any_element()
             }
             Content::Text(data) if data.diff.is_empty() => {
                 self.message("No differences".into(), cx)
@@ -745,6 +1103,162 @@ impl Render for DiffView {
                 .track_scroll(&self.scroll)
                 .flex_1()
                 .h_full();
+                let measure_view = cx.entity();
+                let drag_move_view = cx.entity();
+                let drag_up_view = cx.entity();
+                let wheel_view = cx.entity();
+                let split_down_view = cx.entity();
+                let hscroll_view = cx.entity();
+                let split_left = (self.layout == Layout::Split && self.list_w > 1.0)
+                    .then(|| split_left_width(self.list_w, self.split_ratio));
+                let dragging_split = self.split_drag.is_some();
+                let accent = hsla(p.accent);
+                let split_divider = split_left.map(|left_w| {
+                    let bar_w = if dragging_split {
+                        focus::ACCENT_BAR_W
+                    } else {
+                        1.0
+                    };
+                    let bar_color = if dragging_split { p.accent } else { p.line };
+                    div()
+                        .id("diff-split-resize")
+                        .group("diff-split-handle")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px((left_w - HANDLE_WIDTH / 2.0).max(0.0)))
+                        .w(px(HANDLE_WIDTH))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_col_resize()
+                        .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            split_down_view.update(cx, |view, cx| {
+                                if event.click_count >= 2 {
+                                    view.split_drag = None;
+                                    view.set_split_ratio(0.5, cx);
+                                } else {
+                                    view.split_drag =
+                                        Some((f32::from(event.position.x), view.split_ratio));
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .child(
+                            div()
+                                .w(px(bar_w))
+                                .h_full()
+                                .bg(hsla(bar_color))
+                                .group_hover("diff-split-handle", move |s| {
+                                    s.w(px(focus::ACCENT_BAR_W)).bg(accent)
+                                }),
+                        )
+                });
+
+                let hscroll_row = match self.layout {
+                    Layout::Unified => {
+                        let viewport_w = self.unified_viewport_w();
+                        let show = self.list_w > 0.0 && self.max_line_px > viewport_w + 1.0;
+                        let content_w = if viewport_w > 0.0 {
+                            self.list_w + (self.max_line_px - viewport_w).max(0.0)
+                        } else {
+                            self.max_line_px
+                        };
+                        show.then(|| {
+                            div()
+                                .flex()
+                                .flex_none()
+                                .w_full()
+                                .child(div().flex_1().min_w(px(0.)).child(
+                                    HorizontalScrollbar::new(
+                                        "diff-hscrollbar",
+                                        self.scroll_x,
+                                        content_w,
+                                        move |next, _, cx| {
+                                            hscroll_view
+                                                .update(cx, |view, cx| view.set_scroll_x(next, cx));
+                                        },
+                                    ),
+                                ))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(crate::scrollbar::WIDTH))
+                                        .h(px(crate::scrollbar::WIDTH))
+                                        .border_t_1()
+                                        .border_color(hsla(p.line))
+                                        .bg(hsla(p.bg_panel)),
+                                )
+                        })
+                    }
+                    Layout::Split => {
+                        let left_w = split_left.unwrap_or(0.0);
+                        let right_w = (self.list_w - left_w - 1.0).max(0.0);
+                        let left_vp = self.split_side_viewport_w(true);
+                        let right_vp = self.split_side_viewport_w(false);
+                        let left_over = self.max_left_px > left_vp + 1.0;
+                        let right_over = self.max_right_px > right_vp + 1.0;
+                        let show = self.list_w > 1.0 && (left_over || right_over);
+                        let left_content_w = if left_vp > 0.0 {
+                            left_w + (self.max_left_px - left_vp).max(0.0)
+                        } else {
+                            self.max_left_px
+                        };
+                        let right_content_w = if right_vp > 0.0 {
+                            right_w + (self.max_right_px - right_vp).max(0.0)
+                        } else {
+                            self.max_right_px
+                        };
+                        let hscroll_right = cx.entity();
+                        show.then(|| {
+                            div()
+                                .flex()
+                                .flex_none()
+                                .w_full()
+                                .child(div().flex_none().w(px(left_w)).child(
+                                    HorizontalScrollbar::new(
+                                        "diff-hscrollbar-left",
+                                        self.scroll_x,
+                                        left_content_w,
+                                        move |next, _, cx| {
+                                            hscroll_view
+                                                .update(cx, |view, cx| view.set_scroll_x(next, cx));
+                                        },
+                                    ),
+                                ))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(1.))
+                                        .h(px(crate::scrollbar::WIDTH))
+                                        .bg(hsla(p.line)),
+                                )
+                                .child(div().flex_1().min_w(px(0.)).child(
+                                    HorizontalScrollbar::new(
+                                        "diff-hscrollbar-right",
+                                        self.scroll_x_right,
+                                        right_content_w,
+                                        move |next, _, cx| {
+                                            hscroll_right.update(cx, |view, cx| {
+                                                view.set_scroll_x_right(next, cx)
+                                            });
+                                        },
+                                    ),
+                                ))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(crate::scrollbar::WIDTH))
+                                        .h(px(crate::scrollbar::WIDTH))
+                                        .border_t_1()
+                                        .border_color(hsla(p.line))
+                                        .bg(hsla(p.bg_panel)),
+                                )
+                        })
+                    }
+                };
+
                 div()
                     .flex()
                     .flex_col()
@@ -756,7 +1270,129 @@ impl Render for DiffView {
                             .flex()
                             .flex_1()
                             .min_h(px(0.))
-                            .child(list)
+                            .on_scroll(move |event: &ScrollEvent, _, cx| {
+                                let delta_px = match event.delta {
+                                    ScrollDelta::Pixels(pt) => {
+                                        let dx = f32::from(pt.x);
+                                        if dx.abs() > 0.1 {
+                                            -dx
+                                        } else if event.modifiers.shift {
+                                            -f32::from(pt.y)
+                                        } else {
+                                            0.0
+                                        }
+                                    }
+                                    ScrollDelta::Lines(pt) => {
+                                        if pt.x.abs() > 0.01 {
+                                            -pt.x * DIGIT_W * 4.0
+                                        } else if event.modifiers.shift {
+                                            -pt.y * DIGIT_W * 4.0
+                                        } else {
+                                            0.0
+                                        }
+                                    }
+                                };
+                                if delta_px.abs() > 0.1 {
+                                    let pointer_x = f32::from(event.position.x);
+                                    wheel_view.update(cx, |view, cx| {
+                                        if view.layout == Layout::Split
+                                            && view.list_w > 1.0
+                                            && pointer_x
+                                                > view.list_origin_x
+                                                    + split_left_width(
+                                                        view.list_w,
+                                                        view.split_ratio,
+                                                    )
+                                        {
+                                            view.set_scroll_x_right(
+                                                view.scroll_x_right + delta_px,
+                                                cx,
+                                            );
+                                        } else {
+                                            view.set_scroll_x(view.scroll_x + delta_px, cx);
+                                        }
+                                    });
+                                }
+                            })
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .h_full()
+                                    .child(list)
+                                    .child(
+                                        canvas(
+                                            move |bounds, _, cx| {
+                                                let w = f32::from(bounds.size.width);
+                                                let ox = f32::from(bounds.origin.x);
+                                                measure_view.update(cx, |view, cx| {
+                                                    let moved =
+                                                        (view.list_origin_x - ox).abs() >= 0.5;
+                                                    let resized = (view.list_w - w).abs() >= 0.5;
+                                                    if moved {
+                                                        view.list_origin_x = ox;
+                                                    }
+                                                    if resized {
+                                                        view.list_w = w;
+                                                        view.clamp_horizontal();
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            },
+                                            move |_, _, window, _| {
+                                                let move_v = drag_move_view.clone();
+                                                window.on_mouse_event(
+                                                    move |event: &MouseMoveEvent, phase, _, cx| {
+                                                        if phase != DispatchPhase::Bubble {
+                                                            return;
+                                                        }
+                                                        let drag = move_v.read(cx).split_drag;
+                                                        let Some((start_x, start_ratio)) = drag
+                                                        else {
+                                                            return;
+                                                        };
+                                                        if !event.dragging() {
+                                                            move_v.update(cx, |view, cx| {
+                                                                view.split_drag = None;
+                                                                cx.notify();
+                                                            });
+                                                            return;
+                                                        }
+                                                        let total_w = move_v.read(cx).list_w;
+                                                        if total_w > 1.0 {
+                                                            let dx = f32::from(event.position.x)
+                                                                - start_x;
+                                                            let next = start_ratio + dx / total_w;
+                                                            move_v.update(cx, |view, cx| {
+                                                                view.set_split_ratio(next, cx);
+                                                            });
+                                                        }
+                                                    },
+                                                );
+                                                let up_v = drag_up_view.clone();
+                                                window.on_mouse_event(
+                                                    move |event: &MouseUpEvent, phase, _, cx| {
+                                                        if phase == DispatchPhase::Bubble
+                                                            && event.button == MouseButton::Left
+                                                        {
+                                                            up_v.update(cx, |view, cx| {
+                                                                if view.split_drag.take().is_some()
+                                                                {
+                                                                    cx.notify();
+                                                                }
+                                                            });
+                                                        }
+                                                    },
+                                                );
+                                            },
+                                        )
+                                        .absolute()
+                                        .size_full(),
+                                    )
+                                    .children(split_divider),
+                            )
                             .child(Scrollbar::new(
                                 "diff-scrollbar",
                                 self.scroll.clone(),
@@ -764,6 +1400,7 @@ impl Render for DiffView {
                                 ROW_DIFF,
                             )),
                     )
+                    .children(hscroll_row)
                     .into_any_element()
             }
         };
@@ -777,15 +1414,24 @@ impl Render for DiffView {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hunk_row(
     data: &DiffData,
     view: &gpui::Entity<DiffView>,
     selection: &BTreeSet<(usize, usize)>,
     p: &tokens::Palette,
     hunk: usize,
+    total_hunks: usize,
+    active: bool,
     cx: &mut App,
 ) -> Div {
+    let h = &data.diff.hunks[hunk];
+    let raw_header: SharedString = hunk_header(h).into();
+    let label = hunk_line_label(h);
+    let (added, removed) = hunk_stats(h);
+
     let mut row = div()
+        .relative()
         .flex()
         .items_center()
         .gap(px(SPACE_2))
@@ -793,14 +1439,66 @@ fn hunk_row(
         .w_full()
         .px(px(SPACE_3))
         .bg(hsla(p.bg_raised))
-        .text_style(&TEXT_CODE_SMALL, cx)
-        .text_color(hsla(p.ink_muted))
+        .text_style(&TEXT_SMALL, cx)
+        .text_color(hsla(if active { p.ink } else { p.ink_muted }));
+    if active {
+        row = row.child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(focus::ACCENT_BAR_W))
+                .bg(hsla(p.accent)),
+        );
+    }
+    if total_hunks > 1 {
+        let nav_view = view.clone();
+        row = row
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                nav_view.update(cx, |view, cx| view.show_hunk(hunk, cx));
+            });
+    }
+    let mut range_el = div()
+        .id(ElementId::from(("hunk-range-label", hunk)))
+        .flex_1()
+        .min_w(px(0.))
+        .truncate()
+        .tooltip(move |_, cx| text_tooltip(raw_header.clone(), cx))
+        .child(label);
+    if active {
+        range_el = range_el.font_weight(FontWeight(500.0));
+    }
+    row = row
+        .children((total_hunks > 1).then(|| {
+            div()
+                .flex_none()
+                .px(px(SPACE_1 + 1.0))
+                .rounded(px(RADIUS_SM))
+                .bg(hsla(if active { p.accent } else { p.bg_panel }))
+                .text_style(&TEXT_SMALL, cx)
+                .font_weight(FontWeight(if active { 600.0 } else { 500.0 }))
+                .text_color(hsla(if active { p.on_accent } else { p.ink_faint }))
+                .child(format!("{} / {total_hunks}", hunk + 1))
+        }))
+        .child(range_el)
         .child(
             div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .child(hunk_header(&data.diff.hunks[hunk])),
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(SPACE_1 + 2.0))
+                .text_style(&TEXT_CODE_SMALL, cx)
+                .children(
+                    (added > 0)
+                        .then(|| div().text_color(hsla(p.add_ink)).child(format!("+{added}"))),
+                )
+                .children((removed > 0).then(|| {
+                    div()
+                        .text_color(hsla(p.remove_ink))
+                        .child(format!("−{removed}"))
+                })),
         );
     let verb = match data.mode {
         StageMode::ReadOnly => return row,
@@ -979,14 +1677,35 @@ fn sign_color(kind: LineKind, p: &tokens::Palette) -> tokens::Rgba {
     }
 }
 
-fn number_cell(number: Option<u32>, width: f32, p: &tokens::Palette) -> Div {
+fn gutter_fill(kind: LineKind, p: &tokens::Palette) -> Option<tokens::Rgba> {
+    match kind {
+        LineKind::Added => Some(p.add_bg_strong),
+        LineKind::Removed => Some(p.remove_bg_strong),
+        LineKind::Context => None,
+    }
+}
+
+fn gutter_edge(kind: LineKind, p: &tokens::Palette) -> Option<gpui::Hsla> {
+    match kind {
+        LineKind::Added => Some(hsla(p.add_ink).opacity(0.55)),
+        LineKind::Removed => Some(hsla(p.remove_ink).opacity(0.55)),
+        LineKind::Context => None,
+    }
+}
+
+fn number_cell(number: Option<u32>, width: f32, kind: LineKind, p: &tokens::Palette) -> Div {
+    let color = match kind {
+        LineKind::Added => p.add_ink,
+        LineKind::Removed => p.remove_ink,
+        LineKind::Context => p.ink_faint,
+    };
     div()
         .flex_none()
         .w(px(width))
         .whitespace_nowrap()
         .pr(px(SPACE_2))
         .text_right()
-        .text_color(hsla(p.ink_faint))
+        .text_color(hsla(color))
         .child(number.map(|n| n.to_string()).unwrap_or_default())
 }
 
@@ -994,8 +1713,29 @@ fn sign_cell(kind: LineKind, p: &tokens::Palette) -> Div {
     div()
         .flex_none()
         .w(px(SIGN_W))
+        .text_center()
+        .font_weight(FontWeight(600.0))
         .text_color(hsla(sign_color(kind, p)))
         .child(sign(kind))
+}
+
+fn gutter_shell(kind: LineKind, p: &tokens::Palette) -> Div {
+    let mut shell = div().relative().flex().flex_none().h_full();
+    if let Some(bg) = gutter_fill(kind, p) {
+        shell = shell.bg(hsla(bg));
+    }
+    if let Some(edge) = gutter_edge(kind, p) {
+        shell = shell.child(
+            div()
+                .absolute()
+                .right_0()
+                .top_0()
+                .bottom_0()
+                .w(px(focus::ACCENT_BAR_W))
+                .bg(edge),
+        );
+    }
+    shell
 }
 
 fn base_row(cx: &gpui::App) -> Div {
@@ -1012,6 +1752,8 @@ fn unified_row(
     view: &gpui::Entity<DiffView>,
     selection: &BTreeSet<(usize, usize)>,
     nw: f32,
+    scroll_x: f32,
+    active_hunk: bool,
     theme: Theme,
     p: &tokens::Palette,
     ring: gpui::Hsla,
@@ -1021,15 +1763,27 @@ fn unified_row(
     cx: &mut gpui::App,
 ) -> Div {
     let l = &data.diff.hunks[hunk].lines[line];
-    base_row(cx)
-        .bg(hsla(fill(l.kind, p)))
+    let gutter = gutter_shell(l.kind, p)
         .child(select_cell(
             data, view, selection, p, ring, hunk, line, l.kind, window, cx,
         ))
-        .child(number_cell(l.old_no, nw, p))
-        .child(number_cell(l.new_no, nw, p))
-        .child(sign_cell(l.kind, p))
-        .child(code_cell(data, theme, p, l))
+        .child(number_cell(l.old_no, nw, l.kind, p))
+        .child(number_cell(l.new_no, nw, l.kind, p))
+        .child(sign_cell(l.kind, p));
+    base_row(cx)
+        .relative()
+        .bg(hsla(fill(l.kind, p)))
+        .children(active_hunk.then(|| {
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(focus::ACCENT_BAR_W))
+                .bg(hsla(p.accent))
+        }))
+        .child(gutter)
+        .child(code_cell(data, theme, p, l, scroll_x))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1038,6 +1792,10 @@ fn split_row(
     view: &gpui::Entity<DiffView>,
     selection: &BTreeSet<(usize, usize)>,
     nw: f32,
+    scroll_x_left: f32,
+    scroll_x_right: f32,
+    split_left: Option<f32>,
+    active_hunk: bool,
     theme: Theme,
     p: &tokens::Palette,
     ring: gpui::Hsla,
@@ -1048,37 +1806,59 @@ fn split_row(
     cx: &mut gpui::App,
 ) -> Div {
     let lines = &data.diff.hunks[hunk].lines;
-    let half =
-        |index: Option<usize>, left_side: bool, window: &mut Window, cx: &mut gpui::App| -> Div {
-            let Some(index) = index else {
-                // Nothing on this side: a blank cell.
-                return div().flex_1().min_w(px(0.)).h_full().bg(hsla(p.bg_app));
-            };
-            let l = &lines[index];
-            let number = if left_side { l.old_no } else { l.new_no };
-            div()
-                .flex()
-                .flex_1()
-                .min_w(px(0.))
-                .h_full()
-                .bg(hsla(fill(l.kind, p)))
-                .child(select_cell(
-                    data, view, selection, p, ring, hunk, index, l.kind, window, cx,
-                ))
-                .child(number_cell(number, nw, p))
-                .child(sign_cell(l.kind, p))
-                .child(code_cell(data, theme, p, l))
+    let half = |index: Option<usize>,
+                left_side: bool,
+                fixed_w: Option<f32>,
+                scroll_x: f32,
+                window: &mut Window,
+                cx: &mut gpui::App|
+     -> Div {
+        let size_div = |d: Div| match fixed_w {
+            Some(w) => d.flex_none().w(px(w)).overflow_hidden(),
+            None => d.flex_1().min_w(px(0.)).overflow_hidden(),
         };
-    let left_half = half(left, true, window, cx);
-    let right_half = half(right, false, window, cx);
+        let Some(index) = index else {
+            // Nothing on this side: a blank cell.
+            return size_div(div().h_full().bg(hsla(p.bg_app)));
+        };
+        let l = &lines[index];
+        let number = if left_side { l.old_no } else { l.new_no };
+        let gutter = gutter_shell(l.kind, p)
+            .child(select_cell(
+                data, view, selection, p, ring, hunk, index, l.kind, window, cx,
+            ))
+            .child(number_cell(number, nw, l.kind, p))
+            .child(sign_cell(l.kind, p));
+        size_div(div().flex().h_full().bg(hsla(fill(l.kind, p))))
+            .child(gutter)
+            .child(code_cell(data, theme, p, l, scroll_x))
+    };
+    let left_half = half(left, true, split_left, scroll_x_left, window, cx);
+    let right_half = half(right, false, None, scroll_x_right, window, cx);
     base_row(cx)
+        .relative()
+        .children(active_hunk.then(|| {
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(focus::ACCENT_BAR_W))
+                .bg(hsla(p.accent))
+        }))
         .child(left_half)
         .child(div().flex_none().w(px(1.)).h_full().bg(hsla(p.line)))
         .child(right_half)
 }
 
 /// The text of one line, coloured and with its word-level changes marked.
-fn code_cell(data: &DiffData, theme: Theme, p: &tokens::Palette, line: &DiffLine) -> Div {
+fn code_cell(
+    data: &DiffData,
+    theme: Theme,
+    p: &tokens::Palette,
+    line: &DiffLine,
+    scroll_x: f32,
+) -> Div {
     let raw = data.diff.line_text(line);
     let text = expand_tabs(raw);
     let has_tabs = text.len() != raw.len();
@@ -1150,10 +1930,15 @@ fn code_cell(data: &DiffData, theme: Theme, p: &tokens::Palette, line: &DiffLine
     div()
         .flex_1()
         .min_w(px(0.))
+        .pl(px(SPACE_2))
         .overflow_hidden()
-        .whitespace_nowrap()
-        .text_color(hsla(p.ink))
-        .child(StyledText::new(text).with_highlights(highlights))
+        .child(
+            div()
+                .ml(px(-scroll_x))
+                .whitespace_nowrap()
+                .text_color(hsla(p.ink))
+                .child(StyledText::new(text).with_highlights(highlights)),
+        )
 }
 
 /// Diffs two texts for the viewer, with no syntax colours yet. CPU only:
@@ -1273,5 +2058,50 @@ impl DiffView {
             cx.emit(DiffEvent::Lines { hunk, lines });
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn scroll_x_clamps_to_available_overflow() {
+        assert_eq!(clamp_scroll_x(50.0, 200.0, 400.0), 0.0);
+        assert_eq!(clamp_scroll_x(-20.0, 600.0, 400.0), 0.0);
+        assert_eq!(clamp_scroll_x(120.0, 600.0, 400.0), 120.0);
+        assert_eq!(clamp_scroll_x(500.0, 600.0, 400.0), 200.0);
+    }
+
+    #[test]
+    fn split_left_width_stays_within_quarter_bounds() {
+        assert_eq!(split_left_width(801.0, 0.5), 400.0);
+        assert_eq!(split_left_width(801.0, 0.0), 200.0);
+        assert_eq!(split_left_width(801.0, 1.0), 600.0);
+    }
+
+    proptest! {
+        #[test]
+        fn scroll_x_is_always_in_valid_range(
+            scroll in -5000.0f32..5000.0,
+            content in 0.0f32..5000.0,
+            viewport in 0.0f32..5000.0,
+        ) {
+            let clamped = clamp_scroll_x(scroll, content, viewport);
+            prop_assert!(clamped >= 0.0);
+            prop_assert!(clamped <= (content - viewport).max(0.0) + 0.01);
+        }
+
+        #[test]
+        fn split_left_width_always_leaves_room_for_both_sides(
+            total in 40.0f32..4000.0,
+            ratio in -2.0f32..3.0,
+        ) {
+            let left = split_left_width(total, ratio);
+            prop_assert!(left >= 0.0);
+            prop_assert!(left < total);
+        }
     }
 }

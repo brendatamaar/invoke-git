@@ -16,12 +16,12 @@ use invoke_core::{
     SubmoduleOp, TagName, WorktreeEntry, WorktreeSpec, same_worktree_path, validate_worktree_path,
 };
 use tokens::{
-    DIALOG, RADIUS_LG, ROW_DIFF, Rgba, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6,
-    SPACE_8, TEXT_SMALL, TEXT_TITLE,
+    DIALOG, RADIUS_LG, ROW_DIFF, Rgba, SIDEBAR, SPACE_1, SPACE_2, SPACE_4, SPACE_6, TEXT_SMALL,
+    TEXT_TITLE,
 };
 use ui::convert::{hsla, shadows};
 use ui::{
-    Button, CheckState, Checkbox, Divider, EditorEvent, Icon, IconName, SectionLabel, SideAction,
+    Button, CheckState, Checkbox, Divider, EditorEvent, IconName, SectionLabel, SideAction,
     Sidebar, TextEditor, TextStyleExt, ThemeExt, filter_and_collapse_rows, section_counts,
     sidebar_rows,
 };
@@ -131,6 +131,7 @@ pub struct BranchPanel {
     wt_path: Entity<TextEditor>,
     wt_branch: Entity<TextEditor>,
     collapsed: HashSet<String>,
+    filter_open: bool,
     menu_open: bool,
     form: Form,
     _subscriptions: Vec<Subscription>,
@@ -140,7 +141,12 @@ impl EventEmitter<BranchPanelEvent> for BranchPanel {}
 
 impl BranchPanel {
     pub fn new(session: Entity<RepoSession>, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| TextEditor::new("Filter branches and refs…", 1, cx).single_line());
+        let filter = cx.new(|cx| {
+            TextEditor::new("Filter refs…", 1, cx)
+                .single_line()
+                .leading_icon(IconName::Search)
+                .subtle()
+        });
         let editor = cx.new(|cx| TextEditor::new("Branch name", 1, cx).single_line());
         let message = cx.new(|cx| TextEditor::new("Message (optional)", 1, cx).single_line());
         let tag_name = cx.new(|cx| TextEditor::new("Tag name", 1, cx).single_line());
@@ -177,6 +183,7 @@ impl BranchPanel {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            filter_open: false,
             menu_open: false,
             form: Form::None,
             _subscriptions: subscriptions,
@@ -698,22 +705,10 @@ impl Render for BranchPanel {
         let clear_filter = cx.entity();
 
         let overflow_popover = self.menu_open.then(|| {
-            let mut menu = div()
-                .id("sidebar-overflow-popover")
-                .occlude()
+            let mut menu = ui::menu_surface("sidebar-overflow-popover", SIDEBAR + SPACE_4, cx)
                 .absolute()
                 .top(px(ROW_DIFF + SPACE_1))
                 .right(px(0.))
-                .flex()
-                .flex_col()
-                .min_w(px(SIDEBAR - SPACE_8))
-                .gap(px(SPACE_1 / 2.0))
-                .p(px(SPACE_1))
-                .rounded(px(RADIUS_LG))
-                .border_1()
-                .border_color(hsla(p.line))
-                .bg(hsla(p.bg_raised))
-                .shadow(shadows(p.shadow_overlay))
                 .on_mouse_down_out(move |_, _, cx| {
                     cx.stop_propagation();
                     close_menu.update(cx, |pane, cx| {
@@ -721,39 +716,32 @@ impl Render for BranchPanel {
                         cx.notify();
                     });
                 })
+                .child(ui::menu_label("CREATE & MANAGE", cx))
                 .child(
-                    Button::new("menu-new-branch", "New branch…")
-                        .icon(IconName::Branch)
-                        .ghost()
-                        .full_width()
+                    ui::MenuItem::new("menu-new-branch", IconName::Branch, "New branch")
+                        .description("Create a branch from HEAD")
                         .on_click(move |_, _, cx| {
                             menu_branch.update(cx, |pane, cx| pane.open_create_branch(cx));
                         }),
                 )
                 .child(
-                    Button::new("menu-new-tag", "New tag…")
-                        .icon(IconName::Tag)
-                        .ghost()
-                        .full_width()
+                    ui::MenuItem::new("menu-new-tag", IconName::Tag, "New tag")
+                        .description("Tag the current commit")
                         .on_click(move |_, _, cx| {
                             menu_tag.update(cx, |pane, cx| pane.open_create_tag(cx));
                         }),
                 )
                 .child(
-                    Button::new("menu-stash", "Stash changes…")
-                        .icon(IconName::Stash)
-                        .ghost()
-                        .full_width()
+                    ui::MenuItem::new("menu-stash", IconName::Stash, "Stash changes")
+                        .description("Save uncommitted work for later")
                         .disabled(!has_changes)
                         .on_click(move |_, _, cx| {
                             menu_stash.update(cx, |pane, cx| pane.open_stash(cx));
                         }),
                 )
                 .child(
-                    Button::new("menu-new-worktree", "Add worktree…")
-                        .icon(IconName::Worktree)
-                        .ghost()
-                        .full_width()
+                    ui::MenuItem::new("menu-new-worktree", IconName::Worktree, "Add worktree")
+                        .description("Check out a branch in another folder")
                         .on_click(move |_, _, cx| {
                             menu_wt.update(cx, |pane, cx| {
                                 pane.menu_open = false;
@@ -766,30 +754,30 @@ impl Render for BranchPanel {
             }
             if has_submodules {
                 menu = menu.child(
-                    Button::new("submodules-update-all", "Update submodules")
-                        .icon(IconName::Refresh)
-                        .ghost()
-                        .full_width()
-                        .on_click(move |_, _, cx| {
-                            menu_sub.update(cx, |pane, cx| {
-                                pane.menu_open = false;
-                                pane.deliver(
-                                    Event::SubmoduleRequested {
-                                        op: SubmoduleOp::UpdateInitRecursive,
-                                        path: None,
-                                    },
-                                    cx,
-                                );
-                            });
-                        }),
+                    ui::MenuItem::new(
+                        "submodules-update-all",
+                        IconName::Refresh,
+                        "Update submodules",
+                    )
+                    .description("Init and update recursively")
+                    .on_click(move |_, _, cx| {
+                        menu_sub.update(cx, |pane, cx| {
+                            pane.menu_open = false;
+                            pane.deliver(
+                                Event::SubmoduleRequested {
+                                    op: SubmoduleOp::UpdateInitRecursive,
+                                    path: None,
+                                },
+                                cx,
+                            );
+                        });
+                    }),
                 );
             }
             if has_lfs {
                 menu = menu.child(
-                    Button::new("lfs-pull-all", "Pull LFS objects")
-                        .icon(IconName::Fetch)
-                        .ghost()
-                        .full_width()
+                    ui::MenuItem::new("lfs-pull-all", IconName::Fetch, "Pull LFS objects")
+                        .description("Download tracked pointer files")
                         .on_click(move |_, _, cx| {
                             menu_lfs.update(cx, |pane, cx| {
                                 pane.menu_open = false;
@@ -802,36 +790,61 @@ impl Render for BranchPanel {
         });
 
         let lfs_expanded = !self.collapsed.contains("LFS");
+        let show_filter = self.filter_open || filtering;
+        let toggle_filter = cx.entity();
         let panel = div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(hsla(p.bg_panel))
+            .bg(hsla(p.bg_app))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_none()
                     .gap(px(SPACE_2))
-                    .px(px(SPACE_3))
-                    .py(px(SPACE_2))
-                    .border_b_1()
-                    .border_color(hsla(p.line))
+                    .px(px(SPACE_2))
+                    .pt(px(SPACE_1))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap(px(SPACE_1))
-                            .child(SectionLabel::new("Repository"))
+                            .px(px(SPACE_2))
+                            .child(SectionLabel::new("Refs"))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(SPACE_1))
+                                    .gap(px(SPACE_1 / 2.0))
                                     .child(
-                                        Button::new("new-branch", "Branch")
+                                        Button::new("toggle-ref-filter", "")
+                                            .tooltip("Filter branches and refs")
+                                            .icon(IconName::Search)
+                                            .ghost()
+                                            .compact()
+                                            .on_click(move |_, window, cx| {
+                                                toggle_filter.update(cx, |pane, cx| {
+                                                    pane.filter_open = !pane.filter_open;
+                                                    if pane.filter_open {
+                                                        pane.filter.update(cx, |ed, cx| {
+                                                            ed.focus(window, cx);
+                                                        });
+                                                    } else {
+                                                        pane.filter.update(cx, |ed, cx| {
+                                                            ed.set_text("", cx);
+                                                        });
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("new-branch", "")
+                                            .tooltip("New branch")
                                             .icon(IconName::Plus)
+                                            .ghost()
                                             .compact()
                                             .on_click(move |_, _, cx| {
                                                 new.update(cx, |this, cx| {
@@ -860,12 +873,11 @@ impl Render for BranchPanel {
                                     ),
                             ),
                     )
-                    .child(
+                    .children(show_filter.then(|| {
                         div()
                             .flex()
                             .items_center()
                             .gap(px(SPACE_1))
-                            .child(Icon::new(IconName::Search).small().color(p.ink_faint))
                             .child(div().flex_1().min_w(px(0.)).child(self.filter.clone()))
                             .children(filtering.then(|| {
                                 Button::new("sidebar-filter-clear", "")
@@ -879,8 +891,8 @@ impl Render for BranchPanel {
                                             cx.notify();
                                         });
                                     })
-                            })),
-                    ),
+                            }))
+                    })),
             );
 
         let text = self.editor.read(cx).text().trim().to_owned();

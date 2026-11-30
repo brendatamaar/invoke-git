@@ -8,10 +8,8 @@ use gpui::{
     Render, StatefulInteractiveElement, Styled, Subscription, Window, deferred, div, px,
 };
 use invoke_core::{Event, Notice, OpId, OpPhase, PullMode, RunningOp};
-use tokens::{
-    RADIUS_LG, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_8, TEXT_CODE_SMALL, TEXT_SMALL,
-};
-use ui::convert::{hsla, shadows};
+use tokens::{ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, TEXT_CODE_SMALL, TEXT_SMALL};
+use ui::convert::hsla;
 use ui::{Banner, BannerKind, Button, IconName, ProgressBar, TextStyleExt, ThemeExt};
 
 use crate::auth_prompt::{AuthEvent, AuthPromptView};
@@ -37,6 +35,7 @@ pub enum SyncEvent {
 pub struct SyncButtons {
     session: Entity<RepoSession>,
     pull_menu_open: bool,
+    suppress_primary: bool,
     _observe: Subscription,
 }
 
@@ -51,8 +50,14 @@ impl SyncButtons {
         Self {
             session,
             pull_menu_open: false,
+            suppress_primary: false,
             _observe: observe,
         }
+    }
+
+    /// Suppresses primary accent styling on Push/Pull while another primary CTA (Commit) is ready.
+    pub fn set_suppress_primary(&mut self, suppress: bool) {
+        self.suppress_primary = suppress;
     }
 }
 
@@ -110,8 +115,10 @@ impl Render for SyncButtons {
             self.session.clone(),
         );
         let review = cx.entity();
-        let push_is_primary = ready && can_push && (ahead > 0 || publishes);
-        let pull_is_primary = ready && can_pull && behind > 0 && !push_is_primary;
+        let push_is_primary =
+            !self.suppress_primary && ready && can_push && (ahead > 0 || publishes);
+        let pull_is_primary =
+            !self.suppress_primary && ready && can_pull && behind > 0 && !push_is_primary;
 
         let mut pull_btn = Button::new("sync-pull", pull_label)
             .icon(IconName::Pull)
@@ -147,22 +154,10 @@ impl Render for SyncButtons {
                 )
                 .children((self.pull_menu_open && ready && can_pull).then(|| {
                     deferred(
-                        div()
-                            .id("sync-pull-popover")
-                            .occlude()
+                        ui::menu_surface("sync-pull-popover", SIDEBAR, cx)
                             .absolute()
                             .top(px(ROW_LIST + SPACE_1))
                             .right(px(0.))
-                            .flex()
-                            .flex_col()
-                            .min_w(px(SIDEBAR - SPACE_8 * 2.0))
-                            .gap(px(SPACE_1 / 2.0))
-                            .p(px(SPACE_1))
-                            .rounded(px(RADIUS_LG))
-                            .border_1()
-                            .border_color(hsla(p.line))
-                            .bg(hsla(p.bg_raised))
-                            .shadow(shadows(p.shadow_overlay))
                             .on_mouse_down_out(move |_, _, cx| {
                                 cx.stop_propagation();
                                 close_out.update(cx, |this, cx| {
@@ -170,31 +165,36 @@ impl Render for SyncButtons {
                                     cx.notify();
                                 });
                             })
+                            .child(ui::menu_label("PULL STRATEGY", cx))
                             .child(
-                                Button::new("sync-pull-merge", "Pull (merge)")
-                                    .icon(IconName::Pull)
-                                    .ghost()
-                                    .full_width()
-                                    .on_click(move |_, _, cx| {
-                                        close_merge.update(cx, |this, cx| {
-                                            this.pull_menu_open = false;
-                                            cx.notify();
-                                        });
-                                        pull_merge(&s3, cx);
-                                    }),
+                                ui::MenuItem::new(
+                                    "sync-pull-merge",
+                                    IconName::Pull,
+                                    "Pull (merge)",
+                                )
+                                .description("Merge upstream commits into branch")
+                                .on_click(move |_, _, cx| {
+                                    close_merge.update(cx, |this, cx| {
+                                        this.pull_menu_open = false;
+                                        cx.notify();
+                                    });
+                                    pull_merge(&s3, cx);
+                                }),
                             )
                             .child(
-                                Button::new("sync-rebase", "Pull with rebase")
-                                    .icon(IconName::Branch)
-                                    .ghost()
-                                    .full_width()
-                                    .on_click(move |_, _, cx| {
-                                        close_rebase.update(cx, |this, cx| {
-                                            this.pull_menu_open = false;
-                                            cx.notify();
-                                        });
-                                        rebase(&s4, cx);
-                                    }),
+                                ui::MenuItem::new(
+                                    "sync-rebase",
+                                    IconName::Rebase,
+                                    "Pull with rebase",
+                                )
+                                .description("Replay local commits on top")
+                                .on_click(move |_, _, cx| {
+                                    close_rebase.update(cx, |this, cx| {
+                                        this.pull_menu_open = false;
+                                        cx.notify();
+                                    });
+                                    rebase(&s4, cx);
+                                }),
                             ),
                     )
                 }));
@@ -215,6 +215,7 @@ impl Render for SyncButtons {
             .child(
                 Button::new("sync-fetch", "Fetch")
                     .icon(IconName::Fetch)
+                    .ghost()
                     .disabled(!ready)
                     .on_click(move |_, _, cx| fetch(&s1, cx)),
             )
