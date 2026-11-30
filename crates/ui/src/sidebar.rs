@@ -1,62 +1,539 @@
-//! The repository sidebar (backlog task 15, and the stash section of task
-//! 20): local branches with their ahead and behind counts, remote branches
-//! and tags, in sections. The rows are pure (refs in, rows out); the
-//! component draws them and reports what the user asked for.
+//! The refs list of the repository sidebar: branches with their ahead and
+//! behind counts, remote branches grouped per remote, tags, stashes,
+//! worktrees and submodules, in collapsible sections.
+//!
+//! Everything that decides *what* is shown is pure: [`ref_lists`] turns the
+//! snapshot into lists, [`visible_rows`] applies the filter, the collapsed
+//! sections and the "Show N more" limit, and [`row_menu`] lists the context
+//! menu of a row. The [`Sidebar`] component only draws the rows and reports
+//! what the user asked for as a [`SideAction`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, px, uniform_list,
+    App, ElementId, Entity, HighlightStyle, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, UniformListScrollHandle, Window, anchored,
+    deferred, div, px, uniform_list,
 };
 use invoke_core::{AdvancedSnapshot, Head, RefsSnapshot, StashEntry, SubmoduleState, Tracking};
 use tokens::{
-    RADIUS_MD, RADIUS_SM, ROW_DIFF, ROW_LIST, SPACE_1, SPACE_2, TEXT_BODY, TEXT_LABEL, TEXT_SMALL,
+    RADIUS_MD, RADIUS_SM, ROW_DIFF, ROW_LIST, Rgba, SIDEBAR, SPACE_1, SPACE_2, SPACE_4, SPACE_6,
+    TEXT_BODY, TEXT_BODY_MEDIUM, TEXT_LABEL, TEXT_SMALL,
 };
 
-use crate::components::{Button, Icon, IconName};
+use crate::components::{
+    Divider, Icon, IconName, MenuItem, Pill, PillTone, menu_surface, text_tooltip,
+};
 use crate::convert::hsla;
 use crate::focus;
 use crate::scrollbar::Scrollbar;
 use crate::text::TextStyleExt;
 use crate::theme::ThemeExt;
 
-/// One row of the sidebar.
+/// How many rows BRANCHES and each remote show before "Show N more".
+pub const SHOW_MORE_LIMIT: usize = 10;
+
+/// A section of the refs list, in display order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RefSection {
+    Branches,
+    Remotes,
+    Tags,
+    Stashes,
+    Worktrees,
+    Submodules,
+}
+
+impl RefSection {
+    pub const ALL: [RefSection; 6] = [
+        RefSection::Branches,
+        RefSection::Remotes,
+        RefSection::Tags,
+        RefSection::Stashes,
+        RefSection::Worktrees,
+        RefSection::Submodules,
+    ];
+
+    /// The uppercase header text, which is also the collapse key.
+    pub fn title(self) -> &'static str {
+        match self {
+            RefSection::Branches => "BRANCHES",
+            RefSection::Remotes => "REMOTES",
+            RefSection::Tags => "TAGS",
+            RefSection::Stashes => "STASHES",
+            RefSection::Worktrees => "WORKTREES",
+            RefSection::Submodules => "SUBMODULES",
+        }
+    }
+
+    /// What the header's `+` creates, for the sections that have one.
+    pub fn create_label(self) -> Option<&'static str> {
+        match self {
+            RefSection::Branches => Some("New branch"),
+            RefSection::Tags => Some("New tag"),
+            RefSection::Stashes => Some("Stash changes"),
+            RefSection::Worktrees => Some("Add worktree"),
+            RefSection::Remotes | RefSection::Submodules => None,
+        }
+    }
+}
+
+/// The collapse and "show all" key of a remote's sub-group.
+pub fn remote_key(remote: &str) -> String {
+    format!("remote:{remote}")
+}
+
+/// A local branch as the snapshot has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalBranch {
+    pub name: String,
+    pub current: bool,
+    pub tracking: Option<Tracking>,
+}
+
+/// The branches of one remote, without the `remote/` prefix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteBranches {
+    pub remote: String,
+    pub branches: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeItem {
+    pub path: String,
+    pub name: String,
+    /// The branch (or short commit) checked out there.
+    pub branch: String,
+    pub main: bool,
+    pub current: bool,
+    pub locked: bool,
+    pub prunable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmoduleItem {
+    pub path: String,
+    pub name: String,
+    pub state: SubmoduleState,
+}
+
+/// Every list of the sidebar, unfiltered, in display order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RefLists {
+    pub branches: Vec<LocalBranch>,
+    pub remotes: Vec<RemoteBranches>,
+    pub tags: Vec<String>,
+    /// Stash messages, newest (`{0}`) first.
+    pub stashes: Vec<String>,
+    pub worktrees: Vec<WorktreeItem>,
+    pub submodules: Vec<SubmoduleItem>,
+}
+
+fn worktree_branch(head: Option<&Head>) -> String {
+    match head {
+        Some(Head::Branch { name, .. } | Head::Unborn(name)) => name.0.clone(),
+        Some(Head::Detached(oid)) => oid.as_hex()[..7.min(oid.as_hex().len())].to_owned(),
+        None => String::new(),
+    }
+}
+
+/// Reads the lists out of a snapshot: the current branch first then the
+/// other branches by name, remotes by name with their branches by name
+/// (`HEAD` left out), tags, stashes, worktrees and submodules as listed.
+pub fn ref_lists(
+    refs: &RefsSnapshot,
+    head: &Head,
+    stashes: &[StashEntry],
+    advanced: &AdvancedSnapshot,
+) -> RefLists {
+    let current = match head {
+        Head::Branch { name, .. } | Head::Unborn(name) => Some(name.0.as_str()),
+        Head::Detached(_) => None,
+    };
+    let mut branches: Vec<LocalBranch> = Vec::new();
+    let mut remotes: Vec<RemoteBranches> = Vec::new();
+    for name in refs.refs.keys() {
+        let full = name.0.as_str();
+        if let Some(branch) = full.strip_prefix("refs/heads/") {
+            let tracking = refs
+                .upstreams
+                .get(&invoke_core::BranchName(branch.to_owned()))
+                .map(|upstream| upstream.tracking);
+            branches.push(LocalBranch {
+                name: branch.to_owned(),
+                current: Some(branch) == current,
+                tracking,
+            });
+        } else if let Some(rest) = full.strip_prefix("refs/remotes/")
+            && let Some((remote, branch)) = rest.split_once('/')
+            && branch != "HEAD"
+        {
+            match remotes.iter_mut().find(|group| group.remote == remote) {
+                Some(group) => group.branches.push(branch.to_owned()),
+                None => remotes.push(RemoteBranches {
+                    remote: remote.to_owned(),
+                    branches: vec![branch.to_owned()],
+                }),
+            }
+        }
+    }
+    // An unborn branch has no ref yet but is still the current one.
+    if let Some(name) = current
+        && !branches.iter().any(|branch| branch.name == name)
+    {
+        branches.push(LocalBranch {
+            name: name.to_owned(),
+            current: true,
+            tracking: None,
+        });
+    }
+    branches.sort_by(|a, b| (!a.current, &a.name).cmp(&(!b.current, &b.name)));
+    remotes.sort_by(|a, b| a.remote.cmp(&b.remote));
+    for group in &mut remotes {
+        group.branches.sort();
+    }
+    RefLists {
+        branches,
+        remotes,
+        tags: refs.tags().into_iter().map(|tag| tag.name.0).collect(),
+        stashes: stashes.iter().map(|entry| entry.message.clone()).collect(),
+        worktrees: advanced
+            .worktrees
+            .iter()
+            .map(|wt| WorktreeItem {
+                path: wt.path.clone(),
+                name: wt.name.clone(),
+                branch: worktree_branch(wt.head.as_ref()),
+                main: wt.is_main,
+                current: wt.is_current,
+                locked: wt.locked.is_some(),
+                prunable: wt.prunable,
+            })
+            .collect(),
+        submodules: advanced
+            .submodules
+            .iter()
+            .map(|sub| SubmoduleItem {
+                path: sub.path.0.clone(),
+                name: sub.name.clone(),
+                state: sub.state,
+            })
+            .collect(),
+    }
+}
+
+/// `↑2`, `↓3`, `↑1 ↓3` or `gone`; nothing when the branch is level with its
+/// upstream (`↑0 ↓0` is noise).
+pub fn tracking_text(tracking: Tracking) -> Option<String> {
+    match tracking {
+        Tracking::Gone => Some("gone".to_owned()),
+        Tracking::Apart {
+            ahead: 0,
+            behind: 0,
+        } => None,
+        Tracking::Apart { ahead, behind: 0 } => Some(format!("↑{ahead}")),
+        Tracking::Apart { ahead: 0, behind } => Some(format!("↓{behind}")),
+        Tracking::Apart { ahead, behind } => Some(format!("↑{ahead} ↓{behind}")),
+    }
+}
+
+/// The pill of a submodule that needs attention; none for a clean one.
+pub fn submodule_attention(state: SubmoduleState) -> Option<&'static str> {
+    match state {
+        SubmoduleState::Clean => None,
+        SubmoduleState::Uninitialized => Some("uninit"),
+        SubmoduleState::OutOfSync => Some("out of sync"),
+        SubmoduleState::Dirty => Some("dirty"),
+        SubmoduleState::MergeConflict => Some("conflict"),
+    }
+}
+
+/// Where `needle` first occurs in `text`, ignoring case, as a byte range of
+/// `text` (so it can be highlighted). Leading and trailing spaces of the
+/// needle are ignored; an empty needle matches nothing.
+pub fn match_range(text: &str, needle: &str) -> Option<Range<usize>> {
+    let needle: Vec<char> = needle.trim().chars().flat_map(char::to_lowercase).collect();
+    if needle.is_empty() {
+        return None;
+    }
+    'start: for (start, _) in text.char_indices() {
+        let mut matched = 0;
+        for (offset, ch) in text[start..].char_indices() {
+            for lower in ch.to_lowercase() {
+                if matched == needle.len() || needle[matched] != lower {
+                    continue 'start;
+                }
+                matched += 1;
+            }
+            if matched == needle.len() {
+                return Some(start..start + offset + ch.len_utf8());
+            }
+        }
+        // The text ran out before the needle did; later starts are shorter.
+        return None;
+    }
+    None
+}
+
+fn hit(text: &str, needle: &str) -> bool {
+    match_range(text, needle).is_some()
+}
+
+/// One row of the sidebar's list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SideRow {
-    Header(String),
+    /// A section header: `count` is `14`, or `6 OF 14` while filtering.
+    Header {
+        section: RefSection,
+        count: String,
+        open: bool,
+    },
+    /// A remote's collapsible sub-group under REMOTES.
+    RemoteGroup {
+        remote: String,
+        count: String,
+        open: bool,
+    },
     Local {
         name: String,
         current: bool,
-        /// `↑2 ↓0`, or `gone`; none for a branch without an upstream.
+        /// See [`tracking_text`].
         tracking: Option<String>,
+        gone: bool,
     },
-    /// `origin/main`.
-    Remote(String),
+    /// A remote branch, `branch` without the `remote/` prefix.
+    Remote {
+        remote: String,
+        branch: String,
+    },
     Tag(String),
-    /// A stash entry: its position, a one-line label.
+    /// A stash entry: its position (`{0}` is the newest) and message.
     Stash {
         index: usize,
         label: String,
     },
-    /// P10: a git worktree (main or linked).
-    Worktree {
-        path: String,
-        label: String,
-        branch: String,
-        main: bool,
-        current: bool,
-        locked: bool,
-        prunable: bool,
+    Worktree(WorktreeItem),
+    Submodule(SubmoduleItem),
+    /// "Show N more" under a list cut at [`SHOW_MORE_LIMIT`].
+    ShowMore {
+        list: String,
+        hidden: usize,
     },
-    /// P10: a configured submodule with its operational status.
-    Submodule {
-        path: String,
-        name: String,
-        status: String,
-        state: SubmoduleState,
+    /// "Show less" under a list the user expanded.
+    ShowLess {
+        list: String,
     },
+}
+
+/// What a row is called in its tooltip, filter and highlight.
+pub fn row_text(row: &SideRow) -> Option<&str> {
+    match row {
+        SideRow::Local { name, .. } | SideRow::Tag(name) => Some(name),
+        SideRow::Remote { branch, .. } => Some(branch),
+        SideRow::Stash { label, .. } => Some(label),
+        SideRow::Worktree(wt) => Some(&wt.name),
+        SideRow::Submodule(sub) => Some(&sub.path),
+        SideRow::RemoteGroup { remote, .. } => Some(remote),
+        SideRow::Header { .. } | SideRow::ShowMore { .. } | SideRow::ShowLess { .. } => None,
+    }
+}
+
+/// A stable key for a row (selection, open menu, focus), unique in a list.
+pub fn row_key(row: &SideRow) -> String {
+    match row {
+        SideRow::Header { section, .. } => format!("h:{}", section.title()),
+        SideRow::RemoteGroup { remote, .. } => format!("g:{remote}"),
+        SideRow::Local { name, .. } => format!("b:{name}"),
+        SideRow::Remote { remote, branch } => format!("r:{remote}/{branch}"),
+        SideRow::Tag(name) => format!("t:{name}"),
+        SideRow::Stash { index, .. } => format!("s:{index}"),
+        SideRow::Worktree(wt) => format!("w:{}", wt.path),
+        SideRow::Submodule(sub) => format!("m:{}", sub.path),
+        SideRow::ShowMore { list, .. } | SideRow::ShowLess { list } => format!("more:{list}"),
+    }
+}
+
+/// Cuts `items` at [`SHOW_MORE_LIMIT`] with a "Show N more" row unless the
+/// list is expanded (then a "Show less" row follows) or a filter is active.
+fn limited(
+    items: Vec<SideRow>,
+    list: &str,
+    filtering: bool,
+    expanded: &HashSet<String>,
+) -> Vec<SideRow> {
+    if filtering || items.len() <= SHOW_MORE_LIMIT {
+        return items;
+    }
+    let mut items = items;
+    if expanded.contains(list) {
+        items.push(SideRow::ShowLess {
+            list: list.to_owned(),
+        });
+    } else {
+        let hidden = items.len() - SHOW_MORE_LIMIT;
+        items.truncate(SHOW_MORE_LIMIT);
+        items.push(SideRow::ShowMore {
+            list: list.to_owned(),
+            hidden,
+        });
+    }
+    items
+}
+
+fn count_text(shown: usize, total: usize, filtering: bool) -> String {
+    if filtering {
+        format!("{shown} OF {total}")
+    } else {
+        total.to_string()
+    }
+}
+
+/// The rows to draw. A section without entries (or, while filtering,
+/// without matches) is left out. While `query` is not blank every section
+/// and remote with a match is open and no list is cut short; otherwise a
+/// section or remote whose key is in `collapsed` shows only its header, and
+/// BRANCHES and each remote are cut at [`SHOW_MORE_LIMIT`] unless their key
+/// is in `expanded`.
+pub fn visible_rows(
+    lists: &RefLists,
+    query: &str,
+    collapsed: &HashSet<String>,
+    expanded: &HashSet<String>,
+) -> Vec<SideRow> {
+    let needle = query.trim();
+    let filtering = !needle.is_empty();
+    let keep = |text: &str| !filtering || hit(text, needle);
+    let open = |key: &str| filtering || !collapsed.contains(key);
+    let mut out = Vec::new();
+    let section = |out: &mut Vec<SideRow>, section: RefSection, items: Vec<SideRow>, total| {
+        if items.is_empty() {
+            return;
+        }
+        let is_open = open(section.title());
+        out.push(SideRow::Header {
+            section,
+            count: count_text(items.len(), total, filtering),
+            open: is_open,
+        });
+        if is_open {
+            out.extend(items);
+        }
+    };
+
+    let branches: Vec<SideRow> = lists
+        .branches
+        .iter()
+        .filter(|branch| keep(&branch.name))
+        .map(|branch| SideRow::Local {
+            name: branch.name.clone(),
+            current: branch.current,
+            tracking: branch.tracking.and_then(tracking_text),
+            gone: branch.tracking == Some(Tracking::Gone),
+        })
+        .collect();
+    if !branches.is_empty() {
+        let shown = branches.len();
+        let title = RefSection::Branches.title();
+        let rows = limited(branches, title, filtering, expanded);
+        let is_open = open(title);
+        out.push(SideRow::Header {
+            section: RefSection::Branches,
+            count: count_text(shown, lists.branches.len(), filtering),
+            open: is_open,
+        });
+        if is_open {
+            out.extend(rows);
+        }
+    }
+
+    let mut remote_rows = Vec::new();
+    let mut remote_shown = 0;
+    for group in &lists.remotes {
+        let full = |branch: &str| format!("{}/{branch}", group.remote);
+        let items: Vec<SideRow> = group
+            .branches
+            .iter()
+            .filter(|branch| keep(branch) || keep(&full(branch)))
+            .map(|branch| SideRow::Remote {
+                remote: group.remote.clone(),
+                branch: branch.clone(),
+            })
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        remote_shown += items.len();
+        let key = remote_key(&group.remote);
+        let is_open = open(&key);
+        remote_rows.push(SideRow::RemoteGroup {
+            remote: group.remote.clone(),
+            count: count_text(items.len(), group.branches.len(), filtering),
+            open: is_open,
+        });
+        if is_open {
+            remote_rows.extend(limited(items, &key, filtering, expanded));
+        }
+    }
+    if remote_shown > 0 {
+        let total = lists.remotes.iter().map(|g| g.branches.len()).sum();
+        let is_open = open(RefSection::Remotes.title());
+        out.push(SideRow::Header {
+            section: RefSection::Remotes,
+            count: count_text(remote_shown, total, filtering),
+            open: is_open,
+        });
+        if is_open {
+            out.extend(remote_rows);
+        }
+    }
+
+    let tags = lists
+        .tags
+        .iter()
+        .filter(|tag| keep(tag))
+        .map(|tag| SideRow::Tag(tag.clone()))
+        .collect();
+    section(&mut out, RefSection::Tags, tags, lists.tags.len());
+    let stashes = lists
+        .stashes
+        .iter()
+        .enumerate()
+        .filter(|(_, label)| keep(label))
+        .map(|(index, label)| SideRow::Stash {
+            index,
+            label: label.clone(),
+        })
+        .collect();
+    section(&mut out, RefSection::Stashes, stashes, lists.stashes.len());
+    let worktrees = lists
+        .worktrees
+        .iter()
+        .filter(|wt| keep(&wt.name) || keep(&wt.branch))
+        .map(|wt| SideRow::Worktree(wt.clone()))
+        .collect();
+    section(
+        &mut out,
+        RefSection::Worktrees,
+        worktrees,
+        lists.worktrees.len(),
+    );
+    let submodules = lists
+        .submodules
+        .iter()
+        .filter(|sub| keep(&sub.path) || keep(&sub.name))
+        .map(|sub| SideRow::Submodule(sub.clone()))
+        .collect();
+    section(
+        &mut out,
+        RefSection::Submodules,
+        submodules,
+        lists.submodules.len(),
+    );
+    out
 }
 
 /// What the user asked for in the sidebar.
@@ -69,242 +546,331 @@ pub enum SideAction {
     /// Create a local branch from the remote branch (`origin/main`) and
     /// switch to it.
     CheckOutRemote(String),
+    /// Open the new-branch form starting at the commit of this full ref
+    /// (`refs/heads/main`, `refs/remotes/origin/main`, `refs/tags/v1`).
+    NewBranchFrom(String),
+    /// Put this text (a ref name or a path) on the clipboard.
+    CopyName(String),
     ManageTag(String),
     /// Apply, pop or drop the stash entry at this position.
     StashApply(usize),
     StashPop(usize),
     StashDrop(usize),
-    /// P10: open a linked/main worktree in its own tab, or remove a linked one.
+    /// Open a linked/main worktree in its own tab, or remove a linked one.
     WorktreeOpen(String),
     WorktreeRemove(String),
-    /// P10: update (`--init --recursive`) or sync (`--recursive`) a submodule.
+    /// Update (`--init --recursive`) or sync (`--recursive`) a submodule.
     SubmoduleUpdate(Option<String>),
     SubmoduleSync(Option<String>),
-    /// Toggle collapse/expand on a section header.
+    /// Collapse or expand a section (its title) or a remote ([`remote_key`]).
     ToggleSection(String),
-    /// Trigger the inline creation/action button on a section header.
-    SectionAction(String),
+    /// Show all rows of a list cut at [`SHOW_MORE_LIMIT`], or cut it again.
+    ToggleShowAll(String),
+    /// The `+` on a section header.
+    SectionAction(RefSection),
 }
 
-fn tracking_text(tracking: Tracking) -> String {
-    match tracking {
-        Tracking::Gone => "gone".to_owned(),
-        Tracking::Apart { ahead, behind } => format!("↑{ahead} ↓{behind}"),
+/// One entry of a row's context menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuEntry {
+    Item(MenuCommand),
+    Divider,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuCommand {
+    pub label: &'static str,
+    pub icon: IconName,
+    /// A key that really does this on the focused row.
+    pub hint: Option<&'static str>,
+    pub danger: bool,
+    pub disabled: bool,
+    pub action: SideAction,
+}
+
+fn item(label: &'static str, icon: IconName, action: SideAction) -> MenuCommand {
+    MenuCommand {
+        label,
+        icon,
+        hint: None,
+        danger: false,
+        disabled: false,
+        action,
     }
 }
 
-fn worktree_branch_label(head: Option<&Head>, locked: bool, prunable: bool) -> String {
-    let base = match head {
-        Some(Head::Branch { name, .. } | Head::Unborn(name)) => name.0.clone(),
-        Some(Head::Detached(oid)) => oid.as_hex()[..7.min(oid.as_hex().len())].to_owned(),
-        None => "unknown".to_owned(),
-    };
-    if prunable {
-        format!("{base} · missing")
-    } else if locked {
-        format!("{base} · locked")
-    } else {
-        base
+impl MenuCommand {
+    fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
+    fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 }
 
-fn submodule_status_label(state: SubmoduleState) -> &'static str {
-    match state {
-        SubmoduleState::Clean => "clean",
-        SubmoduleState::Uninitialized => "uninit",
-        SubmoduleState::OutOfSync => "out of sync",
-        SubmoduleState::Dirty => "dirty",
-        SubmoduleState::MergeConflict => "conflict",
-    }
-}
-
-/// The rows for the refs: LOCAL (the current branch first, then the others
-/// by name), one REMOTE section per remote, TAGS, STASHES, WORKTREES, and
-/// SUBMODULES when there are any. A section without entries has no rows.
-pub fn sidebar_rows(
-    refs: &RefsSnapshot,
-    head: &Head,
-    stashes: &[StashEntry],
-    advanced: &AdvancedSnapshot,
-) -> Vec<SideRow> {
-    let current = match head {
-        Head::Branch { name, .. } | Head::Unborn(name) => Some(name.0.as_str()),
-        Head::Detached(_) => None,
-    };
-    let mut locals: Vec<(&str, Option<String>)> = Vec::new();
-    let mut remotes: Vec<(&str, &str)> = Vec::new(); // (remote, branch)
-    for name in refs.refs.keys() {
-        let full = name.0.as_str();
-        if let Some(branch) = full.strip_prefix("refs/heads/") {
-            let tracking = refs
-                .upstreams
-                .get(&invoke_core::BranchName(branch.to_owned()))
-                .map(|upstream| tracking_text(upstream.tracking));
-            locals.push((branch, tracking));
-        } else if let Some(rest) = full.strip_prefix("refs/remotes/")
-            && let Some((remote, branch)) = rest.split_once('/')
-            && branch != "HEAD"
-        {
-            remotes.push((remote, branch));
-        }
-    }
-    // An unborn branch has no ref yet but is still the current one.
-    if let Some(name) = current
-        && !locals.iter().any(|(n, _)| *n == name)
-    {
-        locals.push((name, None));
-    }
-    locals.sort_by_key(|(name, _)| (Some(*name) != current, *name));
-
-    let mut rows = Vec::new();
-    if !locals.is_empty() {
-        rows.push(SideRow::Header("LOCAL".to_owned()));
-        for (name, tracking) in locals {
-            rows.push(SideRow::Local {
-                name: name.to_owned(),
-                current: Some(name) == current,
-                tracking,
-            });
-        }
-    }
-    remotes.sort();
-    let mut last: Option<&str> = None;
-    for (remote, branch) in remotes {
-        if last != Some(remote) {
-            rows.push(SideRow::Header(format!(
-                "REMOTE · {}",
-                remote.to_uppercase()
-            )));
-            last = Some(remote);
-        }
-        rows.push(SideRow::Remote(format!("{remote}/{branch}")));
-    }
-    let tags = refs.tags();
-    if !tags.is_empty() {
-        rows.push(SideRow::Header("TAGS".to_owned()));
-        rows.extend(tags.into_iter().map(|tag| SideRow::Tag(tag.name.0)));
-    }
-    if !stashes.is_empty() {
-        rows.push(SideRow::Header("STASHES".to_owned()));
-        for (index, entry) in stashes.iter().enumerate() {
-            rows.push(SideRow::Stash {
-                index,
-                label: entry.message.clone(),
-            });
-        }
-    }
-    if !advanced.worktrees.is_empty() {
-        rows.push(SideRow::Header("WORKTREES".to_owned()));
-        for wt in &advanced.worktrees {
-            rows.push(SideRow::Worktree {
-                path: wt.path.clone(),
-                label: wt.name.clone(),
-                branch: worktree_branch_label(wt.head.as_ref(), wt.locked.is_some(), wt.prunable),
-                main: wt.is_main,
-                current: wt.is_current,
-                locked: wt.locked.is_some(),
-                prunable: wt.prunable,
-            });
-        }
-    }
-    if !advanced.submodules.is_empty() {
-        rows.push(SideRow::Header("SUBMODULES".to_owned()));
-        for sub in &advanced.submodules {
-            rows.push(SideRow::Submodule {
-                path: sub.path.0.clone(),
-                name: sub.name.clone(),
-                status: submodule_status_label(sub.state).to_owned(),
-                state: sub.state,
-            });
-        }
-    }
-    rows
-}
-
-/// Count items under each `SideRow::Header`.
-pub fn section_counts(rows: &[SideRow]) -> HashMap<String, usize> {
-    let mut counts = HashMap::new();
-    let mut current: Option<&str> = None;
-    for row in rows {
-        match row {
-            SideRow::Header(title) => {
-                current = Some(title.as_str());
-                counts.entry(title.clone()).or_insert(0);
-            }
-            _ => {
-                if let Some(section) = current {
-                    *counts.entry(section.to_owned()).or_insert(0) += 1;
-                }
-            }
-        }
-    }
-    counts
-}
-
-fn row_matches(row: &SideRow, needle: &str) -> bool {
+/// The context menu of a row (the `···` button and right click): the
+/// primary action first (Enter), destructive items last after a divider.
+pub fn row_menu(row: &SideRow) -> Vec<MenuEntry> {
+    use MenuEntry::{Divider, Item};
     match row {
-        SideRow::Header(_) => false,
-        SideRow::Local { name, .. } => name.to_lowercase().contains(needle),
-        SideRow::Remote(name) | SideRow::Tag(name) => name.to_lowercase().contains(needle),
-        SideRow::Stash { label, .. } => label.to_lowercase().contains(needle),
-        SideRow::Worktree { label, branch, .. } => {
-            label.to_lowercase().contains(needle) || branch.to_lowercase().contains(needle)
+        SideRow::Local { name, current, .. } => vec![
+            Item(
+                item(
+                    "Switch to branch",
+                    IconName::Switch,
+                    SideAction::Switch(name.clone()),
+                )
+                .hint("Enter")
+                .disabled(*current),
+            ),
+            Item(item(
+                "New branch from here",
+                IconName::Branch,
+                SideAction::NewBranchFrom(format!("refs/heads/{name}")),
+            )),
+            Item(
+                item(
+                    "Rename…",
+                    IconName::Pencil,
+                    SideAction::Rename(name.clone()),
+                )
+                .hint("F2"),
+            ),
+            Item(
+                item(
+                    "Copy name",
+                    IconName::Copy,
+                    SideAction::CopyName(name.clone()),
+                )
+                .hint("Ctrl C"),
+            ),
+            Divider,
+            Item(
+                item(
+                    "Delete branch…",
+                    IconName::Trash,
+                    SideAction::Delete(name.clone()),
+                )
+                .hint("Del")
+                .danger()
+                .disabled(*current),
+            ),
+        ],
+        SideRow::Remote { remote, branch } => {
+            let full = format!("{remote}/{branch}");
+            vec![
+                Item(
+                    item(
+                        "Check out",
+                        IconName::Switch,
+                        SideAction::CheckOutRemote(full.clone()),
+                    )
+                    .hint("Enter"),
+                ),
+                Item(item(
+                    "New branch from here",
+                    IconName::Branch,
+                    SideAction::NewBranchFrom(format!("refs/remotes/{full}")),
+                )),
+                Item(item("Copy name", IconName::Copy, SideAction::CopyName(full)).hint("Ctrl C")),
+            ]
         }
-        SideRow::Submodule { path, name, .. } => {
-            path.to_lowercase().contains(needle) || name.to_lowercase().contains(needle)
+        SideRow::Tag(name) => vec![
+            Item(
+                item(
+                    "Manage tag…",
+                    IconName::Tag,
+                    SideAction::ManageTag(name.clone()),
+                )
+                .hint("Enter"),
+            ),
+            Item(item(
+                "New branch from here",
+                IconName::Branch,
+                SideAction::NewBranchFrom(format!("refs/tags/{name}")),
+            )),
+            Item(
+                item(
+                    "Copy name",
+                    IconName::Copy,
+                    SideAction::CopyName(name.clone()),
+                )
+                .hint("Ctrl C"),
+            ),
+        ],
+        SideRow::Stash { index, .. } => vec![
+            Item(
+                item(
+                    "Apply stash",
+                    IconName::Stash,
+                    SideAction::StashApply(*index),
+                )
+                .hint("Enter"),
+            ),
+            Item(item(
+                "Pop stash",
+                IconName::Pull,
+                SideAction::StashPop(*index),
+            )),
+            Divider,
+            Item(
+                item(
+                    "Drop stash…",
+                    IconName::Trash,
+                    SideAction::StashDrop(*index),
+                )
+                .hint("Del")
+                .danger(),
+            ),
+        ],
+        SideRow::Worktree(wt) => {
+            let can_open = !wt.current && !wt.prunable;
+            let can_remove = !wt.main && !wt.current;
+            vec![
+                Item(
+                    item(
+                        "Open in new tab",
+                        IconName::Worktree,
+                        SideAction::WorktreeOpen(wt.path.clone()),
+                    )
+                    .hint("Enter")
+                    .disabled(!can_open),
+                ),
+                Item(
+                    item(
+                        "Copy path",
+                        IconName::Copy,
+                        SideAction::CopyName(wt.path.clone()),
+                    )
+                    .hint("Ctrl C"),
+                ),
+                Divider,
+                Item(
+                    item(
+                        "Remove worktree…",
+                        IconName::Trash,
+                        SideAction::WorktreeRemove(wt.path.clone()),
+                    )
+                    .hint("Del")
+                    .danger()
+                    .disabled(!can_remove),
+                ),
+            ]
         }
+        SideRow::Submodule(sub) => vec![
+            Item(
+                item(
+                    "Update submodule",
+                    IconName::Refresh,
+                    SideAction::SubmoduleUpdate(Some(sub.path.clone())),
+                )
+                .hint("Enter"),
+            ),
+            Item(item(
+                "Sync submodule URL",
+                IconName::Fetch,
+                SideAction::SubmoduleSync(Some(sub.path.clone())),
+            )),
+            Item(
+                item(
+                    "Copy path",
+                    IconName::Copy,
+                    SideAction::CopyName(sub.path.clone()),
+                )
+                .hint("Ctrl C"),
+            ),
+        ],
+        SideRow::Header { .. }
+        | SideRow::RemoteGroup { .. }
+        | SideRow::ShowMore { .. }
+        | SideRow::ShowLess { .. } => Vec::new(),
     }
 }
 
-/// Filters sidebar rows by case-insensitive substring `query` and hides items
-/// under sections listed in `collapsed` when `query` is blank.
-pub fn filter_and_collapse_rows(
-    rows: &[SideRow],
-    query: &str,
-    collapsed: &HashSet<String>,
-) -> Vec<SideRow> {
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
-        let mut out = Vec::with_capacity(rows.len());
-        let mut hidden = false;
-        for row in rows {
-            match row {
-                SideRow::Header(title) => {
-                    hidden = collapsed.contains(title);
-                    out.push(row.clone());
-                }
-                _ if !hidden => out.push(row.clone()),
-                _ => {}
-            }
+/// What a key does on a focused row, by the hint its menu shows: the hints
+/// are never promises the keyboard does not keep. `key` is a GPUI key name
+/// (`enter`, `f2`, `delete`, `c`) and `ctrl` whether Control is held.
+pub fn row_shortcut(row: &SideRow, key: &str, ctrl: bool) -> Option<SideAction> {
+    let hint = match (key, ctrl) {
+        ("enter", false) => "Enter",
+        ("f2", false) => "F2",
+        ("delete", false) => "Del",
+        ("c", true) => "Ctrl C",
+        _ => return None,
+    };
+    row_menu(row).into_iter().find_map(|entry| match entry {
+        MenuEntry::Item(cmd) if cmd.hint == Some(hint) && !cmd.disabled => Some(cmd.action),
+        _ => None,
+    })
+}
+
+/// The action of a double click or Enter on a row.
+pub fn primary_action(row: &SideRow) -> Option<SideAction> {
+    match row {
+        SideRow::Header { section, .. } => {
+            Some(SideAction::ToggleSection(section.title().to_owned()))
         }
-        return out;
-    }
-    let mut out = Vec::new();
-    let mut pending_header: Option<SideRow> = None;
-    for row in rows {
-        match row {
-            SideRow::Header(_) => pending_header = Some(row.clone()),
-            _ if row_matches(row, &needle) => {
-                if let Some(header) = pending_header.take() {
-                    out.push(header);
-                }
-                out.push(row.clone());
-            }
-            _ => {}
+        SideRow::RemoteGroup { remote, .. } => Some(SideAction::ToggleSection(remote_key(remote))),
+        SideRow::ShowMore { list, .. } | SideRow::ShowLess { list } => {
+            Some(SideAction::ToggleShowAll(list.clone()))
         }
+        _ => row_shortcut(row, "enter", false),
     }
-    out
+}
+
+/// The text of a row's tooltip: the full name, plus tracking or the branch
+/// checked out in a worktree.
+pub fn row_tooltip(row: &SideRow) -> Option<String> {
+    match row {
+        SideRow::Local {
+            name,
+            tracking: Some(tracking),
+            ..
+        } => Some(format!("{name} · {tracking}")),
+        SideRow::Remote { remote, branch } => Some(format!("{remote}/{branch}")),
+        SideRow::Stash { index, label } => Some(format!("{label} · stash@{{{index}}}")),
+        SideRow::Worktree(wt) if !wt.branch.is_empty() => {
+            Some(format!("{} · {}", wt.path, wt.branch))
+        }
+        SideRow::Worktree(wt) => Some(wt.path.clone()),
+        SideRow::Submodule(sub) if sub.name != sub.path => {
+            Some(format!("{} ({})", sub.path, sub.name))
+        }
+        _ => row_text(row).map(str::to_owned),
+    }
 }
 
 type OnAction = Rc<dyn Fn(SideAction, &mut Window, &mut App)>;
 
+/// The open context menu: whose row, and where the pointer was (none when
+/// opened from the keyboard: it then drops below the row).
+#[derive(Clone, Debug, PartialEq)]
+struct OpenMenu {
+    key: String,
+    at: Option<Point<Pixels>>,
+}
+
+/// The width of a row context menu.
+const MENU_W: f32 = SIDEBAR - SPACE_4;
+/// The left padding of a row's content, and the extra indent of a branch
+/// row under a remote.
+const ROW_PAD: f32 = SPACE_2;
+const NESTED_INDENT: f32 = SPACE_6;
+/// The tooltip delay for full names (the mockup's 500 ms).
+const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+
 #[derive(IntoElement)]
 pub struct Sidebar {
     rows: Rc<[SideRow]>,
-    collapsed: Rc<HashSet<String>>,
-    counts: Rc<HashMap<String, usize>>,
-    section_actions: Rc<HashSet<String>>,
-    filtering: bool,
+    query: SharedString,
     on_action: OnAction,
 }
 
@@ -315,52 +881,155 @@ impl Sidebar {
     ) -> Self {
         Self {
             rows: rows.into(),
-            collapsed: Rc::new(HashSet::new()),
-            counts: Rc::new(HashMap::new()),
-            section_actions: Rc::new(HashSet::new()),
-            filtering: false,
+            query: SharedString::default(),
             on_action: Rc::new(on_action),
         }
     }
 
-    pub fn collapsed(mut self, collapsed: HashSet<String>) -> Self {
-        self.collapsed = Rc::new(collapsed);
-        self
-    }
-
-    pub fn counts(mut self, counts: HashMap<String, usize>) -> Self {
-        self.counts = Rc::new(counts);
-        self
-    }
-
-    pub fn section_actions(mut self, actions: HashSet<String>) -> Self {
-        self.section_actions = Rc::new(actions);
-        self
-    }
-
-    pub fn filtering(mut self, filtering: bool) -> Self {
-        self.filtering = filtering;
+    /// The filter text, to highlight what matched.
+    pub fn query(mut self, query: impl Into<SharedString>) -> Self {
+        self.query = query.into();
         self
     }
 }
 
-/// The room the hover buttons take, so a name is cut short instead of covered.
-const ROW_ACTIONS_W: f32 = 160.0;
-const REMOTE_ACTIONS_W: f32 = 100.0;
-/// Worktree status dot geometry from design tokens (8 px circle, 4 px radius).
-const WORKTREE_DOT_SIZE: f32 = SPACE_2;
-const WORKTREE_DOT_RADIUS: f32 = RADIUS_SM;
+/// What the shared row painter needs to know about one row.
+struct RowLook {
+    icon: IconName,
+    icon_color: Option<Rgba>,
+    text: String,
+    strong: bool,
+    indent: f32,
+    /// Faint text at the right end, swapped for `···` on hover.
+    meta: Option<(String, Rgba)>,
+    /// Pills and icons that stay visible on hover.
+    badges: Vec<gpui::AnyElement>,
+}
 
-/// The shared look of a sidebar row: focusable, with a hover group so its
-/// actions can appear.
-fn base_row(
-    id: ElementId,
+struct Ctx {
+    on_action: OnAction,
+    menu: Entity<Option<OpenMenu>>,
+    selected: Entity<Option<String>>,
+    query: SharedString,
+}
+
+fn context_menu(
+    key: &str,
+    entries: Vec<MenuEntry>,
+    at: Option<Point<Pixels>>,
+    ctx: &Ctx,
+    cx: &App,
+) -> impl IntoElement {
+    let close = ctx.menu.clone();
+    let key_close = ctx.menu.clone();
+    let mut surface = menu_surface(
+        ElementId::Name(format!("side-menu:{key}").into()),
+        MENU_W,
+        cx,
+    )
+    .on_mouse_down_out(move |_, _, cx| {
+        // Swallow the press so the `···` that opened this does not reopen it.
+        cx.stop_propagation();
+        close.update(cx, |menu, cx| {
+            *menu = None;
+            cx.notify();
+        });
+    })
+    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+        if event.keystroke.key == "escape" {
+            cx.stop_propagation();
+            key_close.update(cx, |menu, cx| {
+                *menu = None;
+                cx.notify();
+            });
+        }
+    });
+    for (at_index, entry) in entries.into_iter().enumerate() {
+        surface = match entry {
+            MenuEntry::Divider => {
+                surface.child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
+            }
+            MenuEntry::Item(cmd) => {
+                let on_action = ctx.on_action.clone();
+                let menu = ctx.menu.clone();
+                let action = cmd.action.clone();
+                let mut row = MenuItem::new(
+                    ElementId::Name(format!("side-menu:{key}:{at_index}").into()),
+                    cmd.icon,
+                    cmd.label,
+                )
+                .disabled(cmd.disabled)
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    menu.update(cx, |menu, cx| {
+                        *menu = None;
+                        cx.notify();
+                    });
+                    on_action(action.clone(), window, cx);
+                });
+                if let Some(hint) = cmd.hint {
+                    row = row.shortcut(hint);
+                }
+                if cmd.danger {
+                    row = row.danger();
+                }
+                surface.child(row)
+            }
+        };
+    }
+    let place = match at {
+        Some(point) => anchored().position(point).snap_to_window(),
+        None => anchored().snap_to_window(),
+    };
+    div()
+        .absolute()
+        .left(px(0.))
+        .top(px(ROW_LIST))
+        .child(deferred(place.child(surface)).with_priority(1))
+}
+
+/// The name, with the filter's match on an `accent-soft` background.
+fn highlighted(text: &str, query: &str, cx: &App) -> StyledText {
+    let p = cx.palette();
+    let styled = StyledText::new(text.to_owned());
+    match match_range(text, query) {
+        Some(range) => styled.with_highlights([(
+            range,
+            HighlightStyle {
+                background_color: Some(hsla(p.accent_soft)),
+                color: Some(hsla(p.ink)),
+                ..Default::default()
+            },
+        )]),
+        None => styled,
+    }
+}
+
+/// A selectable ref row: icon, name, meta or `···` on hover, a context menu
+/// on `···` and right click, keyboard shortcuts while focused.
+fn ref_row(
+    row: &SideRow,
+    look: RowLook,
+    ctx: &Ctx,
     window: &mut Window,
     cx: &mut App,
-    ring: gpui::Hsla,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui::AnyElement {
+    let p = cx.palette();
+    let ring = focus::ring_color(cx);
+    let key = row_key(row);
+    let id = ElementId::Name(format!("side:{key}").into());
     let handle = focus::handle(&id, window, cx);
-    div()
+    let selected = ctx.selected.read(cx).as_deref() == Some(key.as_str());
+    let open_at = ctx
+        .menu
+        .read(cx)
+        .as_ref()
+        .filter(|menu| menu.key == key)
+        .map(|menu| menu.at);
+    let hover = hsla(p.bg_hover);
+    let ink = hsla(p.ink);
+
+    let mut el = div()
         .id(id)
         .track_focus(&handle)
         .tab_stop(true)
@@ -371,124 +1040,466 @@ fn base_row(
         .items_center()
         .gap(px(SPACE_2))
         .h(px(ROW_LIST))
-        .px(px(SPACE_2))
+        .pl(px(ROW_PAD + look.indent))
+        .pr(px(SPACE_1))
         .rounded(px(RADIUS_MD))
         .text_style(&TEXT_BODY, cx)
-        .focus_visible(move |style| focus::ring(style, ring))
+        .text_color(hsla(p.ink_muted))
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover).text_color(ink))
+        .focus_visible(move |style| focus::inset_ring(style, ring));
+    if selected {
+        el = el.bg(hsla(p.bg_raised)).text_color(ink);
+    } else if open_at.is_some() {
+        el = el.bg(hover).text_color(ink);
+    }
+
+    // Single click selects; double click and Enter run the primary action.
+    let primary = primary_action(row);
+    let (on_click_action, click_selected, click_key) =
+        (ctx.on_action.clone(), ctx.selected.clone(), key.clone());
+    el = el.on_click(move |event, window, cx| {
+        if !event.standard_click() {
+            return;
+        }
+        click_selected.update(cx, |slot, cx| {
+            *slot = Some(click_key.clone());
+            cx.notify();
+        });
+        if (event.is_keyboard() || event.click_count() >= 2)
+            && let Some(action) = primary.clone()
+        {
+            on_click_action(action, window, cx);
+        }
+    });
+    let (right_menu, right_selected, right_key) =
+        (ctx.menu.clone(), ctx.selected.clone(), key.clone());
+    el = el.on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, cx| {
+        cx.stop_propagation();
+        right_selected.update(cx, |slot, _| *slot = Some(right_key.clone()));
+        right_menu.update(cx, |menu, cx| {
+            *menu = Some(OpenMenu {
+                key: right_key.clone(),
+                at: Some(event.position),
+            });
+            cx.notify();
+        });
+    });
+    // F2 / Del / Ctrl+C (and Shift+F10 for the menu), only while this row
+    // itself has focus: never from a menu item or a text field.
+    let (key_row, key_action, key_menu, key_key, key_handle) = (
+        row.clone(),
+        ctx.on_action.clone(),
+        ctx.menu.clone(),
+        key.clone(),
+        handle.clone(),
+    );
+    el = el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+        if !key_handle.is_focused(window) {
+            return;
+        }
+        let stroke = &event.keystroke;
+        let mods = stroke.modifiers;
+        if stroke.key == "f10" && mods.shift && !mods.control && !mods.alt {
+            cx.stop_propagation();
+            key_menu.update(cx, |menu, cx| {
+                *menu = Some(OpenMenu {
+                    key: key_key.clone(),
+                    at: None,
+                });
+                cx.notify();
+            });
+            return;
+        }
+        if stroke.key == "enter" || mods.alt || mods.shift || mods.platform {
+            return; // Enter arrives as a keyboard click.
+        }
+        if let Some(action) = row_shortcut(&key_row, &stroke.key, mods.control) {
+            cx.stop_propagation();
+            key_action(action, window, cx);
+        }
+    });
+
+    el = el.child(
+        Icon::new(look.icon)
+            .small()
+            .color(look.icon_color.unwrap_or(p.ink_faint)),
+    );
+    let tooltip = row_tooltip(row).map(SharedString::from);
+    let mut name = div()
+        .id(ElementId::Name(format!("side-name:{key}").into()))
+        .flex_1()
+        .min_w(px(0.))
+        .truncate()
+        .child(highlighted(&look.text, &ctx.query, cx));
+    if look.strong {
+        name = name.text_style(&TEXT_BODY_MEDIUM, cx).text_color(ink);
+    }
+    if let Some(text) = tooltip {
+        name = name
+            .tooltip(move |_, cx| text_tooltip(text.clone(), cx))
+            .tooltip_show_delay(TOOLTIP_DELAY);
+    }
+    el = el.child(name).children(look.badges);
+
+    let has_menu = !row_menu(row).is_empty();
+    if let Some((text, color)) = look.meta.filter(|_| open_at.is_none()) {
+        let mut meta = div()
+            .flex_none()
+            .text_style(&TEXT_SMALL, cx)
+            .text_color(hsla(color))
+            .child(text);
+        if has_menu {
+            meta = meta.group_hover("side-row", |style| style.hidden());
+        }
+        el = el.child(meta);
+    }
+    if has_menu {
+        let raised = hsla(p.bg_raised);
+        let (more_menu, more_key) = (ctx.menu.clone(), key.clone());
+        let mut more = div()
+            .id(ElementId::Name(format!("side-more:{key}").into()))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(ROW_DIFF))
+            .rounded(px(RADIUS_SM))
+            .cursor_pointer()
+            .hover(move |style| style.bg(raised))
+            .on_click(move |event, _, cx| {
+                cx.stop_propagation();
+                more_menu.update(cx, |menu, cx| {
+                    *menu = Some(OpenMenu {
+                        key: more_key.clone(),
+                        at: Some(event.position()),
+                    });
+                    cx.notify();
+                });
+            })
+            .child(Icon::new(IconName::More).small().color(p.ink_muted));
+        if open_at.is_some() {
+            more = more.bg(raised);
+        } else {
+            more = more.hidden().group_hover("side-row", |style| style.flex());
+        }
+        el = el.child(more);
+    }
+    if let Some(at) = open_at {
+        el = el.child(context_menu(&key, row_menu(row), at, ctx, cx));
+    }
+    el.into_any_element()
 }
 
-/// The strip of actions at the right end of a row, drawn over the row's text
-/// with the hover colour behind it, positioned left of the always-visible `"···"`
-/// trigger so the trigger stays clickable even while the row is hovered.
-fn overlay(background: gpui::Hsla, open: bool) -> gpui::Div {
-    let base = div()
-        .absolute()
-        .right(px(ROW_DIFF + SPACE_2 + SPACE_1))
-        .top(px(0.))
-        .h(px(ROW_LIST))
-        .pl(px(SPACE_2))
+/// A section header or a remote's sub-group: chevron, name, faint count,
+/// and a `+` on hover where the section can create something.
+fn group_row(row: &SideRow, ctx: &Ctx, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
+    let p = cx.palette();
+    let ring = focus::ring_color(cx);
+    let key = row_key(row);
+    let id = ElementId::Name(format!("side:{key}").into());
+    let handle = focus::handle(&id, window, cx);
+    let hover = hsla(p.bg_hover);
+    let muted = hsla(p.ink_muted);
+    let (open, count) = match row {
+        SideRow::Header { open, count, .. } | SideRow::RemoteGroup { open, count, .. } => {
+            (*open, count.clone())
+        }
+        _ => (false, String::new()),
+    };
+    let toggle = primary_action(row);
+    let on_action = ctx.on_action.clone();
+    let mut el = div()
+        .id(id)
+        .track_focus(&handle)
+        .tab_stop(true)
+        .group("side-header")
+        .w_full()
         .flex()
         .items_center()
-        .justify_end()
         .gap(px(SPACE_1))
-        .bg(background)
-        .rounded(px(RADIUS_MD));
-    if open {
-        base.opacity(1.)
-    } else {
-        base.opacity(0.)
-            .group_hover("side-row", |style| style.opacity(1.))
+        .h(px(ROW_LIST))
+        .rounded(px(RADIUS_MD))
+        .cursor_pointer()
+        .focus_visible(move |style| focus::inset_ring(style, ring))
+        .on_click(move |event, window, cx| {
+            if event.standard_click()
+                && let Some(action) = toggle.clone()
+            {
+                on_action(action, window, cx);
+            }
+        })
+        .child(
+            Icon::new(if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .small()
+            .color(p.ink_faint),
+        );
+    match row {
+        SideRow::Header { section, .. } => {
+            el = el
+                .pl(px(SPACE_1 + RADIUS_SM / 2.0))
+                .pr(px(SPACE_1))
+                .text_style(&TEXT_LABEL, cx)
+                .text_color(hsla(p.ink_faint))
+                .hover(move |style| style.text_color(muted))
+                .child(div().flex_none().child(section.title()))
+                .child(
+                    div()
+                        .flex_none()
+                        .pl(px(SPACE_1))
+                        .font_weight(gpui::FontWeight(400.0))
+                        .child(count),
+                )
+                .child(div().flex_1());
+            if let Some(label) = section.create_label() {
+                let (on_action, section) = (ctx.on_action.clone(), *section);
+                let raised = hsla(p.bg_raised);
+                el = el.child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("side-add:{}", section.title()).into(),
+                        ))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(ROW_DIFF))
+                        .rounded(px(RADIUS_SM))
+                        .opacity(0.)
+                        .group_hover("side-header", |style| style.opacity(1.))
+                        .hover(move |style| style.bg(raised))
+                        .tooltip(move |_, cx| text_tooltip(label.into(), cx))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_action(SideAction::SectionAction(section), window, cx);
+                        })
+                        .child(Icon::new(IconName::Plus).small().color(p.ink_muted)),
+                );
+            }
+        }
+        SideRow::RemoteGroup { remote, .. } => {
+            let ink = hsla(p.ink);
+            el = el
+                .pl(px(ROW_PAD))
+                .pr(px(SPACE_2))
+                .gap(px(SPACE_2))
+                .text_style(&TEXT_BODY, cx)
+                .text_color(muted)
+                .hover(move |style| style.bg(hover).text_color(ink))
+                .child(Icon::new(IconName::Cloud).small().color(p.ink_faint))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(highlighted(remote, &ctx.query, cx)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_style(&TEXT_SMALL, cx)
+                        .text_color(hsla(p.ink_faint))
+                        .child(count),
+                );
+        }
+        _ => {}
     }
+    el.into_any_element()
 }
 
-/// An always-visible, focusable button that opens or closes a row's actions
-/// for keyboard users (and mouse users who prefer clicking a menu trigger).
-fn row_menu_trigger(
-    index: usize,
-    open: bool,
-    open_state: gpui::Entity<Option<usize>>,
-    ring: gpui::Hsla,
+/// "Show N more" / "Show less", in faint text aligned with the names above.
+fn more_row(
+    row: &SideRow,
+    indent: f32,
+    ctx: &Ctx,
     window: &mut Window,
     cx: &mut App,
-) -> (gpui::FocusHandle, gpui::Stateful<gpui::Div>) {
+) -> gpui::AnyElement {
     let p = cx.palette();
-    let id = ElementId::from(("side-menu", index));
+    let ring = focus::ring_color(cx);
+    let key = row_key(row);
+    let id = ElementId::Name(format!("side:{key}").into());
     let handle = focus::handle(&id, window, cx);
-    let hover_bg = hsla(p.bg_raised);
-    let hover_ink = hsla(p.ink);
-    let mut button = div()
+    let label = match row {
+        SideRow::ShowMore { hidden, .. } => format!("Show {hidden} more"),
+        _ => "Show less".to_owned(),
+    };
+    let action = primary_action(row);
+    let on_action = ctx.on_action.clone();
+    let (hover, muted) = (hsla(p.bg_hover), hsla(p.ink_muted));
+    div()
         .id(id)
         .track_focus(&handle)
         .tab_stop(true)
         .flex()
-        .flex_none()
         .items_center()
-        .justify_center()
-        .size(px(ROW_DIFF))
-        .rounded(px(RADIUS_SM))
+        .h(px(ROW_LIST))
+        .pl(px(ROW_PAD
+            + indent
+            + crate::components::ICON_SIZE_SM
+            + SPACE_2))
+        .rounded(px(RADIUS_MD))
         .text_style(&TEXT_SMALL, cx)
-        .text_color(hsla(if open { p.ink } else { p.ink_muted }))
+        .text_color(hsla(p.ink_faint))
         .cursor_pointer()
-        .hover(move |style| style.bg(hover_bg).text_color(hover_ink))
-        .focus_visible(move |style| focus::inset_ring(style, ring).opacity(1.))
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            open_state.update(cx, |slot, cx| {
-                *slot = if *slot == Some(index) {
-                    None
-                } else {
-                    Some(index)
-                };
-                cx.notify();
-            });
-        })
-        .child("···");
-    if !open {
-        button = button
-            .opacity(0.)
-            .group_hover("side-row", |style| style.opacity(1.));
-    }
-    (handle, button)
-}
-
-/// A small text button shown inside a row's action strip (focusable when open).
-#[allow(clippy::too_many_arguments)]
-fn row_action(
-    id: ElementId,
-    label: &'static str,
-    danger: bool,
-    open: bool,
-    open_state: gpui::Entity<Option<usize>>,
-    ring: gpui::Hsla,
-    window: &mut Window,
-    cx: &mut App,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let p = cx.palette();
-    let action_hover = hsla(p.bg_raised);
-    let handle = focus::handle_with_tab_stop(&id, open, window, cx);
-    div()
-        .id(id)
-        .track_focus(&handle)
-        .tab_stop(open)
-        .flex_none()
-        .px(px(SPACE_2))
-        .h(px(ROW_DIFF))
-        .rounded(px(RADIUS_SM))
-        .flex()
-        .items_center()
-        .text_style(&TEXT_SMALL, cx)
-        .font_weight(FontWeight(500.0))
-        .text_color(hsla(if danger { p.danger } else { p.accent }))
-        .cursor_pointer()
-        .hover(move |style| style.bg(action_hover))
+        .hover(move |style| style.bg(hover).text_color(muted))
         .focus_visible(move |style| focus::inset_ring(style, ring))
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            open_state.update(cx, |slot, _| *slot = None);
-            on_click(window, cx)
+        .on_click(move |event, window, cx| {
+            if event.standard_click()
+                && let Some(action) = action.clone()
+            {
+                on_action(action, window, cx);
+            }
         })
         .child(label)
+        .into_any_element()
+}
+
+fn render_row(row: &SideRow, ctx: &Ctx, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
+    let p = cx.palette();
+    match row {
+        SideRow::Header { .. } | SideRow::RemoteGroup { .. } => group_row(row, ctx, window, cx),
+        SideRow::ShowMore { list, .. } | SideRow::ShowLess { list } => {
+            let indent = if list.starts_with("remote:") {
+                NESTED_INDENT
+            } else {
+                0.
+            };
+            more_row(row, indent, ctx, window, cx)
+        }
+        SideRow::Local {
+            name,
+            current,
+            tracking,
+            gone,
+        } => ref_row(
+            row,
+            RowLook {
+                icon: if *current {
+                    IconName::Head
+                } else {
+                    IconName::Branch
+                },
+                icon_color: current.then_some(p.accent),
+                text: name.clone(),
+                strong: *current,
+                indent: 0.,
+                meta: tracking
+                    .clone()
+                    .map(|text| (text, if *gone { p.warning } else { p.ink_faint })),
+                badges: Vec::new(),
+            },
+            ctx,
+            window,
+            cx,
+        ),
+        SideRow::Remote { branch, .. } => ref_row(
+            row,
+            RowLook {
+                icon: IconName::Branch,
+                icon_color: None,
+                text: branch.clone(),
+                strong: false,
+                indent: NESTED_INDENT,
+                meta: None,
+                badges: Vec::new(),
+            },
+            ctx,
+            window,
+            cx,
+        ),
+        SideRow::Tag(name) => ref_row(
+            row,
+            RowLook {
+                icon: IconName::Tag,
+                icon_color: None,
+                text: name.clone(),
+                strong: false,
+                indent: 0.,
+                meta: None,
+                badges: Vec::new(),
+            },
+            ctx,
+            window,
+            cx,
+        ),
+        SideRow::Stash { index, label } => ref_row(
+            row,
+            RowLook {
+                icon: IconName::Stash,
+                icon_color: None,
+                text: label.clone(),
+                strong: false,
+                indent: 0.,
+                meta: Some((format!("{{{index}}}"), p.ink_faint)),
+                badges: Vec::new(),
+            },
+            ctx,
+            window,
+            cx,
+        ),
+        SideRow::Worktree(wt) => {
+            let mut badges = Vec::new();
+            if wt.locked {
+                badges.push(
+                    Icon::new(IconName::Lock)
+                        .small()
+                        .color(p.ink_faint)
+                        .into_any_element(),
+                );
+            }
+            if wt.current {
+                badges.push(
+                    Pill::new("current")
+                        .tone(PillTone::Accent)
+                        .compact()
+                        .into_any_element(),
+                );
+            }
+            ref_row(
+                row,
+                RowLook {
+                    icon: IconName::Worktree,
+                    icon_color: None,
+                    text: wt.name.clone(),
+                    strong: false,
+                    indent: 0.,
+                    meta: wt.prunable.then(|| ("missing".to_owned(), p.warning)),
+                    badges,
+                },
+                ctx,
+                window,
+                cx,
+            )
+        }
+        SideRow::Submodule(sub) => ref_row(
+            row,
+            RowLook {
+                icon: IconName::Cube,
+                icon_color: None,
+                text: sub.path.clone(),
+                strong: false,
+                indent: 0.,
+                meta: None,
+                badges: submodule_attention(sub.state)
+                    .map(|text| {
+                        Pill::new(text)
+                            .tone(PillTone::Warning)
+                            .compact()
+                            .into_any_element()
+                    })
+                    .into_iter()
+                    .collect(),
+            },
+            ctx,
+            window,
+            cx,
+        ),
+    }
 }
 
 impl RenderOnce for Sidebar {
@@ -497,612 +1508,19 @@ impl RenderOnce for Sidebar {
             .use_keyed_state("sidebar-scroll", cx, |_, _| UniformListScrollHandle::new())
             .read(cx)
             .clone();
-        let open_row = window.use_keyed_state("sidebar-open-row", cx, |_, _| None::<usize>);
+        let menu = window.use_keyed_state("sidebar-open-menu", cx, |_, _| None::<OpenMenu>);
+        let selected = window.use_keyed_state("sidebar-selected-row", cx, |_, _| None::<String>);
         let count = self.rows.len();
         let rows = self.rows.clone();
-        let collapsed = self.collapsed.clone();
-        let counts = self.counts.clone();
-        let section_actions = self.section_actions.clone();
-        let filtering = self.filtering;
-        let on_action = self.on_action;
+        let ctx = Rc::new(Ctx {
+            on_action: self.on_action,
+            menu,
+            selected,
+            query: self.query,
+        });
         let list = uniform_list("sidebar", count, move |range, window, cx| {
-            let p = cx.palette();
-            let ring = focus::ring_color(cx);
-            let open_index = *open_row.read(cx);
             range
-                .map(|index| {
-                    let hover = hsla(p.bg_hover);
-                    let is_open = open_index == Some(index);
-                    match &rows[index] {
-                        SideRow::Header(title) => {
-                            let is_collapsed = !filtering && collapsed.contains(title);
-                            let total = counts.get(title).copied();
-                            let has_action = section_actions.contains(title);
-                            let toggle = on_action.clone();
-                            let action_cb = on_action.clone();
-                            let t1 = title.clone();
-                            let t2 = title.clone();
-                            let header_id = ElementId::from(("side-header", index));
-                            let handle = focus::handle(&header_id, window, cx);
-                            let label_text = match total {
-                                Some(n) => format!("{title} · {n}"),
-                                None => title.clone(),
-                            };
-                            let action_button = has_action.then(|| {
-                                let is_sub = title == "SUBMODULES";
-                                let btn = if is_sub {
-                                    Button::new(("side-sec-act", index), "Update")
-                                        .icon(IconName::Refresh)
-                                        .ghost()
-                                        .compact()
-                                } else {
-                                    Button::new(("side-sec-act", index), "")
-                                        .icon(IconName::Plus)
-                                        .ghost()
-                                        .compact()
-                                };
-                                btn.on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    action_cb(SideAction::SectionAction(t2.clone()), window, cx);
-                                })
-                            });
-                            div()
-                                .id(header_id)
-                                .group("side-header")
-                                .track_focus(&handle)
-                                .tab_stop(true)
-                                .flex()
-                                .items_center()
-                                .gap(px(SPACE_1))
-                                .h(px(ROW_LIST))
-                                .px(px(SPACE_2))
-                                .rounded(px(RADIUS_MD))
-                                .cursor_pointer()
-                                .hover(move |style| style.bg(hover))
-                                .focus_visible(move |style| focus::inset_ring(style, ring))
-                                .on_click(move |_, window, cx| {
-                                    toggle(SideAction::ToggleSection(t1.clone()), window, cx);
-                                })
-                                .child(
-                                    Icon::new(if is_collapsed {
-                                        IconName::ChevronRight
-                                    } else {
-                                        IconName::ChevronDown
-                                    })
-                                    .small()
-                                    .color(p.ink_faint),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .truncate()
-                                        .text_style(&TEXT_LABEL, cx)
-                                        .text_color(hsla(p.ink_faint))
-                                        .child(label_text),
-                                )
-                                .children(action_button.map(|btn| {
-                                    div()
-                                        .flex_none()
-                                        .opacity(0.)
-                                        .group_hover("side-header", |style| style.opacity(1.))
-                                        .child(btn)
-                                }))
-                                .into_any_element()
-                        }
-                        SideRow::Local {
-                            name,
-                            current,
-                            tracking,
-                        } => {
-                            let (switch, rename, delete, open) = (
-                                on_action.clone(),
-                                on_action.clone(),
-                                on_action.clone(),
-                                on_action.clone(),
-                            );
-                            let (n1, n2, n3, n4) =
-                                (name.clone(), name.clone(), name.clone(), name.clone());
-                            let is_current = *current;
-                            let dot = div()
-                                .flex_none()
-                                .size(px(WORKTREE_DOT_SIZE))
-                                .rounded(px(WORKTREE_DOT_RADIUS))
-                                .bg(hsla(if is_current { p.accent } else { p.line_control }));
-                            let mut row =
-                                base_row(ElementId::from(("side-local", index)), window, cx, ring)
-                                    .cursor_pointer()
-                                    .hover(move |style| style.bg(hover))
-                                    .on_click(move |event, window, cx| {
-                                        if (event.click_count() >= 2 || event.is_keyboard())
-                                            && !is_current
-                                        {
-                                            open(SideAction::Switch(n4.clone()), window, cx)
-                                        }
-                                    });
-                            if is_open {
-                                row = row.bg(hover);
-                            }
-                            let mut name_cell = div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .group_hover("side-row", |style| style.pr(px(ROW_ACTIONS_W)))
-                                .font_weight(FontWeight(if is_current { 600.0 } else { 400.0 }))
-                                .text_color(hsla(if is_current { p.ink } else { p.ink_muted }))
-                                .child(name.clone());
-                            if is_open {
-                                name_cell = name_cell.pr(px(ROW_ACTIONS_W));
-                            }
-                            row = row.child(dot).child(name_cell);
-                            if let Some(text) = tracking {
-                                let has_delta = text != "↑0 ↓0";
-                                row = row.child(
-                                    div()
-                                        .flex_none()
-                                        .text_style(&TEXT_SMALL, cx)
-                                        .text_color(hsla(if is_current && has_delta {
-                                            p.accent
-                                        } else {
-                                            p.ink_faint
-                                        }))
-                                        .child(text.clone()),
-                                );
-                            }
-                            let (menu_handle, menu_trigger) = row_menu_trigger(
-                                index,
-                                is_open,
-                                open_row.clone(),
-                                ring,
-                                window,
-                                cx,
-                            );
-                            row = row.child(menu_trigger);
-                            let actions = overlay(hover, is_open)
-                                .children((!is_current).then(|| {
-                                    row_action(
-                                        ElementId::from(("side-switch", index)),
-                                        "Switch",
-                                        false,
-                                        is_open,
-                                        open_row.clone(),
-                                        ring,
-                                        window,
-                                        cx,
-                                        move |w, c| switch(SideAction::Switch(n1.clone()), w, c),
-                                    )
-                                }))
-                                .child(row_action(
-                                    ElementId::from(("side-rename", index)),
-                                    "Rename",
-                                    false,
-                                    is_open,
-                                    open_row.clone(),
-                                    ring,
-                                    window,
-                                    cx,
-                                    move |w, c| rename(SideAction::Rename(n2.clone()), w, c),
-                                ))
-                                .children((!is_current).then(|| {
-                                    row_action(
-                                        ElementId::from(("side-delete", index)),
-                                        "Delete",
-                                        true,
-                                        is_open,
-                                        open_row.clone(),
-                                        ring,
-                                        window,
-                                        cx,
-                                        move |w, c| delete(SideAction::Delete(n3.clone()), w, c),
-                                    )
-                                }))
-                                .children(is_open.then(|| {
-                                    row_action(
-                                        ElementId::from(("side-local-close", index)),
-                                        "×",
-                                        false,
-                                        true,
-                                        open_row.clone(),
-                                        ring,
-                                        window,
-                                        cx,
-                                        move |window, cx| menu_handle.focus(window, cx),
-                                    )
-                                }));
-                            row.child(actions).into_any_element()
-                        }
-                        SideRow::Remote(name) => {
-                            let (checkout, activate) = (on_action.clone(), on_action.clone());
-                            let (n1, n2) = (name.clone(), name.clone());
-                            let (menu_handle, menu_trigger) = row_menu_trigger(
-                                index,
-                                is_open,
-                                open_row.clone(),
-                                ring,
-                                window,
-                                cx,
-                            );
-                            let actions = overlay(hover, is_open)
-                                .child(row_action(
-                                    ElementId::from(("side-checkout", index)),
-                                    "Check out",
-                                    false,
-                                    is_open,
-                                    open_row.clone(),
-                                    ring,
-                                    window,
-                                    cx,
-                                    move |w, c| {
-                                        checkout(SideAction::CheckOutRemote(n1.clone()), w, c)
-                                    },
-                                ))
-                                .children(is_open.then(|| {
-                                    row_action(
-                                        ElementId::from(("side-remote-close", index)),
-                                        "×",
-                                        false,
-                                        true,
-                                        open_row.clone(),
-                                        ring,
-                                        window,
-                                        cx,
-                                        move |window, cx| menu_handle.focus(window, cx),
-                                    )
-                                }));
-                            let mut row =
-                                base_row(ElementId::from(("side-remote", index)), window, cx, ring)
-                                    .cursor_pointer()
-                                    .hover(move |style| style.bg(hover))
-                                    .text_color(hsla(p.ink_muted))
-                                    .on_click(move |event, window, cx| {
-                                        if event.click_count() >= 2 || event.is_keyboard() {
-                                            activate(
-                                                SideAction::CheckOutRemote(n2.clone()),
-                                                window,
-                                                cx,
-                                            )
-                                        }
-                                    });
-                            if is_open {
-                                row = row.bg(hover);
-                            }
-                            let short_name = name
-                                .split_once('/')
-                                .map_or(name.as_str(), |(_, rest)| rest)
-                                .to_owned();
-                            let mut label_cell = div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .group_hover("side-row", |style| style.pr(px(REMOTE_ACTIONS_W)))
-                                .child(short_name);
-                            if is_open {
-                                label_cell = label_cell.pr(px(REMOTE_ACTIONS_W));
-                            }
-                            row.child(Icon::new(IconName::Branch).small().color(p.ink_faint))
-                                .child(label_cell)
-                                .child(menu_trigger)
-                                .child(actions)
-                                .into_any_element()
-                        }
-                        SideRow::Tag(name) => {
-                            let on_action = on_action.clone();
-                            let tag = name.clone();
-                            base_row(ElementId::from(("side-tag", index)), window, cx, ring)
-                                .hover(move |style| style.bg(hover))
-                                .cursor_pointer()
-                                .on_click(move |_, window, cx| {
-                                    on_action(SideAction::ManageTag(tag.clone()), window, cx)
-                                })
-                                .text_color(hsla(p.ink_muted))
-                                .child(div().flex_1().min_w(px(0.)).truncate().child(name.clone()))
-                                .into_any_element()
-                        }
-                        SideRow::Stash { index: at, label } => {
-                            let (apply, pop, drop) =
-                                (on_action.clone(), on_action.clone(), on_action.clone());
-                            let at = *at;
-                            let (menu_handle, menu_trigger) = row_menu_trigger(
-                                index,
-                                is_open,
-                                open_row.clone(),
-                                ring,
-                                window,
-                                cx,
-                            );
-                            let actions = overlay(hover, is_open)
-                                .child(row_action(
-                                    ElementId::from(("side-apply", index)),
-                                    "Apply",
-                                    false,
-                                    is_open,
-                                    open_row.clone(),
-                                    ring,
-                                    window,
-                                    cx,
-                                    move |w, c| apply(SideAction::StashApply(at), w, c),
-                                ))
-                                .child(row_action(
-                                    ElementId::from(("side-pop", index)),
-                                    "Pop",
-                                    false,
-                                    is_open,
-                                    open_row.clone(),
-                                    ring,
-                                    window,
-                                    cx,
-                                    move |w, c| pop(SideAction::StashPop(at), w, c),
-                                ))
-                                .child(row_action(
-                                    ElementId::from(("side-drop", index)),
-                                    "Drop",
-                                    true,
-                                    is_open,
-                                    open_row.clone(),
-                                    ring,
-                                    window,
-                                    cx,
-                                    move |w, c| drop(SideAction::StashDrop(at), w, c),
-                                ))
-                                .children(is_open.then(|| {
-                                    row_action(
-                                        ElementId::from(("side-stash-close", index)),
-                                        "×",
-                                        false,
-                                        true,
-                                        open_row.clone(),
-                                        ring,
-                                        window,
-                                        cx,
-                                        move |window, cx| menu_handle.focus(window, cx),
-                                    )
-                                }));
-                            let mut row =
-                                base_row(ElementId::from(("side-stash", index)), window, cx, ring)
-                                    .hover(move |style| style.bg(hover))
-                                    .text_color(hsla(p.ink_muted));
-                            if is_open {
-                                row = row.bg(hover);
-                            }
-                            let mut label_cell = div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .group_hover("side-row", |style| style.pr(px(ROW_ACTIONS_W)))
-                                .child(label.clone());
-                            if is_open {
-                                label_cell = label_cell.pr(px(ROW_ACTIONS_W));
-                            }
-                            row.child(label_cell)
-                                .child(menu_trigger)
-                                .child(actions)
-                                .into_any_element()
-                        }
-                        SideRow::Worktree {
-                            path,
-                            label,
-                            branch,
-                            main,
-                            current,
-                            locked,
-                            prunable,
-                        } => {
-                            let (open_click, open_btn, remove_btn) =
-                                (on_action.clone(), on_action.clone(), on_action.clone());
-                            let (p1, p2, p3) = (path.clone(), path.clone(), path.clone());
-                            let can_open = !*current && !*prunable;
-                            let can_remove = !*main && !*current;
-                            let dot = div()
-                                .flex_none()
-                                .size(px(WORKTREE_DOT_SIZE))
-                                .rounded(px(WORKTREE_DOT_RADIUS))
-                                .bg(hsla(if *current {
-                                    p.accent
-                                } else if *prunable || *locked {
-                                    p.warning
-                                } else {
-                                    p.line_control
-                                }));
-                            let mut row = base_row(
-                                ElementId::from(("side-worktree", index)),
-                                window,
-                                cx,
-                                ring,
-                            )
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(hover))
-                            .on_click(move |event, window, cx| {
-                                if (event.click_count() >= 2 || event.is_keyboard()) && can_open {
-                                    open_click(SideAction::WorktreeOpen(p1.clone()), window, cx)
-                                }
-                            });
-                            if is_open {
-                                row = row.bg(hover);
-                            }
-                            let mut label_cell = div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .group_hover("side-row", |style| style.pr(px(ROW_ACTIONS_W)))
-                                .font_weight(FontWeight(if *current { 600.0 } else { 400.0 }))
-                                .text_color(hsla(if *prunable { p.ink_muted } else { p.ink }))
-                                .child(label.clone());
-                            if is_open && (can_open || can_remove) {
-                                label_cell = label_cell.pr(px(ROW_ACTIONS_W));
-                            }
-                            row = row.child(dot).child(label_cell).child(
-                                div()
-                                    .flex_none()
-                                    .text_style(&TEXT_SMALL, cx)
-                                    .text_color(hsla(if *prunable || *locked {
-                                        p.warning
-                                    } else {
-                                        p.ink_muted
-                                    }))
-                                    .child(branch.clone()),
-                            );
-                            if can_open || can_remove {
-                                let (menu_handle, menu_trigger) = row_menu_trigger(
-                                    index,
-                                    is_open,
-                                    open_row.clone(),
-                                    ring,
-                                    window,
-                                    cx,
-                                );
-                                let actions = overlay(hover, is_open)
-                                    .children(can_open.then(|| {
-                                        row_action(
-                                            ElementId::from(("side-wt-open", index)),
-                                            "Open",
-                                            false,
-                                            is_open,
-                                            open_row.clone(),
-                                            ring,
-                                            window,
-                                            cx,
-                                            move |w, c| {
-                                                open_btn(SideAction::WorktreeOpen(p2.clone()), w, c)
-                                            },
-                                        )
-                                    }))
-                                    .children(can_remove.then(|| {
-                                        row_action(
-                                            ElementId::from(("side-wt-remove", index)),
-                                            "Remove",
-                                            true,
-                                            is_open,
-                                            open_row.clone(),
-                                            ring,
-                                            window,
-                                            cx,
-                                            move |w, c| {
-                                                remove_btn(
-                                                    SideAction::WorktreeRemove(p3.clone()),
-                                                    w,
-                                                    c,
-                                                )
-                                            },
-                                        )
-                                    }))
-                                    .children(is_open.then(|| {
-                                        row_action(
-                                            ElementId::from(("side-wt-close", index)),
-                                            "×",
-                                            false,
-                                            true,
-                                            open_row.clone(),
-                                            ring,
-                                            window,
-                                            cx,
-                                            move |window, cx| menu_handle.focus(window, cx),
-                                        )
-                                    }));
-                                row = row.child(menu_trigger).child(actions);
-                            }
-                            row.into_any_element()
-                        }
-                        SideRow::Submodule {
-                            path,
-                            name: _,
-                            status,
-                            state,
-                        } => {
-                            let (update_btn, sync_btn) = (on_action.clone(), on_action.clone());
-                            let (p1, p2) = (path.clone(), path.clone());
-                            let status_color = match state {
-                                SubmoduleState::Clean => p.ink_muted,
-                                SubmoduleState::MergeConflict => p.danger,
-                                SubmoduleState::Uninitialized
-                                | SubmoduleState::OutOfSync
-                                | SubmoduleState::Dirty => p.warning,
-                            };
-                            let (menu_handle, menu_trigger) = row_menu_trigger(
-                                index,
-                                is_open,
-                                open_row.clone(),
-                                ring,
-                                window,
-                                cx,
-                            );
-                            let actions = overlay(hover, is_open)
-                                .child(row_action(
-                                    ElementId::from(("side-sub-update", index)),
-                                    "Update",
-                                    false,
-                                    is_open,
-                                    open_row.clone(),
-                                    ring,
-                                    window,
-                                    cx,
-                                    move |w, c| {
-                                        update_btn(
-                                            SideAction::SubmoduleUpdate(Some(p1.clone())),
-                                            w,
-                                            c,
-                                        )
-                                    },
-                                ))
-                                .child(row_action(
-                                    ElementId::from(("side-sub-sync", index)),
-                                    "Sync",
-                                    false,
-                                    is_open,
-                                    open_row.clone(),
-                                    ring,
-                                    window,
-                                    cx,
-                                    move |w, c| {
-                                        sync_btn(SideAction::SubmoduleSync(Some(p2.clone())), w, c)
-                                    },
-                                ))
-                                .children(is_open.then(|| {
-                                    row_action(
-                                        ElementId::from(("side-sub-close", index)),
-                                        "×",
-                                        false,
-                                        true,
-                                        open_row.clone(),
-                                        ring,
-                                        window,
-                                        cx,
-                                        move |window, cx| menu_handle.focus(window, cx),
-                                    )
-                                }));
-                            let mut row = base_row(
-                                ElementId::from(("side-submodule", index)),
-                                window,
-                                cx,
-                                ring,
-                            )
-                            .hover(move |style| style.bg(hover))
-                            .text_color(hsla(p.ink_muted));
-                            if is_open {
-                                row = row.bg(hover);
-                            }
-                            let mut path_cell = div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .group_hover("side-row", |style| style.pr(px(ROW_ACTIONS_W)))
-                                .child(path.clone());
-                            if is_open {
-                                path_cell = path_cell.pr(px(ROW_ACTIONS_W));
-                            }
-                            row.child(path_cell)
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_style(&TEXT_SMALL, cx)
-                                        .text_color(hsla(status_color))
-                                        .child(status.clone()),
-                                )
-                                .child(menu_trigger)
-                                .child(actions)
-                                .into_any_element()
-                        }
-                    }
-                })
+                .map(|index| render_row(&rows[index], &ctx, window, cx))
                 .collect()
         })
         .track_scroll(&scroll)
@@ -1120,7 +1538,9 @@ impl RenderOnce for Sidebar {
 
 #[cfg(test)]
 mod tests {
-    use invoke_core::{BranchName, Oid, RefName, Upstream};
+    use invoke_core::{
+        BranchName, Oid, RefName, RepoPath, SubmoduleEntry, Upstream, WorktreeEntry,
+    };
 
     use super::*;
 
@@ -1143,115 +1563,206 @@ mod tests {
         }
     }
 
+    fn none() -> HashSet<String> {
+        HashSet::new()
+    }
+
+    fn set(keys: &[&str]) -> HashSet<String> {
+        keys.iter().map(|k| (*k).to_owned()).collect()
+    }
+
     fn texts(rows: &[SideRow]) -> Vec<String> {
         rows.iter()
             .map(|row| match row {
-                SideRow::Header(t) => format!("# {t}"),
-                SideRow::Local { name, current, .. } => {
-                    format!("{}{name}", if *current { "* " } else { "" })
+                SideRow::Header {
+                    section,
+                    count,
+                    open,
+                } => {
+                    format!(
+                        "# {} {count}{}",
+                        section.title(),
+                        if *open { "" } else { " +" }
+                    )
                 }
-                SideRow::Remote(n) => format!("r {n}"),
+                SideRow::RemoteGroup {
+                    remote,
+                    count,
+                    open,
+                } => {
+                    format!("@ {remote} {count}{}", if *open { "" } else { " +" })
+                }
+                SideRow::Local {
+                    name,
+                    current,
+                    tracking,
+                    ..
+                } => format!(
+                    "{}{name}{}",
+                    if *current { "* " } else { "" },
+                    tracking
+                        .as_deref()
+                        .map(|t| format!(" {t}"))
+                        .unwrap_or_default()
+                ),
+                SideRow::Remote { remote, branch } => format!("r {remote}/{branch}"),
                 SideRow::Tag(n) => format!("t {n}"),
                 SideRow::Stash { index, label } => format!("s{index} {label}"),
-                SideRow::Worktree {
-                    label,
-                    branch,
-                    current,
-                    ..
-                } => format!("w {}{label} ({branch})", if *current { "* " } else { "" }),
-                SideRow::Submodule { path, status, .. } => format!("m {path} [{status}]"),
+                SideRow::Worktree(wt) => format!("w {}", wt.name),
+                SideRow::Submodule(sub) => format!("m {}", sub.path),
+                SideRow::ShowMore { list, hidden } => format!("more {list} {hidden}"),
+                SideRow::ShowLess { list } => format!("less {list}"),
             })
             .collect()
     }
 
+    fn rows_of(
+        names: &[&str],
+        current: &str,
+        query: &str,
+        collapsed: &HashSet<String>,
+    ) -> Vec<SideRow> {
+        let lists = ref_lists(
+            &refs(names),
+            &head(current),
+            &[],
+            &AdvancedSnapshot::default(),
+        );
+        visible_rows(&lists, query, collapsed, &none())
+    }
+
     #[test]
-    fn the_current_branch_comes_first_then_the_rest_by_name() {
-        let snapshot = refs(&[
-            "refs/heads/zeta",
-            "refs/heads/main",
-            "refs/heads/alpha",
-            "refs/remotes/origin/main",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/up/dev",
-            "refs/tags/v1",
-        ]);
-        let rows = sidebar_rows(&snapshot, &head("main"), &[], &AdvancedSnapshot::default());
+    fn sections_group_remotes_and_put_the_current_branch_first() {
+        let rows = rows_of(
+            &[
+                "refs/heads/zeta",
+                "refs/heads/main",
+                "refs/heads/alpha",
+                "refs/remotes/origin/main",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/up/dev",
+                "refs/tags/v1",
+            ],
+            "main",
+            "",
+            &none(),
+        );
         assert_eq!(
             texts(&rows),
             vec![
-                "# LOCAL",
+                "# BRANCHES 3",
                 "* main",
                 "alpha",
                 "zeta",
-                "# REMOTE · ORIGIN",
+                "# REMOTES 2",
+                "@ origin 1",
                 "r origin/main",
-                "# REMOTE · UP",
+                "@ up 1",
                 "r up/dev",
-                "# TAGS",
+                "# TAGS 1",
                 "t v1",
             ]
         );
     }
 
     #[test]
+    fn a_collapsed_section_or_remote_shows_only_its_header() {
+        let names = [
+            "refs/heads/main",
+            "refs/remotes/origin/a",
+            "refs/remotes/up/b",
+            "refs/tags/v1",
+        ];
+        let rows = rows_of(&names, "main", "", &set(&["TAGS", "remote:origin"]));
+        assert_eq!(
+            texts(&rows),
+            vec![
+                "# BRANCHES 1",
+                "* main",
+                "# REMOTES 2",
+                "@ origin 1 +",
+                "@ up 1",
+                "r up/b",
+                "# TAGS 1 +"
+            ]
+        );
+        let rows = rows_of(&names, "main", "", &set(&["REMOTES"]));
+        assert_eq!(texts(&rows)[2], "# REMOTES 2 +");
+        assert_eq!(rows.len(), 5);
+    }
+
+    #[test]
     fn an_unborn_branch_is_listed_as_the_current_one() {
-        let rows = sidebar_rows(
+        let lists = ref_lists(
             &RefsSnapshot::default(),
             &Head::Unborn(BranchName("main".into())),
             &[],
             &AdvancedSnapshot::default(),
         );
-        assert_eq!(texts(&rows), vec!["# LOCAL", "* main"]);
+        assert_eq!(
+            texts(&visible_rows(&lists, "", &none(), &none())),
+            vec!["# BRANCHES 1", "* main"]
+        );
     }
 
     #[test]
-    fn tracking_reads_like_the_header() {
-        let mut snapshot = refs(&["refs/heads/main"]);
-        snapshot.upstreams.insert(
-            BranchName("main".into()),
-            Upstream {
-                name: RefName("refs/remotes/origin/main".into()),
-                tracking: Tracking::Apart {
-                    ahead: 2,
-                    behind: 0,
+    fn tracking_is_shown_only_when_it_says_something() {
+        let apart = |ahead, behind| Tracking::Apart { ahead, behind };
+        assert_eq!(tracking_text(apart(0, 0)), None);
+        assert_eq!(tracking_text(apart(2, 0)).as_deref(), Some("↑2"));
+        assert_eq!(tracking_text(apart(0, 3)).as_deref(), Some("↓3"));
+        assert_eq!(tracking_text(apart(1, 3)).as_deref(), Some("↑1 ↓3"));
+        assert_eq!(tracking_text(Tracking::Gone).as_deref(), Some("gone"));
+
+        let mut snapshot = refs(&["refs/heads/main", "refs/heads/old"]);
+        for (branch, tracking) in [("main", apart(0, 0)), ("old", Tracking::Gone)] {
+            snapshot.upstreams.insert(
+                BranchName(branch.into()),
+                Upstream {
+                    name: RefName(format!("refs/remotes/origin/{branch}")),
+                    tracking,
                 },
-            },
-        );
-        let rows = sidebar_rows(&snapshot, &head("main"), &[], &AdvancedSnapshot::default());
+            );
+        }
+        let lists = ref_lists(&snapshot, &head("main"), &[], &AdvancedSnapshot::default());
+        let rows = visible_rows(&lists, "", &none(), &none());
         assert!(matches!(
             &rows[1],
-            SideRow::Local { tracking: Some(t), .. } if t == "↑2 ↓0"
+            SideRow::Local {
+                tracking: None,
+                gone: false,
+                ..
+            }
         ));
+        assert!(
+            matches!(&rows[2], SideRow::Local { tracking: Some(t), gone: true, .. } if t == "gone")
+        );
     }
 
     #[test]
     fn a_detached_head_has_no_current_branch() {
-        let snapshot = refs(&["refs/heads/main"]);
-        let rows = sidebar_rows(
-            &snapshot,
+        let lists = ref_lists(
+            &refs(&["refs/heads/main"]),
             &Head::Detached(oid('a')),
             &[],
             &AdvancedSnapshot::default(),
         );
-        assert!(matches!(&rows[1], SideRow::Local { current: false, .. }));
+        assert!(!lists.branches[0].current);
     }
 
     #[test]
-    fn empty_sections_have_no_rows() {
-        assert!(
-            sidebar_rows(
-                &RefsSnapshot::default(),
-                &Head::Detached(oid('a')),
-                &[],
-                &AdvancedSnapshot::default(),
-            )
-            .is_empty()
+    fn empty_sections_are_not_shown() {
+        let lists = ref_lists(
+            &RefsSnapshot::default(),
+            &Head::Detached(oid('a')),
+            &[],
+            &AdvancedSnapshot::default(),
         );
+        assert!(visible_rows(&lists, "", &none(), &none()).is_empty());
     }
 
     #[test]
     fn worktrees_and_submodules_sections_appear_when_present() {
-        use invoke_core::{RepoPath, SubmoduleEntry, WorktreeEntry};
         let adv = AdvancedSnapshot {
             worktrees: vec![
                 WorktreeEntry {
@@ -1286,76 +1797,288 @@ mod tests {
             }],
             lfs: Default::default(),
         };
-        let rows = sidebar_rows(
+        let lists = ref_lists(
             &RefsSnapshot::default(),
             &Head::Detached(oid('a')),
             &[],
             &adv,
         );
+        assert_eq!(lists.worktrees[1].branch, "feat");
+        assert!(lists.worktrees[1].locked);
         assert_eq!(
-            texts(&rows),
+            texts(&visible_rows(&lists, "", &none(), &none())),
             vec![
-                "# WORKTREES",
-                "w * r (main)",
-                "w r-feat (feat · locked)",
-                "# SUBMODULES",
-                "m libs/a [uninit]",
+                "# WORKTREES 2",
+                "w r",
+                "w r-feat",
+                "# SUBMODULES 1",
+                "m libs/a"
             ]
+        );
+        assert_eq!(submodule_attention(SubmoduleState::Clean), None);
+        assert_eq!(
+            submodule_attention(SubmoduleState::Uninitialized),
+            Some("uninit")
         );
     }
 
     #[test]
-    fn worktree_dot_uses_design_tokens() {
-        assert_eq!(WORKTREE_DOT_SIZE, SPACE_2);
-        assert_eq!(WORKTREE_DOT_RADIUS, RADIUS_SM);
+    fn long_lists_are_cut_until_expanded_but_never_while_filtering() {
+        let names: Vec<String> = (0..13).map(|i| format!("refs/heads/b{i:02}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let lists = ref_lists(
+            &refs(&names),
+            &head("b05"),
+            &[],
+            &AdvancedSnapshot::default(),
+        );
+
+        let rows = visible_rows(&lists, "", &none(), &none());
+        assert_eq!(rows.len(), 1 + SHOW_MORE_LIMIT + 1);
+        assert!(matches!(&rows[1], SideRow::Local { current: true, .. }));
+        assert_eq!(
+            rows.last(),
+            Some(&SideRow::ShowMore {
+                list: "BRANCHES".into(),
+                hidden: 3
+            })
+        );
+
+        let rows = visible_rows(&lists, "", &none(), &set(&["BRANCHES"]));
+        assert_eq!(rows.len(), 1 + 13 + 1);
+        assert_eq!(
+            rows.last(),
+            Some(&SideRow::ShowLess {
+                list: "BRANCHES".into()
+            })
+        );
+
+        let rows = visible_rows(&lists, "b", &none(), &none());
+        assert_eq!(rows.len(), 1 + 13);
+        assert_eq!(texts(&rows)[0], "# BRANCHES 13 OF 13");
     }
 
     #[test]
-    fn collapse_hides_section_items_and_filter_auto_expands_matches() {
-        let snapshot = refs(&["refs/heads/main", "refs/heads/feat/login", "refs/tags/v1.0"]);
-        let rows = sidebar_rows(&snapshot, &head("main"), &[], &AdvancedSnapshot::default());
-        let counts = section_counts(&rows);
-        assert_eq!(counts.get("LOCAL"), Some(&2));
-        assert_eq!(counts.get("TAGS"), Some(&1));
+    fn filtering_opens_matching_sections_and_hides_the_rest() {
+        let names = [
+            "refs/heads/main",
+            "refs/heads/feat/login-ui",
+            "refs/remotes/origin/login",
+            "refs/remotes/up/main",
+            "refs/tags/v1.0",
+        ];
+        let collapsed = set(&["BRANCHES", "REMOTES", "remote:origin"]);
+        let rows = rows_of(&names, "main", "LOGIN", &collapsed);
+        assert_eq!(
+            texts(&rows),
+            vec![
+                "# BRANCHES 1 OF 2",
+                "feat/login-ui",
+                "# REMOTES 1 OF 2",
+                "@ origin 1 OF 1",
+                "r origin/login"
+            ]
+        );
+        // The remote's name is searchable too.
+        let rows = rows_of(&names, "main", "up/", &none());
+        assert_eq!(
+            texts(&rows),
+            vec!["# REMOTES 1 OF 2", "@ up 1 OF 1", "r up/main"]
+        );
+    }
 
-        let mut collapsed = HashSet::new();
-        collapsed.insert("LOCAL".to_owned());
-        let hidden = filter_and_collapse_rows(&rows, "", &collapsed);
-        assert_eq!(texts(&hidden), vec!["# LOCAL", "# TAGS", "t v1.0"]);
+    #[test]
+    fn matches_are_found_ignoring_case_as_byte_ranges() {
+        assert_eq!(match_range("task-011-status-UI", "ui"), Some(16..18));
+        assert_eq!(match_range("Main", " MA "), Some(0..2));
+        assert_eq!(match_range("main", ""), None);
+        assert_eq!(match_range("main", "mains"), None);
+        assert_eq!(match_range("Über-ui", "über"), Some(0..5));
+    }
 
-        // Searching overrides collapsed state and omits non-matching sections.
-        let searched = filter_and_collapse_rows(&rows, "LOGIN", &collapsed);
-        assert_eq!(texts(&searched), vec!["# LOCAL", "feat/login"]);
+    #[test]
+    fn row_menus_put_the_primary_action_first_and_destruction_last() {
+        let local = SideRow::Local {
+            name: "feat".into(),
+            current: false,
+            tracking: None,
+            gone: false,
+        };
+        let menu = row_menu(&local);
+        let labels: Vec<_> = menu
+            .iter()
+            .map(|e| match e {
+                MenuEntry::Item(c) => c.label,
+                MenuEntry::Divider => "—",
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Switch to branch",
+                "New branch from here",
+                "Rename…",
+                "Copy name",
+                "—",
+                "Delete branch…"
+            ]
+        );
+        assert_eq!(
+            primary_action(&local),
+            Some(SideAction::Switch("feat".into()))
+        );
+        assert_eq!(
+            row_shortcut(&local, "f2", false),
+            Some(SideAction::Rename("feat".into()))
+        );
+        assert_eq!(
+            row_shortcut(&local, "delete", false),
+            Some(SideAction::Delete("feat".into()))
+        );
+        assert_eq!(
+            row_shortcut(&local, "c", true),
+            Some(SideAction::CopyName("feat".into()))
+        );
+        assert_eq!(row_shortcut(&local, "c", false), None);
+
+        let current = SideRow::Local {
+            name: "main".into(),
+            current: true,
+            tracking: None,
+            gone: false,
+        };
+        assert_eq!(primary_action(&current), None);
+        assert_eq!(row_shortcut(&current, "delete", false), None);
+
+        let remote = SideRow::Remote {
+            remote: "origin".into(),
+            branch: "x/y".into(),
+        };
+        assert_eq!(
+            primary_action(&remote),
+            Some(SideAction::CheckOutRemote("origin/x/y".into()))
+        );
+        assert!(row_menu(&remote).contains(&MenuEntry::Item(item(
+            "New branch from here",
+            IconName::Branch,
+            SideAction::NewBranchFrom("refs/remotes/origin/x/y".into())
+        ))));
+    }
+
+    fn any_row() -> impl proptest::strategy::Strategy<Value = SideRow> {
+        use proptest::prelude::*;
+        let name = "[a-z]{1,6}";
+        prop_oneof![
+            (name, any::<bool>()).prop_map(|(name, current)| SideRow::Local {
+                name,
+                current,
+                tracking: None,
+                gone: false
+            }),
+            (name, name).prop_map(|(remote, branch)| SideRow::Remote { remote, branch }),
+            name.prop_map(SideRow::Tag),
+            (0usize..5, name).prop_map(|(index, label)| SideRow::Stash { index, label }),
+            (name, any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
+                |(name, main, current, prunable)| {
+                    SideRow::Worktree(WorktreeItem {
+                        path: format!("/{name}"),
+                        name,
+                        branch: String::new(),
+                        main,
+                        current,
+                        locked: false,
+                        prunable,
+                    })
+                }
+            ),
+            name.prop_map(|path| SideRow::Submodule(SubmoduleItem {
+                path: path.clone(),
+                name: path,
+                state: SubmoduleState::Dirty,
+            })),
+        ]
     }
 
     proptest::proptest! {
         #[test]
-        fn filter_never_emits_orphan_headers_and_counts_match_items(
-            branches in proptest::collection::vec("[a-z]{1,8}", 1..8),
-            query in "[a-z]{0,4}",
-        ) {
-            let names: Vec<String> = branches
-                .into_iter()
-                .map(|b| format!("refs/heads/{b}"))
-                .collect();
-            let refs_slice: Vec<&str> = names.iter().map(String::as_str).collect();
-            let snapshot = refs(&refs_slice);
-            let rows = sidebar_rows(&snapshot, &Head::Detached(oid('a')), &[], &AdvancedSnapshot::default());
-            let counts = section_counts(&rows);
-            let item_count = rows.iter().filter(|r| !matches!(r, SideRow::Header(_))).count();
-            let counted: usize = counts.values().sum();
-            proptest::prop_assert_eq!(counted, item_count);
+        fn menus_end_with_their_danger_items_and_hints_are_kept(row in any_row()) {
+            let menu = row_menu(&row);
+            proptest::prop_assert!(!menu.is_empty());
+            proptest::prop_assert!(!matches!(menu.first(), Some(MenuEntry::Divider)));
+            proptest::prop_assert!(!matches!(menu.last(), Some(MenuEntry::Divider)));
+            let first_danger = menu.iter().position(|e| matches!(e, MenuEntry::Item(c) if c.danger));
+            if let Some(at) = first_danger {
+                proptest::prop_assert!(matches!(menu[at - 1], MenuEntry::Divider));
+                for entry in &menu[at..] {
+                    proptest::prop_assert!(matches!(entry, MenuEntry::Item(c) if c.danger));
+                }
+            }
+            for (key, ctrl, hint) in [("enter", false, "Enter"), ("f2", false, "F2"), ("delete", false, "Del"), ("c", true, "Ctrl C")] {
+                let enabled = menu.iter().find_map(|e| match e {
+                    MenuEntry::Item(c) if c.hint == Some(hint) && !c.disabled => Some(c.action.clone()),
+                    _ => None,
+                });
+                proptest::prop_assert_eq!(row_shortcut(&row, key, ctrl), enabled);
+            }
+        }
 
-            let filtered = filter_and_collapse_rows(&rows, &query, &HashSet::new());
-            if !query.is_empty() {
-                for pair in filtered.windows(2) {
-                    proptest::prop_assert!(
-                        !(matches!(pair[0], SideRow::Header(_)) && matches!(pair[1], SideRow::Header(_)))
-                    );
+        #[test]
+        fn filtering_never_shows_a_row_without_a_match_or_an_empty_section(
+            branches in proptest::collection::vec("[a-z]{1,8}", 1..30),
+            remote in proptest::collection::vec("[a-z]{1,8}", 0..30),
+            query in "[a-z]{0,3}",
+            collapse_all in proptest::bool::ANY,
+        ) {
+            let mut names: Vec<String> = branches.iter().map(|b| format!("refs/heads/{b}")).collect();
+            names.extend(remote.iter().map(|b| format!("refs/remotes/origin/{b}")));
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let lists = ref_lists(&refs(&names), &Head::Detached(oid('a')), &[], &AdvancedSnapshot::default());
+            let collapsed = if collapse_all {
+                set(&["BRANCHES", "REMOTES", "remote:origin"])
+            } else {
+                none()
+            };
+            let rows = visible_rows(&lists, &query, &collapsed, &none());
+            let filtering = !query.is_empty();
+            for (at, row) in rows.iter().enumerate() {
+                match row {
+                    SideRow::Header { open, .. } | SideRow::RemoteGroup { open, .. } => {
+                        // Every header is followed by at least one of its rows when open.
+                        if *open {
+                            let followed = matches!(
+                                rows.get(at + 1),
+                                Some(SideRow::Local { .. } | SideRow::Remote { .. } | SideRow::RemoteGroup { .. })
+                            );
+                            proptest::prop_assert!(followed, "header at {} has no rows", at);
+                        }
+                        if filtering {
+                            proptest::prop_assert!(*open);
+                        }
+                    }
+                    SideRow::ShowMore { .. } | SideRow::ShowLess { .. } => {
+                        proptest::prop_assert!(!filtering);
+                    }
+                    other => {
+                        if filtering {
+                            let text = match other {
+                                SideRow::Remote { remote, branch } => format!("{remote}/{branch}"),
+                                _ => row_text(other).unwrap().to_owned(),
+                            };
+                            proptest::prop_assert!(hit(&text, &query));
+                        }
+                    }
                 }
-                if let Some(last) = filtered.last() {
-                    proptest::prop_assert!(!matches!(last, SideRow::Header(_)));
-                }
+            }
+            // Without a filter nothing is lost: hidden rows are all accounted for.
+            if !filtering && !collapse_all {
+                let shown = rows.iter().filter(|r| matches!(r, SideRow::Local { .. } | SideRow::Remote { .. })).count();
+                let hidden: usize = rows.iter().map(|r| match r {
+                    SideRow::ShowMore { hidden, .. } => *hidden,
+                    _ => 0,
+                }).sum();
+                let unique_branches: HashSet<&String> = branches.iter().collect();
+                let unique_remote: HashSet<&String> = remote.iter().collect();
+                proptest::prop_assert_eq!(shown + hidden, unique_branches.len() + unique_remote.len());
             }
         }
     }

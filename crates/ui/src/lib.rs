@@ -56,7 +56,7 @@ pub use rebase_editor::{
 };
 pub use resize::{ResizeEdge, ResizeHandle};
 pub use sidebar::{
-    SideAction, SideRow, Sidebar, filter_and_collapse_rows, section_counts, sidebar_rows,
+    RefLists, RefSection, SideAction, SideRow, Sidebar, ref_lists, remote_key, visible_rows,
 };
 pub use status_tree::{
     StatusTree, StatusViewMode, TreeAction, TreeRow, compact_tree_rows, file_rows, tree_rows,

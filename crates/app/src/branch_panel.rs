@@ -8,22 +8,22 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Render, Styled, Subscription, Window, deferred, div, px,
+    AppContext, ClipboardItem, Context, Entity, EventEmitter, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Styled, Subscription, Window,
+    deferred, div, px,
 };
 use invoke_core::{
     BranchName, BranchStart, CommitMessage, Event, NameProblem, Oid, RefName, RepoPath, Snapshot,
     SubmoduleOp, TagName, WorktreeEntry, WorktreeSpec, same_worktree_path, validate_worktree_path,
 };
 use tokens::{
-    DIALOG, RADIUS_LG, ROW_DIFF, Rgba, SIDEBAR, SPACE_1, SPACE_2, SPACE_4, SPACE_6, TEXT_SMALL,
-    TEXT_TITLE,
+    DIALOG, RADIUS_LG, RADIUS_SM, ROW_LIST, Rgba, SIDEBAR, SPACE_1, SPACE_2, SPACE_4, SPACE_6,
+    TEXT_SMALL, TEXT_TITLE,
 };
 use ui::convert::{hsla, shadows};
 use ui::{
-    Button, CheckState, Checkbox, Divider, EditorEvent, IconName, SectionLabel, SideAction,
-    Sidebar, TextEditor, TextStyleExt, ThemeExt, filter_and_collapse_rows, section_counts,
-    sidebar_rows,
+    Button, CheckState, Checkbox, Divider, EditorEvent, IconName, RefSection, SideAction, Sidebar,
+    TextEditor, TextStyleExt, ThemeExt, ref_lists, visible_rows,
 };
 
 use crate::session::RepoSession;
@@ -38,7 +38,11 @@ pub enum BranchPanelEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Form {
     None,
-    Create,
+    /// A new branch, from `HEAD` or from a ref's commit (its short name and
+    /// oid: "New branch from here").
+    Create {
+        from: Option<(String, Oid)>,
+    },
     Rename(BranchName),
     Delete {
         name: BranchName,
@@ -98,6 +102,15 @@ pub fn local_name_of(remote_branch: &str) -> &str {
         .map_or(remote_branch, |(_, name)| name)
 }
 
+/// `refs/heads/main` → `main`, `refs/remotes/origin/x` → `origin/x`,
+/// `refs/tags/v1` → `v1`; anything else as it is.
+pub fn short_ref_name(full: &str) -> &str {
+    ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .into_iter()
+        .find_map(|prefix| full.strip_prefix(prefix))
+        .unwrap_or(full)
+}
+
 /// What the drop question says. Only the newest stash can be put back by
 /// Undo (a stash below it cannot go back to its place).
 pub fn drop_text(label: &str, newest: bool) -> String {
@@ -130,8 +143,10 @@ pub struct BranchPanel {
     tag_remote: Entity<TextEditor>,
     wt_path: Entity<TextEditor>,
     wt_branch: Entity<TextEditor>,
+    /// Collapsed sections (titles) and remotes (`remote:<name>`).
     collapsed: HashSet<String>,
-    filter_open: bool,
+    /// Lists showing all rows past the "Show N more" limit.
+    expanded: HashSet<String>,
     menu_open: bool,
     form: Form,
     _subscriptions: Vec<Subscription>,
@@ -142,7 +157,7 @@ impl EventEmitter<BranchPanelEvent> for BranchPanel {}
 impl BranchPanel {
     pub fn new(session: Entity<RepoSession>, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| {
-            TextEditor::new("Filter refs…", 1, cx)
+            TextEditor::new("Filter refs", 1, cx)
                 .single_line()
                 .leading_icon(IconName::Search)
                 .subtle()
@@ -179,11 +194,12 @@ impl BranchPanel {
             tag_remote,
             wt_path,
             wt_branch,
-            collapsed: ["TAGS", "STASHES", "WORKTREES", "SUBMODULES", "LFS"]
+            collapsed: RefSection::ALL
                 .into_iter()
-                .map(str::to_owned)
+                .filter(|section| *section != RefSection::Branches)
+                .map(|section| section.title().to_owned())
                 .collect(),
-            filter_open: false,
+            expanded: HashSet::new(),
             menu_open: false,
             form: Form::None,
             _subscriptions: subscriptions,
@@ -192,7 +208,29 @@ impl BranchPanel {
 
     pub fn open_create_branch(&mut self, cx: &mut Context<Self>) {
         self.menu_open = false;
-        self.open(Form::Create, "", cx);
+        self.open(Form::Create { from: None }, "", cx);
+    }
+
+    /// "New branch from here": the create form, starting at the commit the
+    /// full ref `full` is on (an annotated tag is peeled to its commit).
+    fn open_create_branch_from(&mut self, full: &str, cx: &mut Context<Self>) {
+        let oid = match &self.session.read(cx).state.snapshot {
+            Snapshot::Read { disk, .. } => full
+                .strip_prefix("refs/tags/")
+                .and_then(|tag| disk.refs.peeled_tags.get(&TagName(tag.to_owned())))
+                .or_else(|| disk.refs.refs.get(&RefName(full.to_owned())))
+                .cloned(),
+            Snapshot::NotRead => None,
+        };
+        let Some(oid) = oid else { return };
+        self.menu_open = false;
+        self.open(
+            Form::Create {
+                from: Some((short_ref_name(full).to_owned(), oid)),
+            },
+            "",
+            cx,
+        );
     }
 
     pub fn open_stash(&mut self, cx: &mut Context<Self>) {
@@ -287,25 +325,26 @@ impl BranchPanel {
                 },
                 cx,
             ),
-            SideAction::ToggleSection(title) => {
-                if !self.collapsed.remove(&title) {
-                    self.collapsed.insert(title);
+            SideAction::NewBranchFrom(full) => self.open_create_branch_from(&full, cx),
+            SideAction::CopyName(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            SideAction::ToggleSection(key) => {
+                if !self.collapsed.remove(&key) {
+                    self.collapsed.insert(key);
                 }
                 cx.notify();
             }
-            SideAction::SectionAction(title) => match title.as_str() {
-                "LOCAL" => self.open_create_branch(cx),
-                "TAGS" => self.open_create_tag(cx),
-                "STASHES" => self.open_stash(cx),
-                "WORKTREES" => self.open_add_worktree(cx),
-                "SUBMODULES" => self.deliver(
-                    Event::SubmoduleRequested {
-                        op: SubmoduleOp::UpdateInitRecursive,
-                        path: None,
-                    },
-                    cx,
-                ),
-                _ => {}
+            SideAction::ToggleShowAll(key) => {
+                if !self.expanded.remove(&key) {
+                    self.expanded.insert(key);
+                }
+                cx.notify();
+            }
+            SideAction::SectionAction(section) => match section {
+                RefSection::Branches => self.open_create_branch(cx),
+                RefSection::Tags => self.open_create_tag(cx),
+                RefSection::Stashes => self.open_stash(cx),
+                RefSection::Worktrees => self.open_add_worktree(cx),
+                RefSection::Remotes | RefSection::Submodules => {}
             },
         }
     }
@@ -600,12 +639,12 @@ impl BranchPanel {
             Form::DeleteRemoteTag { remote, name } => {
                 self.send_tag(Event::RemoteTagDeleteRequested { remote, name }, cx);
             }
-            Form::Create => {
+            Form::Create { from } => {
                 if BranchName::parse(&text).is_ok() {
                     self.deliver(
                         Event::BranchCreateRequested {
                             name: text,
-                            at: BranchStart::Head,
+                            at: from.map_or(BranchStart::Head, |(_, oid)| BranchStart::Commit(oid)),
                             switch,
                         },
                         cx,
@@ -668,232 +707,212 @@ enum StashOp {
     Pop,
 }
 
+impl BranchPanel {
+    /// The `+` menu: one line per item, anchored to the sidebar's left edge
+    /// so it is never cut off; submodule and LFS items only when used.
+    fn render_create_menu(
+        &self,
+        has_changes: bool,
+        has_submodules: bool,
+        has_lfs: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let entity = cx.entity();
+        let item = |id: &'static str,
+                    icon: IconName,
+                    label: &'static str,
+                    run: fn(&mut BranchPanel, &mut Context<BranchPanel>)| {
+            let entity = entity.clone();
+            ui::MenuItem::new(id, icon, label).on_click(move |_, _, cx| {
+                entity.update(cx, |pane, cx| {
+                    pane.menu_open = false;
+                    run(pane, cx);
+                    cx.notify();
+                })
+            })
+        };
+        let close = cx.entity();
+        let mut menu = ui::menu_surface("sidebar-create-menu", SIDEBAR - SPACE_4, cx)
+            .absolute()
+            .left(px(0.))
+            .top(px(SPACE_2 + ROW_LIST + SPACE_1))
+            .on_mouse_down_out(move |_, _, cx| {
+                // Swallow the press so the `+` that opened this does not reopen it.
+                cx.stop_propagation();
+                close.update(cx, |pane, cx| {
+                    pane.menu_open = false;
+                    cx.notify();
+                });
+            })
+            .child(item(
+                "menu-new-branch",
+                IconName::Branch,
+                "New branch",
+                |pane, cx| pane.open_create_branch(cx),
+            ))
+            .child(item(
+                "menu-new-tag",
+                IconName::Tag,
+                "New tag",
+                |pane, cx| pane.open_create_tag(cx),
+            ))
+            .child(
+                item(
+                    "menu-stash",
+                    IconName::Stash,
+                    "Stash changes",
+                    |pane, cx| pane.open_stash(cx),
+                )
+                .disabled(!has_changes),
+            )
+            .child(item(
+                "menu-new-worktree",
+                IconName::Worktree,
+                "Add worktree",
+                |pane, cx| pane.open_add_worktree(cx),
+            ));
+        if has_submodules || has_lfs {
+            menu = menu
+                .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
+                .child(ui::menu_label("REPOSITORY", cx));
+        }
+        if has_submodules {
+            menu = menu.child(item(
+                "submodules-update-all",
+                IconName::Refresh,
+                "Update submodules",
+                |pane, cx| {
+                    pane.deliver(
+                        Event::SubmoduleRequested {
+                            op: SubmoduleOp::UpdateInitRecursive,
+                            path: None,
+                        },
+                        cx,
+                    )
+                },
+            ));
+        }
+        if has_lfs {
+            menu = menu.child(item(
+                "lfs-pull-all",
+                IconName::Fetch,
+                "Pull LFS objects",
+                |pane, cx| pane.deliver(Event::LfsPullRequested { path: None }, cx),
+            ));
+        }
+        deferred(menu).with_priority(1)
+    }
+
+    /// `/` focuses the filter while the sidebar has focus (never from a
+    /// text field: the filter itself, or a form's fields).
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let slash = stroke.key == "/" || stroke.key_char.as_deref() == Some("/");
+        if !slash
+            || stroke.modifiers.control
+            || stroke.modifiers.alt
+            || stroke.modifiers.platform
+            || self.form != Form::None
+            || self.filter.focus_handle(cx).is_focused(window)
+        {
+            return;
+        }
+        cx.stop_propagation();
+        self.menu_open = false;
+        self.filter.update(cx, |ed, cx| ed.focus(window, cx));
+        cx.notify();
+    }
+}
+
 impl Render for BranchPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let (all_rows, has_changes, has_submodules, has_lfs) =
+        let (lists, has_changes, has_submodules, has_lfs) =
             match &self.session.read(cx).state.snapshot {
                 Snapshot::Read { disk, .. } => (
-                    sidebar_rows(&disk.refs, &disk.head, &disk.stashes, &disk.advanced),
+                    ref_lists(&disk.refs, &disk.head, &disk.stashes, &disk.advanced),
                     disk.status.unstaged().next().is_some()
                         || disk.status.staged().next().is_some(),
                     !disk.advanced.submodules.is_empty(),
                     disk.advanced.lfs.detected,
                 ),
-                Snapshot::NotRead => (Vec::new(), false, false, false),
+                Snapshot::NotRead => (Default::default(), false, false, false),
             };
         let query = self.filter.read(cx).text().to_owned();
-        let filtering = !query.trim().is_empty();
-        let counts = section_counts(&all_rows);
-        let rows = filter_and_collapse_rows(&all_rows, &query, &self.collapsed);
-        let section_actions: HashSet<String> =
-            ["LOCAL", "TAGS", "STASHES", "WORKTREES", "SUBMODULES"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
+        let rows = visible_rows(&lists, &query, &self.collapsed, &self.expanded);
 
         let this = cx.entity();
-        let new = cx.entity();
+        let create_menu = self
+            .menu_open
+            .then(|| self.render_create_menu(has_changes, has_submodules, has_lfs, cx));
+        let show_slash_hint = query.is_empty() && !self.filter.focus_handle(cx).is_focused(window);
+        let escape = cx.entity();
         let toggle_menu = cx.entity();
-        let close_menu = cx.entity();
-        let menu_branch = cx.entity();
-        let menu_tag = cx.entity();
-        let menu_stash = cx.entity();
-        let menu_wt = cx.entity();
-        let menu_sub = cx.entity();
-        let menu_lfs = cx.entity();
-        let clear_filter = cx.entity();
-
-        let overflow_popover = self.menu_open.then(|| {
-            let mut menu = ui::menu_surface("sidebar-overflow-popover", SIDEBAR + SPACE_4, cx)
-                .absolute()
-                .top(px(ROW_DIFF + SPACE_1))
-                .right(px(0.))
-                .on_mouse_down_out(move |_, _, cx| {
-                    cx.stop_propagation();
-                    close_menu.update(cx, |pane, cx| {
-                        pane.menu_open = false;
-                        cx.notify();
-                    });
-                })
-                .child(ui::menu_label("CREATE & MANAGE", cx))
-                .child(
-                    ui::MenuItem::new("menu-new-branch", IconName::Branch, "New branch")
-                        .description("Create a branch from HEAD")
-                        .on_click(move |_, _, cx| {
-                            menu_branch.update(cx, |pane, cx| pane.open_create_branch(cx));
-                        }),
-                )
-                .child(
-                    ui::MenuItem::new("menu-new-tag", IconName::Tag, "New tag")
-                        .description("Tag the current commit")
-                        .on_click(move |_, _, cx| {
-                            menu_tag.update(cx, |pane, cx| pane.open_create_tag(cx));
-                        }),
-                )
-                .child(
-                    ui::MenuItem::new("menu-stash", IconName::Stash, "Stash changes")
-                        .description("Save uncommitted work for later")
-                        .disabled(!has_changes)
-                        .on_click(move |_, _, cx| {
-                            menu_stash.update(cx, |pane, cx| pane.open_stash(cx));
-                        }),
-                )
-                .child(
-                    ui::MenuItem::new("menu-new-worktree", IconName::Worktree, "Add worktree")
-                        .description("Check out a branch in another folder")
-                        .on_click(move |_, _, cx| {
-                            menu_wt.update(cx, |pane, cx| {
-                                pane.menu_open = false;
-                                pane.open_add_worktree(cx);
+        let header = div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(SPACE_1))
+            .px(px(SPACE_2))
+            .pt(px(SPACE_2))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.))
+                    // Esc clears the filter (and leaves Esc alone when empty).
+                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            escape.update(cx, |pane, cx| {
+                                if !pane.filter.read(cx).is_empty() {
+                                    cx.stop_propagation();
+                                    pane.filter.update(cx, |ed, cx| ed.set_text("", cx));
+                                }
                             });
-                        }),
-                );
-            if has_submodules || has_lfs {
-                menu = menu.child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()));
-            }
-            if has_submodules {
-                menu = menu.child(
-                    ui::MenuItem::new(
-                        "submodules-update-all",
-                        IconName::Refresh,
-                        "Update submodules",
-                    )
-                    .description("Init and update recursively")
+                        }
+                    })
+                    .child(self.filter.clone())
+                    .children(show_slash_hint.then(|| {
+                        div()
+                            .absolute()
+                            .top(px(0.))
+                            .bottom(px(0.))
+                            .right(px(SPACE_2))
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .px(px(SPACE_1))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(hsla(p.line))
+                                    .text_style(&TEXT_SMALL, cx)
+                                    .text_color(hsla(p.ink_faint))
+                                    .child("/"),
+                            )
+                    })),
+            )
+            .child(
+                Button::new("sidebar-create", "")
+                    .tooltip("Create")
+                    .icon(IconName::Plus)
+                    .ghost()
                     .on_click(move |_, _, cx| {
-                        menu_sub.update(cx, |pane, cx| {
-                            pane.menu_open = false;
-                            pane.deliver(
-                                Event::SubmoduleRequested {
-                                    op: SubmoduleOp::UpdateInitRecursive,
-                                    path: None,
-                                },
-                                cx,
-                            );
+                        toggle_menu.update(cx, |pane, cx| {
+                            pane.menu_open = !pane.menu_open;
+                            cx.notify();
                         });
                     }),
-                );
-            }
-            if has_lfs {
-                menu = menu.child(
-                    ui::MenuItem::new("lfs-pull-all", IconName::Fetch, "Pull LFS objects")
-                        .description("Download tracked pointer files")
-                        .on_click(move |_, _, cx| {
-                            menu_lfs.update(cx, |pane, cx| {
-                                pane.menu_open = false;
-                                pane.deliver(Event::LfsPullRequested { path: None }, cx);
-                            });
-                        }),
-                );
-            }
-            deferred(menu)
-        });
-
-        let lfs_expanded = !self.collapsed.contains("LFS");
-        let show_filter = self.filter_open || filtering;
-        let toggle_filter = cx.entity();
+            )
+            .children(create_menu);
         let panel = div()
             .flex()
             .flex_col()
             .size_full()
             .bg(hsla(p.bg_app))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap(px(SPACE_2))
-                    .px(px(SPACE_2))
-                    .pt(px(SPACE_1))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(SPACE_1))
-                            .px(px(SPACE_2))
-                            .child(SectionLabel::new("Refs"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(SPACE_1 / 2.0))
-                                    .child(
-                                        Button::new("toggle-ref-filter", "")
-                                            .tooltip("Filter branches and refs")
-                                            .icon(IconName::Search)
-                                            .ghost()
-                                            .compact()
-                                            .on_click(move |_, window, cx| {
-                                                toggle_filter.update(cx, |pane, cx| {
-                                                    pane.filter_open = !pane.filter_open;
-                                                    if pane.filter_open {
-                                                        pane.filter.update(cx, |ed, cx| {
-                                                            ed.focus(window, cx);
-                                                        });
-                                                    } else {
-                                                        pane.filter.update(cx, |ed, cx| {
-                                                            ed.set_text("", cx);
-                                                        });
-                                                    }
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("new-branch", "")
-                                            .tooltip("New branch")
-                                            .icon(IconName::Plus)
-                                            .ghost()
-                                            .compact()
-                                            .on_click(move |_, _, cx| {
-                                                new.update(cx, |this, cx| {
-                                                    this.open_create_branch(cx)
-                                                })
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .flex_none()
-                                            .child(
-                                                Button::new("sidebar-more", "")
-                                                    .tooltip("More repository actions")
-                                                    .icon(IconName::More)
-                                                    .ghost()
-                                                    .compact()
-                                                    .on_click(move |_, _, cx| {
-                                                        toggle_menu.update(cx, |pane, cx| {
-                                                            pane.menu_open = !pane.menu_open;
-                                                            cx.notify();
-                                                        });
-                                                    }),
-                                            )
-                                            .children(overflow_popover),
-                                    ),
-                            ),
-                    )
-                    .children(show_filter.then(|| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(SPACE_1))
-                            .child(div().flex_1().min_w(px(0.)).child(self.filter.clone()))
-                            .children(filtering.then(|| {
-                                Button::new("sidebar-filter-clear", "")
-                                    .tooltip("Clear branch filter")
-                                    .icon(IconName::Close)
-                                    .ghost()
-                                    .compact()
-                                    .on_click(move |_, _, cx| {
-                                        clear_filter.update(cx, |pane, cx| {
-                                            pane.filter.update(cx, |ed, cx| ed.set_text("", cx));
-                                            cx.notify();
-                                        });
-                                    })
-                            }))
-                    })),
-            );
+            .on_key_down(cx.listener(Self::on_key))
+            .child(header);
 
         let text = self.editor.read(cx).text().trim().to_owned();
         let problem = BranchName::parse(&text).err();
@@ -906,7 +925,7 @@ impl Render for BranchPanel {
             Form::CreateTag { .. } | Form::ManageTag | Form::DeleteRemoteTag { .. } => {
                 Some(self.render_tag_form(cancel, cx))
             }
-            Form::Create => Some(
+            Form::Create { from } => Some(
                 div()
                     .flex()
                     .flex_col()
@@ -921,8 +940,13 @@ impl Render for BranchPanel {
                                 p.danger
                             }))
                             .child(match problem {
-                                Some(problem) if !text.is_empty() => name_problem_text(problem),
-                                _ => "From the commit HEAD is on.",
+                                Some(problem) if !text.is_empty() => {
+                                    name_problem_text(problem).to_owned()
+                                }
+                                _ => match &from {
+                                    Some((label, _)) => format!("From the commit {label} is on."),
+                                    None => "From the commit HEAD is on.".to_owned(),
+                                },
                             }),
                     )
                     .child(
@@ -1231,7 +1255,7 @@ impl Render for BranchPanel {
         };
         let form_title = match &self.form {
             Form::None => "",
-            Form::Create => "New branch",
+            Form::Create { .. } => "New branch",
             Form::Rename(_) => "Rename branch",
             Form::Delete { .. } => "Delete branch",
             Form::CreateTag { .. } => "New tag",
@@ -1313,46 +1337,9 @@ impl Render for BranchPanel {
                     Sidebar::new(rows, move |action, _, cx| {
                         this.update(cx, |this, cx| this.action(action, cx))
                     })
-                    .collapsed(self.collapsed.clone())
-                    .counts(counts)
-                    .section_actions(section_actions)
-                    .filtering(filtering),
+                    .query(query),
                 ),
             )
-            .children((has_lfs && !filtering).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(SPACE_1))
-                    .p(px(SPACE_2))
-                    .border_t_1()
-                    .border_color(hsla(p.line))
-                    .child(
-                        Button::new(
-                            "sidebar-lfs-section",
-                            if lfs_expanded {
-                                "▾ Git LFS"
-                            } else {
-                                "▸ Git LFS"
-                            },
-                        )
-                        .full_width()
-                        .ghost()
-                        .compact()
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.action(SideAction::ToggleSection("LFS".into()), cx)
-                        })),
-                    )
-                    .children(lfs_expanded.then(|| {
-                        Button::new("sidebar-lfs-pull", "Pull LFS objects")
-                            .full_width()
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(|pane, _, _, cx| {
-                                pane.deliver(Event::LfsPullRequested { path: None }, cx)
-                            }))
-                    }))
-            }))
             .children(modal)
     }
 }
@@ -1407,6 +1394,14 @@ mod tests {
         assert_eq!(local_name_of("origin/main"), "main");
         assert_eq!(local_name_of("origin/feature/x"), "feature/x");
         assert_eq!(local_name_of("lonely"), "lonely");
+    }
+
+    #[test]
+    fn a_ref_is_named_without_its_namespace() {
+        assert_eq!(short_ref_name("refs/heads/feat/x"), "feat/x");
+        assert_eq!(short_ref_name("refs/remotes/origin/main"), "origin/main");
+        assert_eq!(short_ref_name("refs/tags/v1"), "v1");
+        assert_eq!(short_ref_name("HEAD"), "HEAD");
     }
 
     #[test]
