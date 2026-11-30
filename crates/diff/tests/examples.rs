@@ -244,6 +244,15 @@ fn word_diff_skips_pairs_that_share_under_30_percent() {
 }
 
 #[test]
+fn word_diff_keeps_highlights_when_one_side_expands_substantially() {
+    let old = r#"<span class={em}><img class={icon} src="/ts.svg" /></span>"#;
+    let new = r#"<span class={em}><svg class={icon} viewBox="0 0 24 24" aria-hidden="true"><path d="M1 2 L3 4 L5 6 L7 8 L9 10 L11 12 L13 14 L15 16 L17 18 L19 20 L21 22 Z" /></svg></span>"#;
+    let (o, n) = word_diff(old, new).expect("asymmetric tag replacement should keep inline spans");
+    assert!(o.0.iter().any(|r| &old[r.as_range()] == "img"));
+    assert!(n.0.iter().any(|r| &new[r.as_range()] == "svg"));
+}
+
+#[test]
 fn fill_inline_pairs_lines_by_position() {
     let a = "keep\nlet x = 1;\nlet y = 2;\nextra\nkeep2\n";
     let b = "keep\nlet x = 9;\nlet y = 8;\nkeep2\n";

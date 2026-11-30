@@ -6,8 +6,13 @@ use crate::model::{InlineSpans, LineKind, TextDiff, TextRange};
 use crate::myers::{Ctx, myers};
 
 /// Pairs sharing less than this fraction of the longer line are not shown
-/// with inline highlights.
+/// with inline highlights, unless the shorter line has enough shared context.
 const MIN_SHARED: f64 = 0.30;
+/// Minimum length (in bytes) of the shorter line for asymmetric inline matching.
+const MIN_ASYMMETRIC_SHORTER: usize = 8;
+/// Fraction of the shorter line that must match verbatim for asymmetric inline
+/// highlights (e.g. replacing a short `<img>` tag with a long inline `<svg>`).
+const MIN_ASYMMETRIC_SHARED: f64 = 0.50;
 /// Lines with more tokens than this get whole-line colouring only.
 const MAX_TOKENS: usize = 4000;
 const TOKEN_WORK_LIMIT: u64 = 2_000_000;
@@ -74,7 +79,11 @@ pub fn word_diff(old: &str, new: &str) -> Option<(InlineSpans, InlineSpans)> {
         .map(|(&(s, e), _)| e - s)
         .sum();
     let longer = old.len().max(new.len());
-    if longer > 0 && (shared as f64) < MIN_SHARED * longer as f64 {
+    let shorter = old.len().min(new.len());
+    let similar = (shared as f64) >= MIN_SHARED * longer as f64
+        || (shorter >= MIN_ASYMMETRIC_SHORTER
+            && (shared as f64) >= MIN_ASYMMETRIC_SHARED * shorter as f64);
+    if longer > 0 && !similar {
         return None;
     }
     Some((spans(old, &old_tokens, &ca), spans(new, &new_tokens, &cb)))
