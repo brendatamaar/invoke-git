@@ -420,3 +420,144 @@ pub fn read_branch_upstream(
         branch: remote_branch.to_owned(),
     })
 }
+
+/// Lightweight read-only summary of a repository for the welcome screen.
+/// Uses `gix` and plain file reads only (never `index.lock`, never the git CLI).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoProbe {
+    /// Current branch name, `Detached HEAD at <short>`, or `<branch> (unborn)`.
+    pub branch: String,
+    /// Commits ahead of the current branch's configured upstream.
+    pub ahead: u32,
+    /// Commits behind the current branch's configured upstream.
+    pub behind: u32,
+    /// Number of files with staged, unstaged, or untracked changes.
+    pub changed: usize,
+    /// Active paused operation (`Rebasing 3/7`, `Merging`, …), or `None` when clean.
+    pub phase: Option<String>,
+}
+
+/// Probes a repository folder without taking any lock or spawning `git`.
+/// Returns `None` if the folder no longer exists or is not a valid repository.
+pub fn probe_repo(workdir: &Path) -> Option<RepoProbe> {
+    let discovered = crate::discover(workdir).ok()?;
+    let paths = &discovered.paths;
+    let repo = precondition::open(paths).ok()?;
+    let head = precondition::read_head(&repo).ok()?;
+
+    let (branch, ahead, behind) = match &head {
+        invoke_core::Head::Branch { name, oid } => {
+            let (ahead, behind) = current_branch_divergence(&repo, &name.0, oid);
+            (name.0.clone(), ahead, behind)
+        }
+        invoke_core::Head::Detached(oid) => {
+            let hex = oid.as_hex();
+            let short = &hex[..7.min(hex.len())];
+            (format!("Detached HEAD at {short}"), 0, 0)
+        }
+        invoke_core::Head::Unborn(name) => (format!("{} (no commits yet)", name.0), 0, 0),
+    };
+
+    let markers = read_markers(&paths.git_dir);
+    let phase = match detect_phase(&markers, Conflicts::default()) {
+        Phase::Clean => None,
+        Phase::Merging { .. } => Some("Merging".to_owned()),
+        Phase::Rebasing { step, total, .. } => Some(format!("Rebasing {step}/{total}")),
+        Phase::CherryPicking { .. } => Some("Cherry-picking".to_owned()),
+        Phase::Reverting { .. } => Some("Reverting".to_owned()),
+    };
+
+    let changed = precondition::open_with_worktree(paths)
+        .ok()
+        .and_then(|worktree| {
+            read_status(&worktree).ok().or_else(|| {
+                precondition::open_with_worktree_without_lfs_filter(paths)
+                    .ok()
+                    .and_then(|fallback| read_status(&fallback).ok())
+            })
+        })
+        .map_or(0, |status| status.entries.len());
+
+    Some(RepoProbe {
+        branch,
+        ahead,
+        behind,
+        changed,
+        phase,
+    })
+}
+
+fn current_branch_divergence(repo: &gix::Repository, branch: &str, head_oid: &Oid) -> (u32, u32) {
+    let ref_name = format!("refs/heads/{branch}");
+    let Ok(full) = gix::refs::FullName::try_from(ref_name.as_str()) else {
+        return (0, 0);
+    };
+    let Some(Ok(tracking)) =
+        repo.branch_remote_tracking_ref_name(full.as_ref(), gix::remote::Direction::Fetch)
+    else {
+        return (0, 0);
+    };
+    let Ok(Some(mut upstream_ref)) = repo.try_find_reference(tracking.as_bstr()) else {
+        return (0, 0);
+    };
+    let Ok(up_id) = upstream_ref.peel_to_id() else {
+        return (0, 0);
+    };
+    let Ok(tip_id) = gix::ObjectId::from_hex(head_oid.as_hex().as_bytes()) else {
+        return (0, 0);
+    };
+    let up_id = up_id.detach();
+    let ahead = count_only_on(repo, tip_id, up_id).unwrap_or(0);
+    let behind = count_only_on(repo, up_id, tip_id).unwrap_or(0);
+    (ahead, behind)
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use std::process::Command;
+
+    use super::*;
+
+    #[test]
+    fn probe_repo_reports_branch_and_changed_files() {
+        let unique = format!(
+            "invoke-git-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&dir).unwrap();
+
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .expect("git installed");
+            assert!(status.success(), "git {args:?} failed");
+        };
+
+        run(&["init", "-b", "main"]);
+        fs::write(dir.join("README.md"), "hello\n").unwrap();
+        run(&["add", "README.md"]);
+        run(&["commit", "-m", "initial"]);
+
+        let clean = probe_repo(&dir).expect("probe clean repo");
+        assert_eq!(clean.branch, "main");
+        assert_eq!(clean.changed, 0);
+        assert_eq!(clean.phase, None);
+
+        fs::write(dir.join("README.md"), "hello world\n").unwrap();
+        let dirty = probe_repo(&dir).expect("probe dirty repo");
+        assert_eq!(dirty.changed, 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

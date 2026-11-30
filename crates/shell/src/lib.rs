@@ -39,7 +39,9 @@ pub use discard::DiscardRunner;
 pub use discover::{DiscoverError, Discovered, discover};
 pub use git::{Git, GitVersion, SetupError};
 pub use precondition::{RepoPaths, remove_index_lock, use_user_config};
-pub use read::{execute as execute_read, head_message, merge_message, read_state};
+pub use read::{
+    RepoProbe, execute as execute_read, head_message, merge_message, probe_repo, read_state,
+};
 pub use reflog::{ReflogEvent, list_reflog_targets, read_reflog, read_reflog_async};
 pub use runner::GitRunner;
 pub use staging::{DiffInputs, InputsError, Source, StagingRunner, load_inputs};
