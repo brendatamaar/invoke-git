@@ -8,9 +8,9 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, EventEmitter, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Styled, Subscription, Window,
-    deferred, div, px,
+    AnchoredPositionMode, AppContext, ClipboardItem, Context, Entity, EventEmitter, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Styled,
+    Subscription, Window, anchored, deferred, div, point, px,
 };
 use invoke_core::{
     BranchName, BranchStart, CommitMessage, Event, NameProblem, Oid, RefName, RepoPath, Snapshot,
@@ -1270,64 +1270,76 @@ impl Render for BranchPanel {
             let backdrop_close = cx.entity();
             let header_close = cx.entity();
             let key_close = cx.entity();
+            // An absolute `inset_0` child only fills its parent (the
+            // sidebar), so pin the backdrop to the window's origin and size
+            // to centre the dialog in the whole app.
+            let viewport = window.viewport_size();
             deferred(
-                div()
-                    .id("sidebar-form-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p(px(SPACE_6))
-                    .bg(hsla(Rgba::new(0, 0, 0, 0.45)))
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        backdrop_close.update(cx, |this, cx| this.close(cx));
-                    })
+                anchored()
+                    .position_mode(AnchoredPositionMode::Window)
+                    .position(point(px(0.), px(0.)))
                     .child(
                         div()
-                            .id("sidebar-form-dialog")
-                            .occlude()
+                            .id("sidebar-form-backdrop")
+                            .w(viewport.width)
+                            .h(viewport.height)
                             .flex()
-                            .flex_col()
-                            .w(px(DIALOG))
-                            .gap(px(SPACE_4))
+                            .items_center()
+                            .justify_center()
                             .p(px(SPACE_6))
-                            .rounded(px(RADIUS_LG))
-                            .bg(hsla(p.bg_panel))
-                            .border_1()
-                            .border_color(hsla(p.line))
-                            .shadow(shadows(p.shadow_overlay))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                                if event.keystroke.key == "escape" {
-                                    cx.stop_propagation();
-                                    key_close.update(cx, |this, cx| this.close(cx));
-                                }
+                            .bg(hsla(Rgba::new(0, 0, 0, 0.45)))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                backdrop_close.update(cx, |this, cx| this.close(cx));
                             })
                             .child(
                                 div()
+                                    .id("sidebar-form-dialog")
+                                    .occlude()
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(SPACE_2))
+                                    .flex_col()
+                                    .w(px(DIALOG))
+                                    .gap(px(SPACE_4))
+                                    .p(px(SPACE_6))
+                                    .rounded(px(RADIUS_LG))
+                                    .bg(hsla(p.bg_panel))
+                                    .border_1()
+                                    .border_color(hsla(p.line))
+                                    .shadow(shadows(p.shadow_overlay))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                                        if event.keystroke.key == "escape" {
+                                            cx.stop_propagation();
+                                            key_close.update(cx, |this, cx| this.close(cx));
+                                        }
+                                    })
                                     .child(
                                         div()
-                                            .text_style(&TEXT_TITLE, cx)
-                                            .text_color(hsla(p.ink))
-                                            .child(form_title),
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(SPACE_2))
+                                            .child(
+                                                div()
+                                                    .text_style(&TEXT_TITLE, cx)
+                                                    .text_color(hsla(p.ink))
+                                                    .child(form_title),
+                                            )
+                                            .child(
+                                                Button::new("form-dialog-close", "")
+                                                    .tooltip("Close dialog")
+                                                    .icon(IconName::Close)
+                                                    .ghost()
+                                                    .compact()
+                                                    .on_click(move |_, _, cx| {
+                                                        header_close
+                                                            .update(cx, |this, cx| this.close(cx));
+                                                    }),
+                                            ),
                                     )
-                                    .child(
-                                        Button::new("form-dialog-close", "")
-                                            .tooltip("Close dialog")
-                                            .icon(IconName::Close)
-                                            .ghost()
-                                            .compact()
-                                            .on_click(move |_, _, cx| {
-                                                header_close.update(cx, |this, cx| this.close(cx));
-                                            }),
-                                    ),
-                            )
-                            .child(form),
+                                    .child(form),
+                            ),
                     ),
             )
         });
