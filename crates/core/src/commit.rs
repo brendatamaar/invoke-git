@@ -34,11 +34,13 @@ impl CommitKind {
 /// the disk.
 pub fn plan(disk: &DiskState, amend: bool) -> Result<CommitKind, Refusal> {
     match &disk.phase {
-        Phase::Clean if amend => match disk.head {
+        // A bisect session checks out commits; committing on top is allowed
+        // as in a clean repo (an undo of it is refused while bisecting).
+        Phase::Clean | Phase::Bisecting if amend => match disk.head {
             Head::Unborn(_) => Err(Refusal::Commit(CommitRefusal::AmendUnborn)),
             Head::Branch { .. } | Head::Detached(_) => Ok(CommitKind::Amend),
         },
-        Phase::Clean => {
+        Phase::Clean | Phase::Bisecting => {
             if disk.status.staged().next().is_none() {
                 Err(Refusal::Commit(CommitRefusal::NothingStaged))
             } else {
@@ -56,8 +58,9 @@ pub fn plan(disk: &DiskState, amend: bool) -> Result<CommitKind, Refusal> {
             ..
         } if amend && conflicts.all_resolved() => Ok(CommitKind::Amend),
         // Their own `--continue` finishes these (task 23).
-        Phase::Rebasing { .. } | Phase::CherryPicking { .. } | Phase::Reverting { .. } => {
-            Err(Refusal::RepoBusy)
-        }
+        Phase::Rebasing { .. }
+        | Phase::Applying { .. }
+        | Phase::CherryPicking { .. }
+        | Phase::Reverting { .. } => Err(Refusal::RepoBusy),
     }
 }

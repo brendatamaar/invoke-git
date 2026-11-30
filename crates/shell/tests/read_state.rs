@@ -196,10 +196,11 @@ fn oracle_conflicts(repo: &Repo) -> BTreeSet<String> {
 fn conflicts_of(phase: &Phase) -> &Conflicts {
     match phase {
         Phase::Merging { conflicts }
-        | Phase::CherryPicking { conflicts }
-        | Phase::Reverting { conflicts }
-        | Phase::Rebasing { conflicts, .. } => conflicts,
-        Phase::Clean => panic!("clean has no conflicts"),
+        | Phase::CherryPicking { conflicts, .. }
+        | Phase::Reverting { conflicts, .. }
+        | Phase::Rebasing { conflicts, .. }
+        | Phase::Applying { conflicts, .. } => conflicts,
+        Phase::Clean | Phase::Bisecting => panic!("no conflicts outside a paused operation"),
     }
 }
 
@@ -385,7 +386,8 @@ fn cherry_pick_with_conflict_is_cherry_picking() {
     assert_eq!(
         disk.phase,
         Phase::CherryPicking {
-            conflicts: conflict_paths(&["a.txt"])
+            conflicts: conflict_paths(&["a.txt"]),
+            sequence: None,
         }
     );
 }
@@ -403,7 +405,8 @@ fn revert_with_conflict_is_reverting() {
     assert_eq!(
         disk.phase,
         Phase::Reverting {
-            conflicts: conflict_paths(&["a.txt"])
+            conflicts: conflict_paths(&["a.txt"]),
+            sequence: None,
         }
     );
 }

@@ -188,11 +188,18 @@ fn a_merge_rebase_cherry_pick_or_revert_refuses_a_discard() {
             pause: Default::default(),
             origin: None,
         },
+        Phase::Applying {
+            step: 1,
+            total: 2,
+            conflicts: Conflicts::default(),
+        },
         Phase::CherryPicking {
             conflicts: Conflicts::default(),
+            sequence: None,
         },
         Phase::Reverting {
             conflicts: Conflicts::default(),
+            sequence: None,
         },
     ];
     for phase in phases {

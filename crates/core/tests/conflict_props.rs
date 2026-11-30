@@ -47,17 +47,46 @@ fn paused() -> impl Strategy<Value = Phase> {
             pause: Default::default(),
             origin: None
         }),
-        conflicts().prop_map(|conflicts| Phase::CherryPicking { conflicts }),
-        conflicts().prop_map(|conflicts| Phase::Reverting { conflicts }),
+        (0..6u32, 0..6u32, conflicts()).prop_map(|(step, total, conflicts)| Phase::Applying {
+            step,
+            total,
+            conflicts,
+        }),
+        (conflicts(), sequence()).prop_map(|(conflicts, sequence)| Phase::CherryPicking {
+            conflicts,
+            sequence
+        }),
+        (conflicts(), sequence()).prop_map(|(conflicts, sequence)| Phase::Reverting {
+            conflicts,
+            sequence
+        }),
     ]
+}
+
+fn sequence() -> impl Strategy<Value = Option<Sequence>> {
+    proptest::option::of((1..4u32).prop_map(|n| Sequence {
+        remaining: std::num::NonZeroU32::new(n).unwrap(),
+    }))
 }
 
 fn with_conflicts(phase: &Phase, conflicts: Conflicts) -> Phase {
     match phase {
         Phase::Clean => Phase::Clean,
+        Phase::Bisecting => Phase::Bisecting,
         Phase::Merging { .. } => Phase::Merging { conflicts },
-        Phase::CherryPicking { .. } => Phase::CherryPicking { conflicts },
-        Phase::Reverting { .. } => Phase::Reverting { conflicts },
+        Phase::Applying { step, total, .. } => Phase::Applying {
+            step: *step,
+            total: *total,
+            conflicts,
+        },
+        Phase::CherryPicking { sequence, .. } => Phase::CherryPicking {
+            conflicts,
+            sequence: *sequence,
+        },
+        Phase::Reverting { sequence, .. } => Phase::Reverting {
+            conflicts,
+            sequence: *sequence,
+        },
         Phase::Rebasing { step, total, .. } => Phase::Rebasing {
             step: *step,
             total: *total,
@@ -242,13 +271,13 @@ proptest! {
         prop_assert_eq!(reason, Refusal::Conflict(ConflictRefusal::NotInProgress));
     }
 
-    /// Skip is for a rebase only.
+    /// Skip is for a rebase and `git am` only.
     #[test]
     fn skip_runs_only_for_a_rebase(phase in paused()) {
         let state = opened(disk(phase.clone(), LockState::Free));
         let (after, commands) = step(state, Event::SkipRequested);
         let operation = phase.operation().unwrap();
-        if matches!(phase, Phase::Rebasing { .. }) {
+        if matches!(phase, Phase::Rebasing { .. } | Phase::Applying { .. }) {
             prop_assert_eq!(run_git(&commands), Some(&GitArgs::Skip { operation }));
         } else {
             prop_assert!(commands.is_empty());
@@ -723,12 +752,14 @@ fn a_conflicted_pick_leaves_no_undo_point_and_a_clean_one_leaves_one() {
                 [(path_named("a.txt"), ConflictKind::BothModified)],
                 [],
             ),
+            sequence: None,
         };
         let conflicted = if pick {
             conflicted
         } else {
             Phase::Reverting {
                 conflicts: conflicted.conflicts().unwrap().clone(),
+                sequence: None,
             }
         };
         let failed = OpOutcome::Failed(Failure {

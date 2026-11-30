@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use invoke_core::detect::{Markers, RebaseFiles, detect_phase};
+use invoke_core::detect::{ApplyDir, Markers, RebaseFiles, detect_phase};
 use invoke_core::message;
 use invoke_core::{
     BranchName, Command, ConflictKind, Conflicts, DiskState, ErrorClass, Event, Failure, LockState,
@@ -48,9 +48,11 @@ pub fn read_state(paths: &RepoPaths) -> Result<DiskState, Failure> {
     let index = precondition::index_id(&index_path, repo.object_hash().len_in_bytes())
         .map_err(|error| fail(format!("read index: {error}")))?;
     let markers = read_markers(&paths.git_dir);
-    // Task 23: the resolved files are only looked up while a merge, rebase,
-    // cherry-pick or revert is in progress.
-    let in_progress = detect_phase(&markers, Conflicts::default()) != Phase::Clean;
+    // Task 23: the resolved files are only looked up while a phase that can
+    // carry conflicts is in progress (not while clean or bisecting).
+    let in_progress = detect_phase(&markers, Conflicts::default())
+        .conflicts()
+        .is_some();
     let conflicts = read_conflicts(&repo, &index_path, in_progress).map_err(fail)?;
     let phase = detect_phase(&markers, conflicts);
     let refs = read_refs(&repo).map_err(fail)?;
@@ -128,6 +130,7 @@ pub fn merge_message(paths: &RepoPaths) -> Result<Option<String>, Failure> {
 }
 
 /// Which markers exist in the worktree's own git dir, with their counters.
+/// Reads only; the core decides what they mean (`detect_phase`).
 pub(crate) fn read_markers(git_dir: &Path) -> Markers {
     let rebase = |dir: &str, step: &str, total: &str| {
         let dir = git_dir.join(dir);
@@ -140,10 +143,15 @@ pub(crate) fn read_markers(git_dir: &Path) -> Markers {
     };
     Markers {
         rebase_merge: rebase("rebase-merge", "msgnum", "end"),
-        rebase_apply: rebase("rebase-apply", "next", "last"),
+        rebase_apply: rebase("rebase-apply", "next", "last").map(|files| ApplyDir {
+            files,
+            applying: git_dir.join("rebase-apply").join("applying").is_file(),
+        }),
         merge_head: git_dir.join("MERGE_HEAD").exists(),
         cherry_pick_head: git_dir.join("CHERRY_PICK_HEAD").exists(),
         revert_head: git_dir.join("REVERT_HEAD").exists(),
+        sequencer_todo: fs::read_to_string(git_dir.join("sequencer").join("todo")).ok(),
+        bisect: git_dir.join("BISECT_START").exists() || git_dir.join("BISECT_LOG").exists(),
     }
 }
 
@@ -461,10 +469,12 @@ pub fn probe_repo(workdir: &Path) -> Option<RepoProbe> {
     let markers = read_markers(&paths.git_dir);
     let phase = match detect_phase(&markers, Conflicts::default()) {
         Phase::Clean => None,
+        Phase::Bisecting => Some("Bisecting".to_owned()),
         Phase::Merging { .. } => Some("Merging".to_owned()),
         Phase::Rebasing { step, total, .. } => Some(format!("Rebasing {step}/{total}")),
-        Phase::CherryPicking { .. } => Some("Cherry-picking".to_owned()),
-        Phase::Reverting { .. } => Some("Reverting".to_owned()),
+        Phase::Applying { step, total, .. } => Some(format!("Applying patches {step}/{total}")),
+        Phase::CherryPicking { sequence, .. } => Some(sequence_label("Cherry-picking", sequence)),
+        Phase::Reverting { sequence, .. } => Some(sequence_label("Reverting", sequence)),
     };
 
     let changed = precondition::open_with_worktree(paths)
@@ -485,6 +495,15 @@ pub fn probe_repo(workdir: &Path) -> Option<RepoProbe> {
         changed,
         phase,
     })
+}
+
+/// The probe's label for a cherry-pick or revert, with what is left of a
+/// multi-commit sequence.
+fn sequence_label(verb: &str, sequence: Option<invoke_core::Sequence>) -> String {
+    match sequence {
+        Some(sequence) => format!("{verb} ({} left)", sequence.remaining),
+        None => verb.to_owned(),
+    }
 }
 
 fn current_branch_divergence(repo: &gix::Repository, branch: &str, head_oid: &Oid) -> (u32, u32) {

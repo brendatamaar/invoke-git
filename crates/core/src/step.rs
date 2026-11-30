@@ -866,7 +866,7 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
             // was built from is older than the index on disk. The file's own
             // bytes are checked by the shell (`expect_file`, rule 5).
             WriteRequest::Discard(discard) => {
-                if disk.phase != Phase::Clean {
+                if !disk.phase.allows_local_writes() {
                     refuse_because(state, Action::Discard, Refusal::RepoBusy);
                     continue;
                 }
@@ -913,7 +913,7 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                         },
                     ),
                 };
-                if action == Action::Discard && disk.phase != Phase::Clean {
+                if action == Action::Discard && !disk.phase.allows_local_writes() {
                     refuse_because(state, action, Refusal::RepoBusy);
                     continue;
                 }
@@ -970,8 +970,9 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
             // Task 17. Fetch and set-upstream move nothing an undo restores.
             WriteRequest::Fetch { remote } => {
                 // Task 23: network operations are paused while a merge,
-                // rebase, cherry-pick or revert is (PRD -> "State machines").
-                if disk.phase != Phase::Clean {
+                // rebase, am, cherry-pick or revert is (PRD -> "State
+                // machines"). A bisect session allows them.
+                if !disk.phase.allows_local_writes() {
                     refuse_because(state, Action::Fetch, Refusal::RepoBusy);
                     continue;
                 }
@@ -1025,8 +1026,9 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                     refuse_because(state, Action::Push, reason);
                     continue;
                 }
-                // Task 23: a paused operation cannot be pushed.
-                if disk.phase != Phase::Clean {
+                // Task 23: a paused operation cannot be pushed; a bisect
+                // session can.
+                if !disk.phase.allows_local_writes() {
                     refuse_because(state, Action::Push, Refusal::RepoBusy);
                     continue;
                 }
@@ -1570,6 +1572,7 @@ fn operation_name(operation: Operation) -> &'static str {
     match operation {
         Operation::Merge => "merge",
         Operation::Rebase { .. } => "rebase",
+        Operation::Apply { .. } => "am",
         Operation::CherryPick => "cherry-pick",
         Operation::Revert => "revert",
     }

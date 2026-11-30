@@ -26,24 +26,37 @@ pub enum Operation {
         step: u32,
         total: u32,
     },
+    /// `git am`. Like a rebase, the patch number is part of the identity.
+    Apply {
+        step: u32,
+        total: u32,
+    },
     CherryPick,
     Revert,
 }
 
 impl Operation {
-    /// Skip exists for a rebase only (PRD -> "Repo state").
+    /// Skip exists for a rebase and for `git am` (PRD -> "Repo state").
     pub fn can_skip(self) -> bool {
-        matches!(self, Operation::Rebase { .. })
+        match self {
+            Operation::Rebase { .. } | Operation::Apply { .. } => true,
+            Operation::Merge | Operation::CherryPick | Operation::Revert => false,
+        }
     }
 }
 
 impl Phase {
-    /// What git is paused on, or `None` when nothing is in progress.
+    /// What git is paused on, or `None` when nothing is in progress. A
+    /// bisect is a session with no conflict flow, so it has none.
     pub fn operation(&self) -> Option<Operation> {
         match self {
-            Phase::Clean => None,
+            Phase::Clean | Phase::Bisecting => None,
             Phase::Merging { .. } => Some(Operation::Merge),
             Phase::Rebasing { step, total, .. } => Some(Operation::Rebase {
+                step: *step,
+                total: *total,
+            }),
+            Phase::Applying { step, total, .. } => Some(Operation::Apply {
                 step: *step,
                 total: *total,
             }),
@@ -55,11 +68,12 @@ impl Phase {
     /// The conflict list of a paused operation.
     pub fn conflicts(&self) -> Option<&Conflicts> {
         match self {
-            Phase::Clean => None,
+            Phase::Clean | Phase::Bisecting => None,
             Phase::Merging { conflicts }
-            | Phase::CherryPicking { conflicts }
-            | Phase::Reverting { conflicts }
-            | Phase::Rebasing { conflicts, .. } => Some(conflicts),
+            | Phase::CherryPicking { conflicts, .. }
+            | Phase::Reverting { conflicts, .. }
+            | Phase::Rebasing { conflicts, .. }
+            | Phase::Applying { conflicts, .. } => Some(conflicts),
         }
     }
 }
@@ -259,14 +273,14 @@ pub enum ResolveChoice {
 /// Why a conflict request was turned down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConflictRefusal {
-    /// No merge, rebase, cherry-pick or revert is in progress.
+    /// No merge, rebase, `git am`, cherry-pick or revert is in progress.
     NotInProgress,
     /// The operation the request was made for is no longer the one paused
     /// (it finished, or a rebase moved to the next step).
     PhaseChanged,
     /// Continue needs every file resolved.
     Unresolved { remaining: usize },
-    /// Skip is for a rebase.
+    /// Skip is for a rebase and `git am`.
     SkipNotAvailable,
     /// The path is not among the conflicted files.
     NotConflicted,
@@ -297,7 +311,8 @@ pub fn plan_continue(disk: &DiskState, operation: Operation) -> Result<GitArgs, 
     }
 }
 
-/// Skip the commit being replayed (rebase only).
+/// Skip the commit being replayed or the patch being applied (rebase and
+/// `git am` only).
 pub fn plan_skip(disk: &DiskState, operation: Operation) -> Result<GitArgs, ConflictRefusal> {
     check_operation(disk, operation)?;
     if operation.can_skip() {

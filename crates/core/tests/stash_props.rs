@@ -188,19 +188,21 @@ proptest! {
     }
 
     /// Save, apply and pop are refused while git is in the middle of a merge,
-    /// rebase, cherry-pick or revert; a drop touches only the stash list and
+    /// rebase, am, cherry-pick, revert or bisect; a drop touches only the stash list and
     /// is not.
     #[test]
     fn busy_repos_refuse_what_touches_the_worktree(
         list in stash_list().prop_filter("needs one", |l| !l.is_empty()),
-        which in 0..4usize,
+        which in 0..6usize,
     ) {
         let conflicts = Conflicts::default();
         let phase = [
             Phase::Merging { conflicts: conflicts.clone() },
             Phase::Rebasing { step: 1, total: 2, conflicts: conflicts.clone(), pause: Default::default(), origin: None },
-            Phase::CherryPicking { conflicts: conflicts.clone() },
-            Phase::Reverting { conflicts },
+            Phase::Applying { step: 1, total: 2, conflicts: conflicts.clone() },
+            Phase::CherryPicking { conflicts: conflicts.clone(), sequence: None },
+            Phase::Reverting { conflicts, sequence: None },
+            Phase::Bisecting,
         ][which].clone();
         let id = entry(list[0]).id;
         let events = [

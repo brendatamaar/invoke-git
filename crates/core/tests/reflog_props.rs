@@ -687,12 +687,20 @@ fn reset_on_unborn_or_busy_repo_is_refused() {
             pause: Default::default(),
             origin: None,
         },
+        Phase::Applying {
+            step: 1,
+            total: 2,
+            conflicts: Conflicts::default(),
+        },
         Phase::CherryPicking {
             conflicts: Conflicts::default(),
+            sequence: None,
         },
         Phase::Reverting {
             conflicts: Conflicts::default(),
+            sequence: None,
         },
+        Phase::Bisecting,
     ] {
         let busy = disk_with(
             Head::Branch {

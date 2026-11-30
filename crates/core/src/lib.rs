@@ -59,8 +59,8 @@ pub use stash::StashEntry;
 pub use state::{
     Action, BranchRefusal, CommitRefusal, Conflicts, DiskState, FileChange, Freshness, Head,
     LockState, Notice, OpPhase, OpQueue, Phase, PrCheckoutRefusal, QueuedOp, Reads, RefsSnapshot,
-    Refusal, RepoState, RunningOp, Snapshot, StatusEntry, StatusSnapshot, TagInfo, TagRefusal,
-    Tracking, UndoMoved, Upstream,
+    Refusal, RepoState, RunningOp, Sequence, Snapshot, StatusEntry, StatusSnapshot, TagInfo,
+    TagRefusal, Tracking, UndoMoved, Upstream,
 };
 pub use step::{open, step};
 pub use undo::{

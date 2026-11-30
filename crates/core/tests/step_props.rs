@@ -55,9 +55,27 @@ fn phase() -> impl Strategy<Value = Phase> {
             pause: Default::default(),
             origin: None
         }),
-        conflicts().prop_map(|conflicts| Phase::CherryPicking { conflicts }),
-        conflicts().prop_map(|conflicts| Phase::Reverting { conflicts }),
+        (0..5u32, 0..5u32, conflicts()).prop_map(|(step, total, conflicts)| Phase::Applying {
+            step,
+            total,
+            conflicts,
+        }),
+        (conflicts(), sequence()).prop_map(|(conflicts, sequence)| Phase::CherryPicking {
+            conflicts,
+            sequence
+        }),
+        (conflicts(), sequence()).prop_map(|(conflicts, sequence)| Phase::Reverting {
+            conflicts,
+            sequence
+        }),
+        Just(Phase::Bisecting),
     ]
+}
+
+fn sequence() -> impl Strategy<Value = Option<Sequence>> {
+    proptest::option::of((1..4u32).prop_map(|n| Sequence {
+        remaining: std::num::NonZeroU32::new(n).unwrap(),
+    }))
 }
 
 fn file_change() -> impl Strategy<Value = FileChange> {

@@ -34,8 +34,15 @@ enum PhaseKind {
     MergingResolved,
     MergingConflicted,
     Rebasing,
+    /// `git am`.
+    Applying,
     CherryPicking,
+    /// A multi-commit cherry-pick whose resolution was committed
+    /// (`sequencer/todo` without `CHERRY_PICK_HEAD`).
+    CherryPickingSequence,
     Reverting,
+    /// A bisect session: commits are allowed as in a clean repo.
+    Bisecting,
 }
 
 fn disk(head: HeadKind, phase: PhaseKind, staged: bool, unstaged: bool) -> DiskState {
@@ -83,12 +90,26 @@ fn disk(head: HeadKind, phase: PhaseKind, staged: bool, unstaged: bool) -> DiskS
                 pause: Default::default(),
                 origin: None,
             },
+            PhaseKind::Applying => Phase::Applying {
+                step: 1,
+                total: 2,
+                conflicts: conflicts(&[]),
+            },
             PhaseKind::CherryPicking => Phase::CherryPicking {
                 conflicts: conflicts(&[]),
+                sequence: None,
+            },
+            PhaseKind::CherryPickingSequence => Phase::CherryPicking {
+                conflicts: conflicts(&[]),
+                sequence: Some(Sequence {
+                    remaining: std::num::NonZeroU32::new(2).unwrap(),
+                }),
             },
             PhaseKind::Reverting => Phase::Reverting {
                 conflicts: conflicts(&[]),
+                sequence: None,
             },
+            PhaseKind::Bisecting => Phase::Bisecting,
         },
         index: IndexId::Checksum(oid(2)),
         status: StatusSnapshot::from_entries(entries.into_iter().flatten()),
@@ -319,7 +340,9 @@ fn a_merge_with_conflicts_or_an_amend_during_a_merge_is_refused() {
 fn rebase_cherry_pick_and_revert_belong_to_their_own_continue() {
     for phase in [
         PhaseKind::Rebasing,
+        PhaseKind::Applying,
         PhaseKind::CherryPicking,
+        PhaseKind::CherryPickingSequence,
         PhaseKind::Reverting,
     ] {
         for amend in [false, true] {
@@ -370,8 +393,11 @@ fn phase_kind() -> impl Strategy<Value = PhaseKind> {
         2 => Just(PhaseKind::MergingResolved),
         1 => Just(PhaseKind::MergingConflicted),
         1 => Just(PhaseKind::Rebasing),
+        1 => Just(PhaseKind::Applying),
         1 => Just(PhaseKind::CherryPicking),
+        1 => Just(PhaseKind::CherryPickingSequence),
         1 => Just(PhaseKind::Reverting),
+        2 => Just(PhaseKind::Bisecting),
     ]
 }
 
@@ -411,14 +437,16 @@ proptest! {
             })))
         } else {
             match (phase, amend) {
-                (PhaseKind::Clean, true) if matches!(head, HeadKind::Unborn) => {
+                (PhaseKind::Clean | PhaseKind::Bisecting, true)
+                    if matches!(head, HeadKind::Unborn) =>
+                {
                     Err(Refusal::Commit(CommitRefusal::AmendUnborn))
                 }
-                (PhaseKind::Clean, true) => Ok("Amend"),
-                (PhaseKind::Clean, false) if !staged => {
+                (PhaseKind::Clean | PhaseKind::Bisecting, true) => Ok("Amend"),
+                (PhaseKind::Clean | PhaseKind::Bisecting, false) if !staged => {
                     Err(Refusal::Commit(CommitRefusal::NothingStaged))
                 }
-                (PhaseKind::Clean, false) => Ok("Commit"),
+                (PhaseKind::Clean | PhaseKind::Bisecting, false) => Ok("Commit"),
                 (PhaseKind::MergingResolved | PhaseKind::MergingConflicted, true) => {
                     Err(Refusal::Commit(CommitRefusal::AmendDuringMerge))
                 }
@@ -426,9 +454,14 @@ proptest! {
                     Err(Refusal::Commit(CommitRefusal::UnresolvedConflicts))
                 }
                 (PhaseKind::MergingResolved, false) => Ok("Conclude merge"),
-                (PhaseKind::Rebasing | PhaseKind::CherryPicking | PhaseKind::Reverting, _) => {
-                    Err(Refusal::RepoBusy)
-                }
+                (
+                    PhaseKind::Rebasing
+                    | PhaseKind::Applying
+                    | PhaseKind::CherryPicking
+                    | PhaseKind::CherryPickingSequence
+                    | PhaseKind::Reverting,
+                    _,
+                ) => Err(Refusal::RepoBusy),
             }
         };
         match expected {

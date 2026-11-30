@@ -2,6 +2,7 @@
 //! and only ever replaced wholesale by a fresh read (law 11).
 
 use std::collections::{BTreeMap, VecDeque};
+use std::num::NonZeroU32;
 
 use crate::advanced::{AdvancedSnapshot, LfsRefusal, SubmoduleRefusal, WorktreeRefusal};
 use crate::conflict::ConflictRefusal;
@@ -94,10 +95,15 @@ pub enum Head {
 }
 
 /// What git itself is in the middle of (first matching rule wins, see
-/// `docs/spec/core-design.md` → "Repo state detection").
+/// `docs/spec/core-design.md` → "Repo state detection" and "Phase FSM").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     Clean,
+    /// A `git bisect` session (`BISECT_START` or `BISECT_LOG`). Bisect never
+    /// pauses on a conflict, so it carries none; it is a session rather
+    /// than a paused write, and local writes stay allowed
+    /// ([`Phase::allows_local_writes`]).
+    Bisecting,
     Merging {
         conflicts: Conflicts,
     },
@@ -108,12 +114,52 @@ pub enum Phase {
         pause: crate::RebasePause,
         origin: Option<crate::RebaseOrigin>,
     },
+    /// `git am` applying a mailbox (`rebase-apply/applying` exists). Step and
+    /// total come from `rebase-apply/next` and `last` (0 when unreadable).
+    Applying {
+        step: u32,
+        total: u32,
+        conflicts: Conflicts,
+    },
     CherryPicking {
         conflicts: Conflicts,
+        /// `Some` when a multi-commit cherry-pick is in progress
+        /// (`sequencer/todo`); `None` for a single commit.
+        sequence: Option<Sequence>,
     },
     Reverting {
         conflicts: Conflicts,
+        /// `Some` when a multi-commit revert is in progress.
+        sequence: Option<Sequence>,
     },
+}
+
+/// A multi-commit cherry-pick or revert. `remaining` counts the commands
+/// left in `sequencer/todo`, including the one git is paused on (git keeps
+/// the current command at the top of the todo for cherry-pick and revert).
+/// git records no total for a sequence, so none is shown; a sequence with
+/// nothing left is unrepresentable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sequence {
+    pub remaining: NonZeroU32,
+}
+
+impl Phase {
+    /// Whether the local writes a clean repo allows (discard, commit,
+    /// amend, fetch, push) may run. True for [`Phase::Clean`] and
+    /// [`Phase::Bisecting`] only; every other guard in `step` keeps
+    /// refusing anything that is not `Clean` (see the guard matrix in
+    /// `docs/spec/core-design.md` → "Phase FSM").
+    pub fn allows_local_writes(&self) -> bool {
+        match self {
+            Phase::Clean | Phase::Bisecting => true,
+            Phase::Merging { .. }
+            | Phase::Rebasing { .. }
+            | Phase::Applying { .. }
+            | Phase::CherryPicking { .. }
+            | Phase::Reverting { .. } => false,
+        }
+    }
 }
 
 // Task 23: the conflicted files, each Unresolved or Resolved.
@@ -387,7 +433,8 @@ pub enum Refusal {
     /// Something else moved what the operation left; undo never overwrites
     /// someone else's change.
     Changed(UndoMoved),
-    /// A merge, rebase, cherry-pick or revert is in progress.
+    /// A merge, rebase, `git am`, cherry-pick, revert or bisect is in
+    /// progress.
     RepoBusy,
     /// Task 17: there is no lock left by someone else to remove, or an
     /// operation of ours is still running (its lock is not stale).

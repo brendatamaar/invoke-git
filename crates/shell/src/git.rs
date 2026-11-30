@@ -572,12 +572,13 @@ fn stage_path(mut argv: Vec<OsString>, path: &RepoPath) -> Invocation {
     plain(argv)
 }
 
-/// `git <merge|rebase|cherry-pick|revert> <--continue|--skip|--abort>`.
+/// `git <merge|rebase|am|cherry-pick|revert> <--continue|--skip|--abort>`.
 fn sequencer(mut argv: Vec<OsString>, operation: Operation, flag: &str) -> Invocation {
     argv.push(
         match operation {
             Operation::Merge => "merge",
             Operation::Rebase { .. } => "rebase",
+            Operation::Apply { .. } => "am",
             Operation::CherryPick => "cherry-pick",
             Operation::Revert => "revert",
         }
@@ -1041,12 +1042,14 @@ mod tests {
     #[test]
     fn conflict_commands_have_the_expected_argv() {
         let rebase = Operation::Rebase { step: 2, total: 3 };
+        let apply = Operation::Apply { step: 2, total: 3 };
         let line = |runs: Vec<Vec<String>>| -> Vec<String> {
             runs.into_iter().map(|run| run.join(" ")).collect()
         };
         for (operation, verb) in [
             (Operation::Merge, "merge"),
             (rebase, "rebase"),
+            (apply, "am"),
             (Operation::CherryPick, "cherry-pick"),
             (Operation::Revert, "revert"),
         ] {
@@ -1062,6 +1065,10 @@ mod tests {
         assert_eq!(
             line(all_runs(&GitArgs::Skip { operation: rebase })),
             ["rebase --skip"]
+        );
+        assert_eq!(
+            line(all_runs(&GitArgs::Skip { operation: apply })),
+            ["am --skip"]
         );
         assert_eq!(
             line(all_runs(&GitArgs::ResolveTakeSide {
@@ -1097,6 +1104,7 @@ mod tests {
         prop_oneof![
             Just(Operation::Merge),
             (0..9u32, 0..9u32).prop_map(|(step, total)| Operation::Rebase { step, total }),
+            (0..9u32, 0..9u32).prop_map(|(step, total)| Operation::Apply { step, total }),
             Just(Operation::CherryPick),
             Just(Operation::Revert),
         ]

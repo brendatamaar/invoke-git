@@ -27,19 +27,22 @@ pub(crate) fn default_editor() -> Option<PathBuf> {
     Some(env::current_exe().ok()?.with_file_name(EDITOR))
 }
 
+/// Rebase and `git am` steps: their cancellation is deferred (killing git
+/// between two replayed commits or patches leaves a half-written state
+/// directory), and they are checked against the step the user saw.
 pub(crate) fn is_sequencer(args: &GitArgs) -> bool {
     matches!(
         args,
         GitArgs::InteractiveRebase(_)
             | GitArgs::GuardedRebase { .. }
             | GitArgs::Continue {
-                operation: Operation::Rebase { .. }
+                operation: Operation::Rebase { .. } | Operation::Apply { .. }
             }
             | GitArgs::Skip {
-                operation: Operation::Rebase { .. }
+                operation: Operation::Rebase { .. } | Operation::Apply { .. }
             }
             | GitArgs::Abort {
-                operation: Operation::Rebase { .. }
+                operation: Operation::Rebase { .. } | Operation::Apply { .. }
             }
     )
 }
@@ -77,6 +80,26 @@ pub(crate) fn check(paths: &RepoPaths, args: &GitArgs, expect: &Expect) -> Resul
         | GitArgs::Abort {
             operation: operation @ Operation::Rebase { .. },
         } => (*operation, None),
+        // `git am` has no origin to compare; the patch number must still be
+        // the one the user saw.
+        GitArgs::Continue {
+            operation: operation @ Operation::Apply { .. },
+        }
+        | GitArgs::Skip {
+            operation: operation @ Operation::Apply { .. },
+        }
+        | GitArgs::Abort {
+            operation: operation @ Operation::Apply { .. },
+        } => {
+            let phase = detect_phase(
+                &crate::read::read_markers(&paths.git_dir),
+                Conflicts::default(),
+            );
+            if phase.operation() != Some(*operation) {
+                return Err(changed("the applied patch changed"));
+            }
+            return Ok(());
+        }
         _ => return Ok(()),
     };
 

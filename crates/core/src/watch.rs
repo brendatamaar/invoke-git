@@ -104,6 +104,10 @@ fn classify_own(rel: &[String], ci: bool) -> Option<Area> {
         "REVERT_HEAD",
         "rebase-merge",
         "rebase-apply",
+        // A multi-commit cherry-pick or revert (`sequencer/todo`).
+        "sequencer",
+        "BISECT_START",
+        "BISECT_LOG",
     ]
     .into_iter()
     .any(is)
@@ -248,6 +252,39 @@ mod tests {
         assert_eq!(c(&r, "/w/repo/.git/FETCH_HEAD"), None);
         assert_eq!(c(&r, "/w/repo/.git"), None);
         assert_eq!(c(&r, "/elsewhere/file"), None);
+    }
+
+    #[test]
+    fn bisect_am_and_sequencer_markers_are_in_progress() {
+        let r = unix();
+        for path in [
+            "/w/repo/.git/BISECT_START",
+            "/w/repo/.git/BISECT_LOG",
+            "/w/repo/.git/sequencer",
+            "/w/repo/.git/sequencer/todo",
+            "/w/repo/.git/rebase-apply/applying",
+            "/w/repo/.git/rebase-apply/next",
+        ] {
+            assert_eq!(c(&r, path), Some(Area::InProgress), "{path}");
+        }
+        let linked = linked();
+        assert_eq!(
+            c(&linked, "/w/main/.git/worktrees/linked/sequencer/todo"),
+            Some(Area::InProgress)
+        );
+        assert_eq!(
+            c(&linked, "/w/main/.git/worktrees/linked/BISECT_START"),
+            Some(Area::InProgress)
+        );
+        let win = win();
+        assert_eq!(
+            c(&win, r"c:\work\repo\.git\bisect_log"),
+            Some(Area::InProgress)
+        );
+        assert_eq!(
+            c(&win, r"C:\Work\Repo\.git\Sequencer\todo"),
+            Some(Area::InProgress)
+        );
     }
 
     #[test]
