@@ -121,6 +121,73 @@ const SAMPLES: &[(Language, &str, Capture, &str)] = &[
         Capture::Keyword,
         "if",
     ),
+    (
+        Language::PowerShell,
+        "function Get-X { return \"hi\" } # c\n",
+        Capture::Keyword,
+        "function",
+    ),
+    (
+        Language::PowerShell,
+        "$x = \"hi\" # c\n",
+        Capture::Comment,
+        "# c",
+    ),
+    (
+        Language::Astro,
+        "---\nconst a = 1;\n---\n<div class=\"x\">{a}</div>\n",
+        Capture::Type,
+        "div",
+    ),
+    (
+        Language::Astro,
+        "<p>hi</p>\n<!-- c -->\n",
+        Capture::Comment,
+        "<!-- c -->",
+    ),
+    (
+        Language::Svelte,
+        "{#if a}<p class=\"x\">hi</p>{/if}\n",
+        Capture::Keyword,
+        "if",
+    ),
+    (
+        Language::Svelte,
+        "<p class=\"x\">hi</p>\n",
+        Capture::Type,
+        "p",
+    ),
+    (
+        Language::Vue,
+        "<template><div v-if=\"a\">x</div></template>\n",
+        Capture::Keyword,
+        "v-if",
+    ),
+    (
+        Language::Vue,
+        "<template><div>x</div></template>\n",
+        Capture::Type,
+        "template",
+    ),
+    (
+        Language::Scss,
+        "@mixin m($x) { color: $x; }\n",
+        Capture::Keyword,
+        "@mixin",
+    ),
+    (
+        Language::Scss,
+        ".a { color: red; } // c\n",
+        Capture::Comment,
+        "// c",
+    ),
+    (Language::Xml, "<a b=\"c\">t</a>\n", Capture::Type, "a"),
+    (
+        Language::Xml,
+        "<a b=\"c\">t</a>\n",
+        Capture::String,
+        "\"c\"",
+    ),
 ];
 
 #[test]
@@ -291,6 +358,21 @@ const EXTS: &[(&str, Language)] = &[
     ("ash", Bash),
     ("dash", Bash),
     ("env", Bash),
+    ("ps1", PowerShell),
+    ("psm1", PowerShell),
+    ("psd1", PowerShell),
+    ("astro", Astro),
+    ("svelte", Svelte),
+    ("vue", Vue),
+    ("scss", Scss),
+    ("xml", Xml),
+    ("svg", Xml),
+    ("plist", Xml),
+    ("csproj", Xml),
+    ("xaml", Xml),
+    ("xsd", Xml),
+    ("xsl", Xml),
+    ("xslt", Xml),
 ];
 
 /// `N`: (file name, language, matches ignoring ASCII case).
@@ -355,6 +437,14 @@ const LINGUIST: &[(&str, Option<Language>)] = &[
     ("Shell", Some(Bash)),
     ("zsh", Some(Bash)),
     ("shellscript", Some(Bash)),
+    ("PowerShell", Some(PowerShell)),
+    ("pwsh", Some(PowerShell)),
+    ("Astro", Some(Astro)),
+    ("Svelte", Some(Svelte)),
+    ("Vue", Some(Vue)),
+    ("SCSS", Some(Scss)),
+    ("XML", Some(Xml)),
+    ("svg", Some(Xml)),
     ("Ruby", None),
     ("Text", None),
     ("", None),
@@ -373,6 +463,8 @@ const SHEBANGS: &[(&str, Option<Language>)] = &[
     ("#!/usr/bin/env node", Some(JavaScript)),
     ("#!/usr/bin/env tsx", Some(TypeScript)),
     ("#!/usr/bin/env ts-node", Some(TypeScript)),
+    ("#!/usr/bin/env pwsh", Some(PowerShell)),
+    ("#!/usr/bin/powershell -NoProfile", Some(PowerShell)),
     ("#!/usr/bin/perl", None),
     ("not a shebang", None),
 ];
@@ -487,6 +579,10 @@ fn detection_examples() {
     assert_eq!(detect("Workspace", None, None), None);
     assert_eq!(detect("build.bazel", None, None), Some(Python));
     assert_eq!(detect("x.code-workspace", None, None), Some(Json));
+    assert_eq!(detect("icon.SVG", None, None), Some(Xml));
+    assert_eq!(detect("app.csproj", None, None), Some(Xml));
+    assert_eq!(detect("Profile.ps1", None, None), Some(PowerShell));
+    assert_eq!(detect("a.vue", Some(" vue "), None), Some(Vue));
     assert_eq!(detect("a.scss", Some("Less"), None), None);
 }
 

@@ -32,6 +32,11 @@ impl Capture {
     /// Map a query capture name (`@function.method`, `@keyword.return`, ...)
     /// by its first dotted segment. `None` means "leave unstyled".
     pub fn from_name(name: &str) -> Option<Capture> {
+        // `<`, `>`, `{#` in Astro/Svelte: punctuation, unstyled like the
+        // HTML query's `@punctuation.bracket`, not tag-coloured.
+        if name == "tag.delimiter" {
+            return None;
+        }
         let head = name.split('.').next().unwrap_or(name);
         Some(match head {
             "keyword" | "conditional" | "repeat" | "include" | "storageclass" | "exception" => {
@@ -98,5 +103,7 @@ mod tests {
         assert_eq!(Capture::from_name("string.escape"), Some(Capture::String));
         assert_eq!(Capture::from_name("variable"), None);
         assert_eq!(Capture::from_name("punctuation.bracket"), None);
+        assert_eq!(Capture::from_name("tag"), Some(Capture::Type));
+        assert_eq!(Capture::from_name("tag.delimiter"), None);
     }
 }

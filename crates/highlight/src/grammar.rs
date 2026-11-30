@@ -26,6 +26,15 @@ const KOTLIN_QUERY: &str = r#"
 (block_comment) @comment
 "#;
 
+/// Vue-only additions to the HTML query. `tree-sitter-vue-next` keeps its
+/// query under `queries/vue/`, so its `HIGHLIGHTS_QUERY` constant is
+/// compiled out; this is a small own query over its node names (directives
+/// like `v-if`, `:id`, `@click.prevent`). The grammar test guards it.
+const VUE_QUERY: &str = r#"
+(directive_name) @keyword
+(directive_modifier) @function
+"#;
+
 pub(crate) fn language(lang: Language) -> tree_sitter::Language {
     match lang {
         Language::Rust => tree_sitter_rust::LANGUAGE.into(),
@@ -44,6 +53,13 @@ pub(crate) fn language(lang: Language) -> tree_sitter::Language {
         Language::Css => tree_sitter_css::LANGUAGE.into(),
         Language::Sql => tree_sitter_sequel::LANGUAGE.into(),
         Language::Bash => tree_sitter_bash::LANGUAGE.into(),
+        Language::PowerShell => tree_sitter_powershell::LANGUAGE.into(),
+        Language::Astro => tree_sitter_astro_next::LANGUAGE.into(),
+        Language::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
+        Language::Vue => tree_sitter_vue_next::LANGUAGE.into(),
+        // Older binding API: a plain fn returning the `tree_sitter` type.
+        Language::Scss => tree_sitter_scss::language(),
+        Language::Xml => tree_sitter_xml::LANGUAGE_XML.into(),
     }
 }
 
@@ -71,6 +87,18 @@ fn query_source(lang: Language) -> String {
         Language::Css => tree_sitter_css::HIGHLIGHTS_QUERY.to_string(),
         Language::Sql => tree_sitter_sequel::HIGHLIGHTS_QUERY.to_string(),
         Language::Bash => tree_sitter_bash::HIGHLIGHT_QUERY.to_string(),
+        Language::PowerShell => tree_sitter_powershell::HIGHLIGHTS_QUERY.to_string(),
+        Language::Astro => tree_sitter_astro_next::HIGHLIGHTS_QUERY.to_string(),
+        // The Svelte query says `; inherits: html`: the HTML node names are
+        // shared, so the HTML query is prepended (same for Vue).
+        Language::Svelte => format!(
+            "{}\n{}",
+            tree_sitter_html::HIGHLIGHTS_QUERY,
+            tree_sitter_svelte_ng::HIGHLIGHTS_QUERY
+        ),
+        Language::Vue => format!("{}\n{}", tree_sitter_html::HIGHLIGHTS_QUERY, VUE_QUERY),
+        Language::Scss => tree_sitter_scss::HIGHLIGHTS_QUERY.to_string(),
+        Language::Xml => tree_sitter_xml::XML_HIGHLIGHT_QUERY.to_string(),
     }
 }
 

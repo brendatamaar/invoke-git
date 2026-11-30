@@ -32,6 +32,12 @@ pub enum Language {
     Css,
     Sql,
     Bash,
+    PowerShell,
+    Astro,
+    Svelte,
+    Vue,
+    Scss,
+    Xml,
 }
 
 /// `E`: file extension (without the dot, lowercase) to language.
@@ -88,6 +94,21 @@ const EXTENSIONS: &[(&str, Language)] = &[
     ("ash", Language::Bash),
     ("dash", Language::Bash),
     ("env", Language::Bash),
+    ("ps1", Language::PowerShell),
+    ("psm1", Language::PowerShell),
+    ("psd1", Language::PowerShell),
+    ("astro", Language::Astro),
+    ("svelte", Language::Svelte),
+    ("vue", Language::Vue),
+    ("scss", Language::Scss),
+    ("xml", Language::Xml),
+    ("svg", Language::Xml),
+    ("plist", Language::Xml),
+    ("csproj", Language::Xml),
+    ("xaml", Language::Xml),
+    ("xsd", Language::Xml),
+    ("xsl", Language::Xml),
+    ("xslt", Language::Xml),
 ];
 
 /// `N`, ASCII-case-insensitive part: exact file names (lowercase here).
@@ -146,6 +167,8 @@ const INTERPRETERS: &[(&str, Language)] = &[
     ("bun", Language::JavaScript),
     ("tsx", Language::TypeScript),
     ("ts-node", Language::TypeScript),
+    ("pwsh", Language::PowerShell),
+    ("powershell", Language::PowerShell),
 ];
 
 /// `L`: linguist language names and common aliases (lowercase here).
@@ -182,6 +205,14 @@ const LINGUIST: &[(&str, Language)] = &[
     ("sh", Language::Bash),
     ("zsh", Language::Bash),
     ("shellscript", Language::Bash),
+    ("powershell", Language::PowerShell),
+    ("pwsh", Language::PowerShell),
+    ("astro", Language::Astro),
+    ("svelte", Language::Svelte),
+    ("vue", Language::Vue),
+    ("scss", Language::Scss),
+    ("xml", Language::Xml),
+    ("svg", Language::Xml),
 ];
 
 fn lookup(table: &[(&str, Language)], key: &str) -> Option<Language> {
@@ -189,7 +220,7 @@ fn lookup(table: &[(&str, Language)], key: &str) -> Option<Language> {
 }
 
 impl Language {
-    pub const ALL: [Language; 16] = [
+    pub const ALL: [Language; 22] = [
         Language::Rust,
         Language::TypeScript,
         Language::Tsx,
@@ -206,6 +237,12 @@ impl Language {
         Language::Css,
         Language::Sql,
         Language::Bash,
+        Language::PowerShell,
+        Language::Astro,
+        Language::Svelte,
+        Language::Vue,
+        Language::Scss,
+        Language::Xml,
     ];
 
     /// The canonical linguist name; [`Language::from_linguist_name`] maps it
@@ -228,6 +265,12 @@ impl Language {
             Language::Css => "CSS",
             Language::Sql => "SQL",
             Language::Bash => "Shell",
+            Language::PowerShell => "PowerShell",
+            Language::Astro => "Astro",
+            Language::Svelte => "Svelte",
+            Language::Vue => "Vue",
+            Language::Scss => "SCSS",
+            Language::Xml => "XML",
         }
     }
 
