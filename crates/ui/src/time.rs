@@ -1,7 +1,13 @@
-//! Dates as the history list shows them. Pure: the caller passes "now".
+//! Dates and times across Invoke Git. Pure: callers pass "now".
+//!
+//! Visible UI labels use one unified human format ([`relative`]):
+//! `Just now`, `23m ago`, `3h ago`, `Yesterday`, `5d ago`, `Nov 19`, or
+//! `Nov 19, 2025`. Full timestamps with the author's timezone offset
+//! ([`format_date_time`]) are reserved for hover tooltips.
 
-/// `YYYY-MM-DD` in UTC from Unix seconds (Howard Hinnant's civil-from-days).
-pub fn format_date(seconds: i64) -> String {
+/// `(year, month 1..=12, day 1..=31)` in UTC from Unix seconds (Howard
+/// Hinnant's civil-from-days).
+fn civil_date(seconds: i64) -> (i64, i64, i64) {
     let days = seconds.div_euclid(86_400);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -12,11 +18,21 @@ pub fn format_date(seconds: i64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// `YYYY-MM-DD` in UTC from Unix seconds.
+pub fn format_date(seconds: i64) -> String {
+    let (year, month, day) = civil_date(seconds);
     format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// `YYYY-MM-DD HH:MM +HH:MM`: the author's own local time and the offset it
-/// was written with, as the commit detail shows it.
+/// was written with, shown in hover tooltips.
 pub fn format_date_time(seconds: i64, offset: i32) -> String {
     let local = seconds.saturating_add(i64::from(offset));
     let day_seconds = local.rem_euclid(86_400);
@@ -31,19 +47,27 @@ pub fn format_date_time(seconds: i64, offset: i32) -> String {
     )
 }
 
-/// How long ago `then` was, at `now` (both Unix seconds): `just now`,
-/// `12 min ago`, `3 h ago`, `Yesterday`, `4 days ago`, and a plain date from
-/// a week on. A time in the future (clock skew) reads as `just now`. Numbers
-/// over adjectives, as the design README asks.
+/// Unified human-readable relative date across all views:
+/// `Just now`, `23m ago`, `3h ago`, `Yesterday`, `5d ago`, `Nov 19` (same year
+/// as `now`), or `Nov 19, 2025` (different year). Clock skew reads `Just now`.
 pub fn relative(now: i64, then: i64) -> String {
     let age = now.saturating_sub(then);
     match age {
-        i64::MIN..=59 => "just now".to_owned(),
-        60..=3_599 => format!("{} min ago", age / 60),
-        3_600..=86_399 => format!("{} h ago", age / 3_600),
+        i64::MIN..=59 => "Just now".to_owned(),
+        60..=3_599 => format!("{}m ago", age / 60),
+        3_600..=86_399 => format!("{}h ago", age / 3_600),
         86_400..=172_799 => "Yesterday".to_owned(),
-        172_800..=604_799 => format!("{} days ago", age / 86_400),
-        _ => format_date(then),
+        172_800..=604_799 => format!("{}d ago", age / 86_400),
+        _ => {
+            let (now_year, _, _) = civil_date(now);
+            let (year, month, day) = civil_date(then);
+            let abbr = MONTHS.get((month - 1) as usize).copied().unwrap_or("Jan");
+            if year == now_year {
+                format!("{abbr} {day}")
+            } else {
+                format!("{abbr} {day}, {year}")
+            }
+        }
     }
 }
 
@@ -77,19 +101,19 @@ mod tests {
             "2024-03-04 22:50 -04:30"
         );
     }
+
     #[test]
-    fn reads_like_the_mockup() {
-        let now = 1_000_000_000;
-        assert_eq!(relative(now, now - 30), "just now");
-        assert_eq!(relative(now, now - 12 * 60), "12 min ago");
-        assert_eq!(relative(now, now - 3 * 3_600), "3 h ago");
+    fn relative_matches_unified_format() {
+        // 2026-11-27 12:00 UTC
+        let now = 1_795_780_800;
+        assert_eq!(relative(now, now - 30), "Just now");
+        assert_eq!(relative(now, now - 12 * 60), "12m ago");
+        assert_eq!(relative(now, now - 3 * 3_600), "3h ago");
         assert_eq!(relative(now, now - 30 * 3_600), "Yesterday");
-        assert_eq!(relative(now, now - 4 * 86_400), "4 days ago");
-        assert_eq!(
-            relative(now, now - 30 * 86_400),
-            format_date(now - 30 * 86_400)
-        );
-        assert_eq!(relative(now, now + 500), "just now");
+        assert_eq!(relative(now, now - 4 * 86_400), "4d ago");
+        assert_eq!(relative(now, now - 8 * 86_400), "Nov 19");
+        assert_eq!(relative(now, now - 400 * 86_400), "Oct 23, 2025");
+        assert_eq!(relative(now, now + 500), "Just now");
     }
 
     proptest! {

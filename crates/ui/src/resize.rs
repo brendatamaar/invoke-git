@@ -114,6 +114,7 @@ pub struct ResizeHandle {
     min: f32,
     max: f32,
     edge: ResizeEdge,
+    app_bg: bool,
     on_resize: ResizeHandler,
 }
 
@@ -134,8 +135,15 @@ impl ResizeHandle {
             min,
             max,
             edge,
+            app_bg: false,
             on_resize: Rc::new(on_resize),
         }
+    }
+
+    /// Blends the handle trough into `bg-app` (between the outer rail and an inset sheet).
+    pub fn on_app_bg(mut self) -> Self {
+        self.app_bg = true;
+        self
     }
 }
 
@@ -158,9 +166,16 @@ impl RenderOnce for ResizeHandle {
         let down_cb = self.on_resize.clone();
         let key_cb = self.on_resize;
 
-        let line_color = if dragging { p.accent } else { p.line };
+        let line_color = if dragging {
+            p.accent
+        } else if self.app_bg {
+            p.bg_app
+        } else {
+            p.line
+        };
         let line_width = if dragging { focus::ACCENT_BAR_W } else { 1.0 };
         let accent = hsla(p.accent);
+        let trough_bg = hsla(if self.app_bg { p.bg_app } else { p.bg_panel });
 
         let vertical = edge.is_vertical();
         let bar = if vertical {
@@ -191,7 +206,7 @@ impl RenderOnce for ResizeHandle {
             .flex_none()
             .items_center()
             .justify_center()
-            .bg(hsla(p.bg_panel))
+            .bg(trough_bg)
             .focus_visible(move |style| focus::ring(style, ring));
         let base = if vertical {
             base.h(px(HANDLE_WIDTH)).w_full().cursor_row_resize()

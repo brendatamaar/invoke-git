@@ -20,6 +20,7 @@ use gpui::{
     fill, point, px, relative, size,
 };
 
+use crate::components::{Icon, IconName};
 use crate::convert::hsla;
 use crate::editor_model::Editor;
 use crate::focus;
@@ -179,6 +180,10 @@ pub struct TextEditor {
     single_line: bool,
     /// A secret: shown as stars, never copied.
     masked: bool,
+    /// Optional outline icon rendered inside the leading edge of a single-line input.
+    leading_icon: Option<IconName>,
+    /// Uses a quiet `line` hairline border at rest instead of `line-control`.
+    subtle: bool,
 }
 
 impl EventEmitter<EditorEvent> for TextEditor {}
@@ -205,6 +210,8 @@ impl TextEditor {
             min_rows: min_rows.max(1),
             single_line: false,
             masked: false,
+            leading_icon: None,
+            subtle: false,
         }
     }
 
@@ -212,6 +219,18 @@ impl TextEditor {
     /// spaces.
     pub fn single_line(mut self) -> Self {
         self.single_line = true;
+        self
+    }
+
+    /// Shows an outline icon inside the leading edge of the input.
+    pub fn leading_icon(mut self, icon: IconName) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
+    /// Uses a quiet hairline `line` border at rest (for inline filters and calm composers).
+    pub fn subtle(mut self) -> Self {
+        self.subtle = true;
         self
     }
 
@@ -814,7 +833,12 @@ impl Render for TextEditor {
                 ))
             };
         }
-        let hover_border = hsla(p.ink_muted);
+        let hover_border = hsla(if self.subtle {
+            p.line_control
+        } else {
+            p.ink_muted
+        });
+        let rest_border = if self.subtle { p.line } else { p.line_control };
         let ring = focus::ring_color(cx);
         let editor_id = ElementId::from(("text-editor", cx.entity_id().as_u64() as usize));
         let mut root = div()
@@ -838,7 +862,7 @@ impl Render for TextEditor {
             .py(px(if self.single_line { SPACE_1 } else { SPACE_2 }))
             .rounded(px(RADIUS_MD))
             .border_1()
-            .border_color(hsla(if focused { p.accent } else { p.line_control }))
+            .border_color(hsla(if focused { p.accent } else { rest_border }))
             .bg(hsla(p.bg_app))
             .text_style(&TEXT_BODY, cx)
             .focus_visible(move |style| focus::ring(style, ring))
@@ -943,7 +967,24 @@ impl Render for TextEditor {
             }
         });
         let root = on!(root, Submit, |_this, _w, cx| cx.emit(EditorEvent::Submit));
-        root.child(EditorElement { input: cx.entity() })
+        if let Some(icon) = self.leading_icon {
+            root.flex()
+                .items_center()
+                .gap(px(SPACE_2))
+                .child(Icon::new(icon).small().color(if focused {
+                    p.ink_muted
+                } else {
+                    p.ink_faint
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(EditorElement { input: cx.entity() }),
+                )
+        } else {
+            root.child(EditorElement { input: cx.entity() })
+        }
     }
 }
 

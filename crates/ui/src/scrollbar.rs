@@ -6,6 +6,8 @@
 //! per move, so a top-to-bottom drag through a huge list stays smooth: the
 //! rows it lands on are built from data that is already in memory.
 
+use std::rc::Rc;
+
 use gpui::{
     App, Bounds, DispatchPhase, ElementId, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Styled,
@@ -218,6 +220,148 @@ impl RenderOnce for Scrollbar {
                     cx.notify();
                 });
             })
+    }
+}
+
+type ScrollHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
+
+/// A horizontal scrollbar driven by a caller-owned `scroll_x` offset (used by
+/// virtualized diff views whose horizontal panning is shared across rows).
+#[derive(IntoElement)]
+pub struct HorizontalScrollbar {
+    id: ElementId,
+    scroll_x: f32,
+    content_w: f32,
+    on_scroll: ScrollHandler,
+}
+
+impl HorizontalScrollbar {
+    pub fn new(
+        id: impl Into<ElementId>,
+        scroll_x: f32,
+        content_w: f32,
+        on_scroll: impl Fn(f32, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            scroll_x,
+            content_w,
+            on_scroll: Rc::new(on_scroll),
+        }
+    }
+}
+
+impl RenderOnce for HorizontalScrollbar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = cx.palette();
+        let state =
+            window.use_keyed_state((self.id.clone(), "hscrollbar"), cx, |_, _| State::default());
+        let track_width = f32::from(state.read(cx).track.size.width);
+        let current = thumb(track_width, self.content_w, self.scroll_x);
+        let dragging = state.read(cx).drag.is_some();
+        let thumb_color = if dragging {
+            p.ink_faint
+        } else {
+            p.line_control
+        };
+
+        let measure = state.clone();
+        let down_state = state.clone();
+        let down_cb = self.on_scroll.clone();
+        let move_state = state.clone();
+        let move_cb = self.on_scroll;
+        let up_state = state.clone();
+        let content_w = self.content_w;
+        let scroll_x = self.scroll_x;
+
+        let thumb_hover = hsla(p.ink_faint);
+        let scrollable = current.is_some();
+        let thumb_id = ElementId::from((self.id.clone(), "hthumb"));
+        let mut track = div()
+            .id(self.id)
+            .flex_none()
+            .w_full()
+            .h(px(WIDTH))
+            .border_t_1()
+            .border_color(hsla(p.line))
+            .bg(hsla(p.bg_panel))
+            .relative();
+        if scrollable {
+            track = track.cursor_pointer();
+        }
+        track
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        measure.update(cx, |state, _| state.track = bounds);
+                    },
+                    move |_, _, window, _| {
+                        let (state, cb) = (move_state.clone(), move_cb.clone());
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble {
+                                return;
+                            }
+                            let drag = state.read(cx).drag;
+                            let Some(grab) = drag else { return };
+                            if !event.dragging() {
+                                state.update(cx, |state, cx| {
+                                    state.drag = None;
+                                    cx.notify();
+                                });
+                                return;
+                            }
+                            let track = state.read(cx).track;
+                            let track_w = f32::from(track.size.width);
+                            let Some(t) = thumb(track_w, content_w, 0.0) else {
+                                return;
+                            };
+                            let local = f32::from(event.position.x - track.origin.x);
+                            cb(scroll_for_thumb_top(&t, local - grab), window, cx);
+                        });
+                        let state = up_state.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                                state.update(cx, |state, cx| {
+                                    if state.drag.take().is_some() {
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(current.map(|t| {
+                div()
+                    .id(thumb_id)
+                    .absolute()
+                    .left(px(t.top))
+                    .top(px(SPACE_1 / 2.0))
+                    .w(px(t.height))
+                    .h(px(WIDTH - SPACE_1))
+                    .rounded(px(RADIUS_SM))
+                    .bg(hsla(thumb_color))
+                    .hover(move |style| style.bg(thumb_hover))
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, window, cx| {
+                    let track = down_state.read(cx).track;
+                    let track_w = f32::from(track.size.width);
+                    let Some(t) = thumb(track_w, content_w, scroll_x) else {
+                        return;
+                    };
+                    let local = f32::from(event.position.x - track.origin.x);
+                    let grab = grab_offset(&t, local);
+                    down_state.update(cx, |state, cx| {
+                        state.drag = Some(grab);
+                        cx.notify();
+                    });
+                    down_cb(scroll_for_thumb_top(&t, local - grab), window, cx);
+                },
+            )
     }
 }
 

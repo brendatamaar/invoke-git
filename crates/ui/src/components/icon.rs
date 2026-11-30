@@ -43,11 +43,21 @@ pub enum IconName {
     Refresh,
     FileText,
     PanelTop,
+    PanelLeft,
+    Star,
+    StarFilled,
+    Copy,
+    Expand,
+    Collapse,
+    Target,
+    CherryPick,
+    Rebase,
+    Lines,
 }
 
 impl IconName {
     #[cfg(test)]
-    pub const ALL: [IconName; 25] = [
+    pub const ALL: [IconName; 35] = [
         IconName::Branch,
         IconName::Tag,
         IconName::Stash,
@@ -73,6 +83,16 @@ impl IconName {
         IconName::Refresh,
         IconName::FileText,
         IconName::PanelTop,
+        IconName::PanelLeft,
+        IconName::Star,
+        IconName::StarFilled,
+        IconName::Copy,
+        IconName::Expand,
+        IconName::Collapse,
+        IconName::Target,
+        IconName::CherryPick,
+        IconName::Rebase,
+        IconName::Lines,
     ];
 }
 
@@ -363,6 +383,125 @@ pub fn icon_polylines(name: IconName) -> &'static [&'static [(f32, f32)]] {
             ],
             &[(0.16, 0.44), (0.84, 0.44)],
         ],
+        IconName::PanelLeft => &[
+            &[
+                (0.16, 0.20),
+                (0.84, 0.20),
+                (0.84, 0.80),
+                (0.16, 0.80),
+                (0.16, 0.20),
+            ],
+            &[(0.40, 0.20), (0.40, 0.80)],
+        ],
+        IconName::Star | IconName::StarFilled => &[&[
+            (0.50, 0.14),
+            (0.61, 0.37),
+            (0.86, 0.41),
+            (0.68, 0.58),
+            (0.72, 0.84),
+            (0.50, 0.71),
+            (0.28, 0.84),
+            (0.32, 0.58),
+            (0.14, 0.41),
+            (0.39, 0.37),
+            (0.50, 0.14),
+        ]],
+        IconName::Copy => &[
+            &[
+                (0.36, 0.36),
+                (0.84, 0.36),
+                (0.84, 0.84),
+                (0.36, 0.84),
+                (0.36, 0.36),
+            ],
+            &[
+                (0.24, 0.64),
+                (0.16, 0.64),
+                (0.16, 0.16),
+                (0.64, 0.16),
+                (0.64, 0.24),
+            ],
+        ],
+        IconName::Expand => &[
+            &[(0.60, 0.18), (0.82, 0.18), (0.82, 0.40)],
+            &[(0.82, 0.18), (0.56, 0.44)],
+            &[(0.40, 0.82), (0.18, 0.82), (0.18, 0.60)],
+            &[(0.18, 0.82), (0.44, 0.56)],
+        ],
+        IconName::Collapse => &[
+            &[(0.58, 0.20), (0.58, 0.42), (0.80, 0.42)],
+            &[(0.84, 0.16), (0.58, 0.42)],
+            &[(0.42, 0.80), (0.42, 0.58), (0.20, 0.58)],
+            &[(0.16, 0.84), (0.42, 0.58)],
+        ],
+        IconName::Target => &[
+            &[
+                (0.50, 0.18),
+                (0.72, 0.26),
+                (0.82, 0.50),
+                (0.72, 0.74),
+                (0.50, 0.82),
+                (0.28, 0.74),
+                (0.18, 0.50),
+                (0.28, 0.26),
+                (0.50, 0.18),
+            ],
+            &[
+                (0.50, 0.44),
+                (0.56, 0.50),
+                (0.50, 0.56),
+                (0.44, 0.50),
+                (0.50, 0.44),
+            ],
+        ],
+        IconName::CherryPick => &[
+            &[(0.50, 0.16), (0.32, 0.54)],
+            &[(0.50, 0.16), (0.68, 0.54)],
+            &[
+                (0.22, 0.72),
+                (0.32, 0.62),
+                (0.42, 0.72),
+                (0.32, 0.82),
+                (0.22, 0.72),
+            ],
+            &[
+                (0.58, 0.72),
+                (0.68, 0.62),
+                (0.78, 0.72),
+                (0.68, 0.82),
+                (0.58, 0.72),
+            ],
+        ],
+        IconName::Rebase => &[
+            &[(0.28, 0.28), (0.28, 0.74)],
+            &[(0.72, 0.42), (0.72, 0.58), (0.58, 0.70), (0.28, 0.70)],
+            &[
+                (0.20, 0.22),
+                (0.28, 0.14),
+                (0.36, 0.22),
+                (0.28, 0.30),
+                (0.20, 0.22),
+            ],
+            &[
+                (0.20, 0.80),
+                (0.28, 0.72),
+                (0.36, 0.80),
+                (0.28, 0.88),
+                (0.20, 0.80),
+            ],
+            &[
+                (0.64, 0.34),
+                (0.72, 0.26),
+                (0.80, 0.34),
+                (0.72, 0.42),
+                (0.64, 0.34),
+            ],
+        ],
+        IconName::Lines => &[
+            &[(0.18, 0.28), (0.82, 0.28)],
+            &[(0.18, 0.50), (0.82, 0.50)],
+            &[(0.18, 0.72), (0.62, 0.72)],
+        ],
     }
 }
 
@@ -400,6 +539,7 @@ impl Icon {
 impl RenderOnce for Icon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = hsla(self.color.unwrap_or_else(|| cx.palette().ink_muted));
+        let filled = matches!(self.name, IconName::StarFilled);
         let polylines = icon_polylines(self.name);
         canvas(
             |_, _, _| {},
@@ -408,6 +548,20 @@ impl RenderOnce for Icon {
                 let h = f32::from(bounds.size.height);
                 for pts in polylines {
                     if pts.len() < 2 {
+                        continue;
+                    }
+                    if filled {
+                        let mut path = PathBuilder::fill();
+                        let vertices: Vec<_> = pts
+                            .iter()
+                            .map(|&(nx, ny)| {
+                                point(bounds.origin.x + px(nx * w), bounds.origin.y + px(ny * h))
+                            })
+                            .collect();
+                        path.add_polygon(&vertices, true);
+                        if let Ok(built) = path.build() {
+                            window.paint_path(built, color);
+                        }
                         continue;
                     }
                     let mut path = PathBuilder::stroke(px(STROKE_WIDTH));

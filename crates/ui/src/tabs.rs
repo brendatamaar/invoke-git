@@ -142,22 +142,19 @@ impl RenderOnce for TabBar {
                 .cursor_pointer()
                 .focus_visible(move |style| focus::inset_ring(style, ring))
                 .on_click(move |_, window, cx| on_select(index, window, cx))
+                .children(active.then(|| {
+                    div()
+                        .flex_none()
+                        .size(px(SPACE_1 + SPACE_1 / 2.0))
+                        .rounded(px(RADIUS_SM))
+                        .bg(hsla(p.accent))
+                }))
                 .child(div().min_w(px(0.)).truncate().child(item.title));
 
             tab = if active {
                 tab.bg(hsla(p.bg_panel))
                     .border_1()
                     .border_color(hsla(p.line))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(SPACE_2))
-                            .right(px(SPACE_2))
-                            .bottom(px(0.))
-                            .h(px(focus::ACCENT_BAR_W))
-                            .rounded(px(RADIUS_SM))
-                            .bg(hsla(p.accent)),
-                    )
             } else {
                 tab.hover(move |style| style.bg(hover_fill).text_color(hover_ink))
             };
@@ -217,8 +214,6 @@ impl RenderOnce for TabBar {
             .w_full()
             .px(px(SPACE_3))
             .bg(hsla(p.bg_app))
-            .border_b_1()
-            .border_color(hsla(p.line))
             .child(strip)
             .child(
                 div()

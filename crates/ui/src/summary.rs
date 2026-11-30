@@ -148,6 +148,19 @@ impl Summary {
         }
     }
 
+    /// Compact tracking text (`origin/main · ↑2 ↓0`, `No upstream`, or gone).
+    pub fn compact_tracking(&self) -> Option<String> {
+        let tracking = self.tracking.as_deref()?;
+        if let Some((remote, rest)) = tracking.split_once(" · ")
+            && let Some((ahead_part, behind_part)) = rest.split_once(" · ")
+            && let Some(ahead) = ahead_part.strip_suffix(" to push")
+            && let Some(behind) = behind_part.strip_suffix(" to pull")
+        {
+            return Some(format!("{remote} · ↑{ahead} ↓{behind}"));
+        }
+        Some(tracking.to_owned())
+    }
+
     /// The tab badge: the number of files with any change; empty for none.
     pub fn badge(&self) -> String {
         match self.changed_files {
