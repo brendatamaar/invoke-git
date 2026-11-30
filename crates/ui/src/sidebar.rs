@@ -1142,17 +1142,28 @@ fn ref_row(
     }
     el = el.child(name).children(look.badges);
 
+    // Hover swaps the meta text for `···` with opacity only. Toggling
+    // `display` from a hover style panics in GPUI ("must call prepaint
+    // before paint"): hover can change between prepaint and paint, and a
+    // child skipped while hidden would then be painted.
     let has_menu = !row_menu(row).is_empty();
-    if let Some((text, color)) = look.meta.filter(|_| open_at.is_none()) {
-        let mut meta = div()
-            .flex_none()
-            .text_style(&TEXT_SMALL, cx)
-            .text_color(hsla(color))
-            .child(text);
-        if has_menu {
-            meta = meta.group_hover("side-row", |style| style.hidden());
-        }
-        el = el.child(meta);
+    let mut meta = look
+        .meta
+        .filter(|_| open_at.is_none())
+        .map(|(text, color)| {
+            let meta = div()
+                .flex_none()
+                .text_style(&TEXT_SMALL, cx)
+                .text_color(hsla(color))
+                .child(text);
+            if has_menu {
+                meta.group_hover("side-row", |style| style.opacity(0.))
+            } else {
+                meta
+            }
+        });
+    if !has_menu {
+        el = el.children(meta.take());
     }
     if has_menu {
         let raised = hsla(p.bg_raised);
@@ -1181,9 +1192,33 @@ fn ref_row(
         if open_at.is_some() {
             more = more.bg(raised);
         } else {
-            more = more.hidden().group_hover("side-row", |style| style.flex());
+            more = more
+                .opacity(0.)
+                .group_hover("side-row", |style| style.opacity(1.));
         }
-        el = el.child(more);
+        // One trailing slot: the meta text in flow, `···` laid over its
+        // right end, so neither changes the row's layout on hover.
+        el = el.child(
+            div()
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_end()
+                .h_full()
+                .min_w(px(ROW_DIFF))
+                .children(meta.take())
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .bottom(px(0.))
+                        .right(px(0.))
+                        .flex()
+                        .items_center()
+                        .child(more),
+                ),
+        );
     }
     if let Some(at) = open_at {
         el = el.child(context_menu(&key, row_menu(row), at, ctx, cx));
