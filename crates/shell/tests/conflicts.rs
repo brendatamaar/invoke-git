@@ -869,6 +869,249 @@ fn an_empty_resolution_drops_the_commit_and_moves_on() {
     assert_eq!(fx.git(&["rev-list", "--count", "main..HEAD"]), "0");
 }
 
+// --- git am -----------------------------------------------------------------
+
+/// `topic` (three commits) edits `a.txt` to "t1", "t2", "t3" and `main`
+/// edits it to "main"; the three commits are mailed as patches and `git am
+/// -3` on `main` stops on patch 1 of 3.
+fn conflicting_am(fx: &Fx) {
+    fx.commit("a.txt", "0\n", "base");
+    fx.git(&["branch", "side"]);
+    fx.git(&["switch", "-q", "-c", "topic"]);
+    for n in 1..=3 {
+        fx.commit("a.txt", &format!("t{n}\n"), &format!("t{n}"));
+    }
+    fx.git(&["switch", "-q", "main"]);
+    fx.commit("a.txt", "main\n", "main");
+    let patches = fx.root.join("patches");
+    fx.git(&[
+        "format-patch",
+        "-q",
+        "-o",
+        patches.to_str().unwrap(),
+        "side..topic",
+    ]);
+    let mut files: Vec<_> = fs::read_dir(&patches)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    let mut args = vec!["am", "-3"];
+    args.extend(files.iter().map(String::as_str));
+    fx.git_stops(&args);
+}
+
+#[test]
+fn am_advances_patch_by_patch_with_continue_and_skip() {
+    let fx = Fx::new();
+    conflicting_am(&fx);
+    // Patch 1 stopped, so nothing is committed yet.
+    let before = fx.rev("main");
+    let side_before = fx.rev("side");
+    let mut app = fx.app();
+    assert!(matches!(app.phase(), Phase::Applying { .. }));
+    assert_eq!(
+        app.phase().operation(),
+        Some(Operation::Apply { step: 1, total: 3 })
+    );
+    assert_eq!(app.unresolved(), ["a.txt"]);
+    assert_eq!(
+        app.continue_(),
+        refused(ConflictRefusal::Unresolved { remaining: 1 })
+    );
+
+    // Patch 1: resolve by hand and continue; patch 2 stops on the same file.
+    fx.write("a.txt", "r1\n");
+    assert_eq!(
+        app.resolve("a.txt", ResolveChoice::Manual),
+        Outcome::Succeeded
+    );
+    let outcome = app.continue_();
+    assert!(
+        matches!(outcome, Outcome::Failed(ErrorClass::Expected, _)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        app.phase().operation(),
+        Some(Operation::Apply { step: 2, total: 3 })
+    );
+
+    // Patch 2: skip it; patch 3 stops.
+    let outcome = app.request(Event::SkipRequested);
+    assert!(
+        matches!(outcome, Outcome::Failed(ErrorClass::Expected, _)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        app.phase().operation(),
+        Some(Operation::Apply { step: 3, total: 3 })
+    );
+
+    // Patch 3: take the patch's side, then finish.
+    assert_eq!(
+        app.resolve("a.txt", ResolveChoice::Theirs),
+        Outcome::Succeeded
+    );
+    assert_eq!(app.continue_(), Outcome::Succeeded);
+    assert_eq!(*app.phase(), Phase::Clean);
+    // `git am` commits on the branch that is checked out.
+    assert_eq!(fx.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(fx.git(&["log", "--format=%s", "-3"]), "t3\nt1\nmain");
+    assert_eq!(fx.git(&["show", "HEAD~1:a.txt"]), "r1");
+    assert_eq!(fx.git(&["show", "HEAD:a.txt"]), "t3");
+    assert_eq!(fx.rev("HEAD~2"), before);
+    assert_eq!(fx.rev("side"), side_before);
+}
+
+#[test]
+fn aborting_am_restores_the_branch_and_index_exactly() {
+    let fx = Fx::new();
+    fx.commit("a.txt", "0\n", "base");
+    fx.git(&["branch", "side"]);
+    fx.git(&["switch", "-q", "-c", "topic"]);
+    for n in 1..=3 {
+        fx.commit("a.txt", &format!("t{n}\n"), &format!("t{n}"));
+    }
+    fx.git(&["switch", "-q", "main"]);
+    fx.commit("a.txt", "main\n", "main");
+    let before = fx.picture();
+    let patches = fx.root.join("patches");
+    fx.git(&[
+        "format-patch",
+        "-q",
+        "-o",
+        patches.to_str().unwrap(),
+        "side..topic",
+    ]);
+    let first = patches.join("0001-t1.patch");
+    fx.git_stops(&["am", "-3", first.to_str().unwrap()]);
+
+    let mut app = fx.app();
+    assert_eq!(
+        app.phase().operation(),
+        Some(Operation::Apply { step: 1, total: 1 })
+    );
+    assert_eq!(app.request(Event::AbortRequested), Outcome::Succeeded);
+    assert_eq!(*app.phase(), Phase::Clean);
+    assert_eq!(fx.picture(), before);
+}
+
+// --- multi-commit cherry-pick and bisect ------------------------------------
+
+fn sequence(remaining: u32) -> Option<invoke_core::Sequence> {
+    Some(invoke_core::Sequence {
+        remaining: std::num::NonZeroU32::new(remaining).unwrap(),
+    })
+}
+
+/// Three commits on `side` (the second edits `a.txt`, which `main` edits
+/// too); `git cherry-pick` of all three onto `main` stops on the second.
+fn conflicting_picks(fx: &Fx) {
+    fx.commit("a.txt", "base\n", "base");
+    fx.git(&["switch", "-q", "-c", "side"]);
+    fx.commit("s1.txt", "one\n", "side 1");
+    fx.commit("a.txt", "side\n", "side 2");
+    fx.commit("s3.txt", "three\n", "side 3");
+    fx.git(&["switch", "-q", "main"]);
+    fx.commit("a.txt", "main\n", "main change");
+    let [one, two, three] = ["side~2", "side~1", "side"].map(|name| fx.rev(name));
+    fx.git_stops(&["cherry-pick", &one, &two, &three]);
+}
+
+#[test]
+fn multi_commit_cherry_pick_continues_to_the_end() {
+    let fx = Fx::new();
+    conflicting_picks(&fx);
+    let mut app = fx.app();
+    let Phase::CherryPicking {
+        sequence: found, ..
+    } = app.phase()
+    else {
+        panic!("{:?}", app.phase());
+    };
+    assert_eq!(*found, sequence(2));
+    fx.write("a.txt", "both\n");
+    assert_eq!(
+        app.resolve("a.txt", ResolveChoice::Manual),
+        Outcome::Succeeded
+    );
+    assert_eq!(app.continue_(), Outcome::Succeeded);
+    assert_eq!(*app.phase(), Phase::Clean);
+    assert_eq!(
+        fx.git(&["log", "--format=%s", "-4"]),
+        "side 3\nside 2\nside 1\nmain change"
+    );
+}
+
+#[test]
+fn a_committed_resolution_still_continues_the_sequence() {
+    let fx = Fx::new();
+    conflicting_picks(&fx);
+    // Outside the app: resolve and commit, but do not `--continue`.
+    fx.write("a.txt", "both\n");
+    fx.git(&["add", "a.txt"]);
+    fx.git(&["commit", "-q", "--no-edit"]);
+    let mut app = fx.app();
+    let Phase::CherryPicking {
+        sequence: found, ..
+    } = app.phase()
+    else {
+        panic!("{:?}", app.phase());
+    };
+    assert_eq!(*found, sequence(2));
+    // Nothing else may run until the sequence is finished.
+    assert_eq!(
+        app.request(Event::BranchSwitchRequested(BranchName("side".into()))),
+        Outcome::Refused(Refusal::RepoBusy)
+    );
+    assert_eq!(app.continue_(), Outcome::Succeeded);
+    assert_eq!(*app.phase(), Phase::Clean);
+    assert_eq!(
+        fx.git(&["log", "--format=%s", "-4"]),
+        "side 3\nside 2\nside 1\nmain change"
+    );
+}
+
+#[test]
+fn bisect_allows_commits_but_not_branch_writes_or_undo() {
+    let fx = Fx::new();
+    for n in 1..=4 {
+        fx.commit("a.txt", &format!("{n}\n"), &format!("c{n}"));
+    }
+    fx.git(&["branch", "side"]);
+    fx.git(&["bisect", "start"]);
+    fx.git(&["bisect", "bad"]);
+    fx.git(&["bisect", "good", "HEAD~3"]);
+    let mut app = fx.app();
+    assert_eq!(*app.phase(), Phase::Bisecting);
+    assert_eq!(app.continue_(), refused(ConflictRefusal::NotInProgress));
+
+    fx.write("probe.txt", "x\n");
+    fx.git(&["add", "probe.txt"]);
+    app.refresh();
+    assert_eq!(
+        app.request(Event::CommitRequested {
+            message: "probe".into(),
+            amend: false,
+        }),
+        Outcome::Succeeded
+    );
+    assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "probe");
+    assert_eq!(*app.phase(), Phase::Bisecting);
+    assert_eq!(
+        app.request(Event::BranchSwitchRequested(BranchName("side".into()))),
+        Outcome::Refused(Refusal::RepoBusy)
+    );
+    // The commit's undo waits until the bisect is over.
+    assert_eq!(
+        app.request(Event::UndoRequested),
+        Outcome::Refused(Refusal::RepoBusy)
+    );
+    fx.git(&["bisect", "reset"]);
+    app.refresh();
+    assert_eq!(*app.phase(), Phase::Clean);
+}
+
 // --- cherry-pick and revert -------------------------------------------------
 
 #[test]

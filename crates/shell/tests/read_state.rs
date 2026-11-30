@@ -361,6 +361,8 @@ fn stopped_apply_rebase_reads_next_and_last() {
     repo.git(&["checkout", "-q", "topic"]);
     repo.git_stops(&["rebase", "--apply", "main"]);
     assert!(repo.dir.join(".git/rebase-apply").is_dir());
+    // An apply rebase writes `rebasing`, never `applying` (that is `git am`).
+    assert!(!repo.dir.join(".git/rebase-apply/applying").exists());
     assert_eq!(
         repo.read().phase,
         Phase::Rebasing {
@@ -409,6 +411,142 @@ fn revert_with_conflict_is_reverting() {
             sequence: None,
         }
     );
+}
+
+fn sequence(remaining: u32) -> Option<invoke_core::Sequence> {
+    Some(invoke_core::Sequence {
+        remaining: std::num::NonZeroU32::new(remaining).unwrap(),
+    })
+}
+
+#[test]
+fn bisect_session_is_bisecting_until_reset() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("bisect");
+    for n in 1..=4 {
+        repo.commit_file("a.txt", &format!("{n}\n"), &format!("c{n}"));
+    }
+    repo.git(&["bisect", "start"]);
+    assert!(repo.dir.join(".git/BISECT_START").exists());
+    assert_eq!(repo.read().phase, Phase::Bisecting);
+    repo.git(&["bisect", "bad"]);
+    repo.git(&["bisect", "good", "HEAD~3"]);
+    let disk = repo.read();
+    assert_eq!(disk.phase, Phase::Bisecting);
+    // git checks out the commit to test.
+    assert!(matches!(disk.head, Head::Detached(_)));
+    repo.git(&["bisect", "reset"]);
+    assert_eq!(repo.read().phase, Phase::Clean);
+}
+
+#[test]
+fn am_with_conflict_is_applying_not_rebasing() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("am");
+    repo.diverge();
+    let patches = sandbox.root.join("am-patches");
+    repo.git(&[
+        "format-patch",
+        "-q",
+        "-o",
+        patches.to_str().unwrap(),
+        "main~1..topic",
+    ]);
+    let mut files: Vec<_> = fs::read_dir(&patches)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 3);
+    let mut args = vec!["am", "-3"];
+    args.extend(files.iter().map(String::as_str));
+    // Patch 1 (t1.txt) applies; patch 2 changes a.txt, which main changed too.
+    repo.git_stops(&args);
+    assert!(repo.dir.join(".git/rebase-apply/applying").is_file());
+    let disk = repo.read();
+    assert_eq!(
+        disk.phase,
+        Phase::Applying {
+            step: 2,
+            total: 3,
+            conflicts: conflict_paths(&["a.txt"]),
+        }
+    );
+    // `git am` keeps the branch checked out.
+    assert!(matches!(disk.head, Head::Branch { .. }));
+    repo.git(&["am", "--abort"]);
+    assert_eq!(repo.read().phase, Phase::Clean);
+}
+
+/// `main` gets three commits touching `a.txt` on a side branch so that a
+/// cherry-pick of all three onto `main` applies the first and stops on the
+/// second.
+fn picks(repo: &Repo) -> [String; 3] {
+    repo.commit_file("a.txt", "base\n", "base");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.commit_file("s1.txt", "one\n", "side 1");
+    repo.commit_file("a.txt", "side\n", "side 2");
+    repo.commit_file("s3.txt", "three\n", "side 3");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit_file("a.txt", "main\n", "main change");
+    ["side~2", "side~1", "side"].map(|name| repo.git(&["rev-parse", name]))
+}
+
+#[test]
+fn multi_commit_cherry_pick_counts_what_is_left() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("picks");
+    let [one, two, three] = picks(&repo);
+    repo.git_stops(&["cherry-pick", &one, &two, &three]);
+    assert!(repo.dir.join(".git/sequencer/todo").is_file());
+    // Paused on the second: it and the third are left.
+    assert_eq!(
+        repo.read().phase,
+        Phase::CherryPicking {
+            conflicts: conflict_paths(&["a.txt"]),
+            sequence: sequence(2),
+        }
+    );
+
+    // The user commits the resolution but has not run `--continue`:
+    // `CHERRY_PICK_HEAD` is gone, the todo is not (rule 7).
+    repo.write("a.txt", "both\n");
+    repo.git(&["add", "a.txt"]);
+    repo.git(&["commit", "-q", "--no-edit"]);
+    assert!(!repo.dir.join(".git/CHERRY_PICK_HEAD").exists());
+    // The index still remembers the resolved path (resolve-undo), and the
+    // phase carries it untouched.
+    assert_eq!(
+        repo.read().phase,
+        Phase::CherryPicking {
+            conflicts: Conflicts::from_parts([], [RepoPath("a.txt".into())]),
+            sequence: sequence(2),
+        }
+    );
+    repo.git(&["cherry-pick", "--continue"]);
+    assert_eq!(repo.read().phase, Phase::Clean);
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "side 3");
+}
+
+#[test]
+fn multi_commit_revert_counts_what_is_left() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("reverts");
+    repo.commit_file("a.txt", "one\n", "one");
+    repo.commit_file("b.txt", "b\n", "b");
+    repo.commit_file("a.txt", "two\n", "two");
+    repo.commit_file("a.txt", "three\n", "three");
+    // Reverting "b" applies; reverting "two" then clashes with "three".
+    repo.git_stops(&["revert", "--no-edit", "HEAD~2", "HEAD~1"]);
+    assert_eq!(
+        repo.read().phase,
+        Phase::Reverting {
+            conflicts: conflict_paths(&["a.txt"]),
+            sequence: sequence(1),
+        }
+    );
+    repo.git(&["revert", "--abort"]);
+    assert_eq!(repo.read().phase, Phase::Clean);
 }
 
 #[test]
