@@ -60,6 +60,7 @@ pub struct MenuItem {
     icon: IconName,
     label: SharedString,
     description: Option<SharedString>,
+    shortcut: Option<SharedString>,
     active: bool,
     danger: bool,
     disabled: bool,
@@ -73,6 +74,7 @@ impl MenuItem {
             icon,
             label: label.into(),
             description: None,
+            shortcut: None,
             active: false,
             danger: false,
             disabled: false,
@@ -84,6 +86,16 @@ impl MenuItem {
         let text = text.into();
         if !text.is_empty() {
             self.description = Some(text);
+        }
+        self
+    }
+
+    /// A key hint (`Enter`, `F2`) shown faint at the row's right end. Only
+    /// pass a shortcut that is really wired.
+    pub fn shortcut(mut self, hint: impl Into<SharedString>) -> Self {
+        let hint = hint.into();
+        if !hint.is_empty() {
+            self.shortcut = Some(hint);
         }
         self
     }
@@ -189,6 +201,14 @@ impl RenderOnce for MenuItem {
                     .child(Icon::new(self.icon).small().color(icon_color)),
             )
             .child(text_col)
+            .children(self.shortcut.map(|hint| {
+                div()
+                    .flex_none()
+                    .pl(px(SPACE_2))
+                    .text_style(&TEXT_SMALL, cx)
+                    .text_color(hsla(p.ink_faint))
+                    .child(hint)
+            }))
             .children(self.active.then(|| {
                 div()
                     .flex_none()
