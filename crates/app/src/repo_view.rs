@@ -22,9 +22,9 @@ use tokens::{
 };
 use ui::convert::hsla;
 use ui::{
-    Banner, BannerKind, Button, DiffContent, DiffEvent, DiffView, Divider, EditorEvent, Icon,
-    IconName, Pill, ResizeEdge, ResizeHandle, Section, Segmented, StatusTree, StatusViewMode,
-    Summary, TextEditor, TextStyleExt, ThemeExt, TreeAction, TreeRow, compact_tree_rows, diff_view,
+    Banner, BannerKind, Button, DiffContent, DiffEvent, DiffView, EditorEvent, Icon, IconName,
+    Pill, ResizeEdge, ResizeHandle, Section, Segmented, StatusTree, StatusViewMode, Summary,
+    TextEditor, TextStyleExt, ThemeExt, TreeAction, TreeRow, compact_tree_rows, diff_view,
     file_rows, focus,
 };
 
@@ -383,6 +383,13 @@ impl RepoView {
                 icon: IconName::Tag,
                 action: PaletteAction::NewTag,
             },
+            PaletteItem {
+                title: "Reset layout".into(),
+                subtitle: Some("Restore default panel widths".into()),
+                shortcut: None,
+                icon: IconName::PanelLeft,
+                action: PaletteAction::ResetLayout,
+            },
         ];
         let session = self.session.read(cx);
         let sync_plan = sync::plan(&session.state);
@@ -398,7 +405,7 @@ impl RepoView {
             items.push(PaletteItem {
                 title: format!("Undo: {}", entry.point.label).into(),
                 subtitle: Some("Git".into()),
-                shortcut: None,
+                shortcut: Some("Ctrl+Z".into()),
                 icon: IconName::Undo,
                 action: PaletteAction::Undo,
             });
@@ -604,7 +611,7 @@ impl RepoView {
         }
     }
 
-    fn reset_layout(&mut self, cx: &mut Context<Self>) {
+    pub fn reset_layout(&mut self, cx: &mut Context<Self>) {
         self.sidebar_w = SIDEBAR;
         self.changes_w = CHANGES_W;
         self.history
@@ -1113,7 +1120,6 @@ impl Render for RepoView {
             .update(cx, |sync, _| sync.set_suppress_primary(commit_ready));
 
         let session = self.session.read(cx);
-        let repo_path = session.discovered.paths.workdir.display().to_string();
         let summary_state = Summary::of(&session.state);
         let changes_badge = summary_state.badge();
         let summary_reading = summary_state.reading;
@@ -1638,7 +1644,7 @@ impl Render for RepoView {
             .flex_none()
             .gap(px(SPACE_1 / 2.0))
             .px(px(SPACE_2))
-            .pt(px(SPACE_1));
+            .pt(px(SPACE_2));
         for (index, (target, label, icon, badge)) in nav_items.into_iter().enumerate() {
             let active = self.page == target;
             let switch = cx.entity();
@@ -1676,9 +1682,9 @@ impl Render for RepoView {
                         .flex_none()
                         .px(px(SPACE_1))
                         .rounded(px(RADIUS_SM))
-                        .bg(hsla(if active { p.accent_soft } else { p.bg_panel }))
+                        .bg(hsla(if active { p.accent_soft } else { p.bg_raised }))
                         .text_style(&TEXT_SMALL, cx)
-                        .font_weight(FontWeight(if active { 600.0 } else { 500.0 }))
+                        .font_weight(FontWeight(500.0))
                         .text_color(hsla(if active { p.accent } else { p.ink_muted }))
                         .child(count)
                 }));
@@ -1690,50 +1696,52 @@ impl Render for RepoView {
             nav_list = nav_list.child(item);
         }
 
-        let reset_layout = cx.entity();
-        let rail_footer = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(px(SPACE_1))
-            .px(px(SPACE_2))
-            .pt(px(SPACE_2))
-            .pb(px(SPACE_2))
-            .border_t_1()
-            .border_color(hsla(p.line))
-            .children(undo_label.map(|label| {
-                Button::new("undo", format!("Undo {label}"))
-                    .icon(IconName::Undo)
-                    .ghost()
-                    .compact()
-                    .full_width()
-                    .on_click(move |_, _, cx| undo.update(cx, |view, cx| view.undo(cx)))
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(SPACE_1))
-                    .px(px(SPACE_1))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_style(&TEXT_CODE_SMALL, cx)
-                            .text_color(hsla(p.ink_faint))
-                            .child(repo_path),
-                    )
-                    .child(
-                        Button::new("reset-layout", "Reset")
-                            .tooltip("Reset panel widths to defaults")
-                            .ghost()
-                            .compact()
-                            .on_click(move |_, _, cx| {
-                                reset_layout.update(cx, |view, cx| view.reset_layout(cx));
-                            }),
-                    ),
-            );
+        // The footer exists only while there is something to undo.
+        let rail_footer = undo_label.map(|label| {
+            let id = ElementId::from("repo-rail-undo");
+            let handle = focus::handle(&id, window, cx);
+            let hover_bg = hsla(p.bg_hover);
+            let hover_ink = hsla(p.ink);
+            let text: SharedString = format!("Undo {label}").into();
+            div()
+                .flex_none()
+                .p(px(SPACE_2))
+                .border_t_1()
+                .border_color(hsla(p.line))
+                .child(
+                    div()
+                        .id(id)
+                        .role(Role::Button)
+                        .aria_label(text.clone())
+                        .track_focus(&handle)
+                        .tab_stop(true)
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .h(px(ROW_LIST))
+                        .px(px(SPACE_2))
+                        .rounded(px(RADIUS_MD))
+                        .text_style(&TEXT_BODY_MEDIUM, cx)
+                        .text_color(hsla(p.ink_muted))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover_bg).text_color(hover_ink))
+                        .focus_visible(move |style| focus::inset_ring(style, ring))
+                        .on_click(move |_, _, cx| undo.update(cx, |view, cx| view.undo(cx)))
+                        .child(Icon::new(IconName::Undo).small().color(p.ink_muted))
+                        .child(div().flex_1().min_w(px(0.)).truncate().child(text))
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(SPACE_1))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(hsla(p.line))
+                                .text_style(&TEXT_SMALL, cx)
+                                .text_color(hsla(p.ink_faint))
+                                .child("Ctrl Z"),
+                        ),
+                )
+        });
 
         let resize_sidebar = cx.entity();
         let sidebar = div()
@@ -1744,12 +1752,8 @@ impl Render for RepoView {
             .max_w(gpui::relative(0.28))
             .bg(hsla(p.bg_app))
             .child(nav_list)
-            .child(
-                div()
-                    .px(px(SPACE_3))
-                    .py(px(SPACE_2))
-                    .child(Divider::horizontal()),
-            )
+            // Whitespace, not a rule, separates the views from the refs.
+            .child(div().flex_none().h(px(SPACE_3)))
             .child(
                 div()
                     .flex()
@@ -1757,7 +1761,7 @@ impl Render for RepoView {
                     .min_h(px(0.))
                     .child(self.branches.clone()),
             )
-            .child(rail_footer);
+            .children(rail_footer);
         let sidebar_handle = ResizeHandle::new(
             "repo-sidebar-resize",
             self.sidebar_w,
