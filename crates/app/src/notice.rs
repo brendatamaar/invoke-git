@@ -90,7 +90,8 @@ fn refusal_text(reason: &Refusal) -> String {
             "There is no leftover lock to remove, or an operation is still running.".into()
         }
         Refusal::RepoBusy => {
-            "A merge, rebase, cherry-pick or revert is in progress. Finish or abort it first."
+            "A merge, rebase, patch application, cherry-pick, revert or bisect is in progress. \
+             Finish or abort it first."
                 .into()
         }
         Refusal::StashGone(_) => "That stash entry is gone. The list has been refreshed.".into(),
