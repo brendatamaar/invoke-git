@@ -534,7 +534,11 @@ impl Render for ConflictPane {
                         div()
                             .text_style(&TEXT_BODY_MEDIUM, cx)
                             .text_color(hsla(p.warning))
-                            .child(conflict::title(operation, &operation_head)),
+                            .child(conflict::title(
+                                operation,
+                                &operation_head,
+                                disk.and_then(|disk| conflict::sequence(&disk.phase)),
+                            )),
                     )
                     .child(
                         div()

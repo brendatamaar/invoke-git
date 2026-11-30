@@ -5,7 +5,7 @@
 //! "Current" is `Ours` (index stage 2, what `HEAD` has) and "incoming" is
 //! `Theirs` (stage 3) in every operation, as in the design.
 
-use invoke_core::{ConflictKind, Conflicts, Operation, StageContent};
+use invoke_core::{ConflictKind, Conflicts, Operation, Phase, Sequence, StageContent};
 
 /// Files with more lines than this are not put in the inline editor.
 pub const MAX_EDITOR_LINES: usize = 3000;
@@ -20,16 +20,27 @@ pub fn operation_name(operation: Operation) -> &'static str {
     }
 }
 
-/// `Merging into main`, `Rebasing main: step 2 of 3`.
-pub fn title(operation: Operation, head: &str) -> String {
+/// `Merging into main`, `Rebasing main: step 2 of 3`, `Cherry-picking onto
+/// main (2 left)`. The count is a multi-commit cherry-pick or revert's
+/// `sequence`; git records no total, so none is shown.
+pub fn title(operation: Operation, head: &str, sequence: Option<Sequence>) -> String {
+    let left = sequence.map_or_else(String::new, |s| format!(" ({} left)", s.remaining));
     match operation {
         Operation::Merge => format!("Merging into {head}"),
         Operation::Rebase { step, total } => format!("Rebasing {head}: step {step} of {total}"),
         Operation::Apply { step, total } => {
             format!("Applying patches onto {head}: patch {step} of {total}")
         }
-        Operation::CherryPick => format!("Cherry-picking onto {head}"),
-        Operation::Revert => format!("Reverting on {head}"),
+        Operation::CherryPick => format!("Cherry-picking onto {head}{left}"),
+        Operation::Revert => format!("Reverting on {head}{left}"),
+    }
+}
+
+/// The multi-commit sequence a cherry-pick or revert is part of, if any.
+pub fn sequence(phase: &Phase) -> Option<Sequence> {
+    match phase {
+        Phase::CherryPicking { sequence, .. } | Phase::Reverting { sequence, .. } => *sequence,
+        _ => None,
     }
 }
 
@@ -244,14 +255,25 @@ mod tests {
 
     #[test]
     fn the_banner_names_the_operation_and_the_branch() {
-        assert_eq!(title(Operation::Merge, "main"), "Merging into main");
+        assert_eq!(title(Operation::Merge, "main", None), "Merging into main");
         assert_eq!(
-            title(Operation::Rebase { step: 2, total: 3 }, "topic"),
+            title(Operation::Rebase { step: 2, total: 3 }, "topic", None),
             "Rebasing topic: step 2 of 3"
         );
         assert_eq!(
-            title(Operation::CherryPick, "main"),
+            title(Operation::CherryPick, "main", None),
             "Cherry-picking onto main"
+        );
+        let two = Some(Sequence {
+            remaining: std::num::NonZeroU32::new(2).unwrap(),
+        });
+        assert_eq!(
+            title(Operation::CherryPick, "main", two),
+            "Cherry-picking onto main (2 left)"
+        );
+        assert_eq!(
+            title(Operation::Revert, "main", two),
+            "Reverting on main (2 left)"
         );
         assert_eq!(continue_label(Operation::Revert), "Continue revert");
         assert_eq!(lines_text(1), "1 line");
@@ -263,7 +285,7 @@ mod tests {
     fn patch_application_names_the_patch_and_the_two_sides() {
         let operation = Operation::Apply { step: 2, total: 3 };
         assert_eq!(
-            title(operation, "main"),
+            title(operation, "main", None),
             "Applying patches onto main: patch 2 of 3"
         );
         assert_eq!(continue_label(operation), "Continue git am");
