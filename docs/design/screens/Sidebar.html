@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sidebar Redesign</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root, :root[data-theme="dark"] {
+  --bg-app:#0e0f11; --bg-panel:#15161a; --bg-raised:#1d1f24; --bg-hover:#24272d;
+  --line:#2a2d33; --line-control:#686d77;
+  --ink:#eceef1; --ink-muted:#a0a4ac; --ink-faint:#8a8f98;
+  --accent:#8b95fa; --accent-soft:#2b3060; --on-accent:#0e0f11;
+  --add-ink:#6fdb9c; --remove-ink:#ff9196; --warning:#f2b350; --warning-soft:#33270f; --danger:#ff7d82;
+  --lane-2:#3fc7b5; --lane-3:#f2b350; --lane-4:#f483b3;
+  --shadow-overlay:0 8px 24px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.06);
+}
+:root[data-theme="light"] {
+  --bg-app:#f7f7f8; --bg-panel:#ffffff; --bg-raised:#f0f1f3; --bg-hover:#e8eaed;
+  --line:#e2e4e8; --line-control:#7f848e;
+  --ink:#15161a; --ink-muted:#555a64; --ink-faint:#676c76;
+  --accent:#4a55d2; --accent-soft:#e9ebfd; --on-accent:#ffffff;
+  --add-ink:#16733a; --remove-ink:#a3222b; --warning:#8a5300; --warning-soft:#fdf2de; --danger:#c0262e;
+  --lane-2:#0d8578; --lane-3:#a06600; --lane-4:#c2357a;
+  --shadow-overlay:0 8px 24px rgba(16,18,22,0.12), 0 0 0 1px rgba(16,18,22,0.08);
+}
+* { box-sizing: border-box; }
+body { margin:0; color:var(--ink);
+  font-family: Inter, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-size:13px; line-height:20px; }
+.mono { font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace; }
+svg.i { width:14px; height:14px; flex:none; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+
+/* ---------- page chrome ---------- */
+.page { max-width:1320px; margin:0 auto; padding:16px; background:var(--bg-app); color:var(--ink); border-radius:var(--radius,10px); }
+.top { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:16px; margin-bottom:24px; }
+h1 { font-size:24px; line-height:32px; font-weight:600; letter-spacing:-0.01em; margin:0; }
+.sub { color:var(--ink-muted); margin:4px 0 0; max-width:720px; }
+.seg { display:inline-flex; padding:2px; border-radius:6px; background:var(--bg-raised); }
+.seg button { border:0; background:transparent; color:var(--ink-muted); font:500 13px/20px inherit; font-family:inherit; height:24px; padding:0 10px; border-radius:4px; cursor:pointer; }
+.seg button[aria-pressed="true"] { background:var(--bg-panel); color:var(--ink); box-shadow:0 0 0 1px var(--line); }
+.notes { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; margin-bottom:32px; }
+.card { background:var(--bg-panel); border:1px solid var(--line); border-radius:10px; padding:16px; }
+.card h2 { font-size:15px; line-height:20px; font-weight:600; margin:0 0 8px; }
+.card ol, .card ul { margin:0; padding-left:18px; color:var(--ink-muted); }
+.card li { margin:4px 0; }
+.card b { color:var(--ink); font-weight:500; }
+
+.gallery { display:flex; flex-wrap:wrap; gap:32px 24px; }
+.shot { display:flex; flex-direction:column; gap:10px; }
+.cap { width:240px; min-height:84px; }
+.cap .n { font-size:11px; line-height:16px; font-weight:500; letter-spacing:0.02em; color:var(--accent); text-transform:uppercase; }
+.cap .t { font-weight:500; }
+.cap .d { font-size:12px; line-height:16px; color:var(--ink-muted); margin-top:2px; }
+
+/* ---------- the sidebar ---------- */
+.sb { position:relative; width:240px; height:720px; display:flex; flex-direction:column; background:var(--bg-app);
+  border:1px solid var(--line); border-radius:10px; overflow:visible; }
+.sb .scroll { flex:1; min-height:0; overflow:hidden; display:flex; flex-direction:column; padding:8px 8px 0; gap:2px; }
+.row { position:relative; display:flex; align-items:center; gap:8px; height:28px; padding:0 8px; border-radius:6px;
+  color:var(--ink-muted); white-space:nowrap; cursor:default; }
+.row .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.row .meta { flex:none; font-size:12px; line-height:16px; color:var(--ink-faint); font-variant-numeric:tabular-nums; }
+.row:hover, .row.hover { background:var(--bg-hover); color:var(--ink); }
+.row.active { background:var(--bg-raised); color:var(--ink); font-weight:500; }
+.row.active svg.i { color:var(--accent); }
+.row.focus { box-shadow: inset 0 0 0 2px var(--accent); }
+.badge { flex:none; min-width:18px; height:18px; padding:0 5px; border-radius:4px; font-size:12px; line-height:18px; text-align:center;
+  font-weight:500; color:var(--ink-muted); background:var(--bg-raised); }
+.row.active .badge { background:var(--accent-soft); color:var(--accent); }
+
+.gap { height:12px; flex:none; }
+.filter { display:flex; align-items:center; gap:4px; flex:none; margin:0 0 6px; }
+.field { flex:1; display:flex; align-items:center; gap:8px; height:28px; padding:0 8px; border-radius:6px;
+  background:var(--bg-panel); border:1px solid var(--line); color:var(--ink-faint); }
+.field.on { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); color:var(--ink); }
+.field span { flex:1; }
+.kbd { flex:none; font-size:11px; line-height:16px; padding:0 5px; border-radius:4px; border:1px solid var(--line); color:var(--ink-faint); font-family:inherit; }
+.ibtn { flex:none; display:grid; place-items:center; width:28px; height:28px; border-radius:6px; color:var(--ink-muted); }
+.ibtn:hover, .ibtn.hover { background:var(--bg-hover); color:var(--ink); }
+.ibtn.pressed { background:var(--bg-raised); color:var(--ink); }
+
+.sec { display:flex; align-items:center; gap:4px; height:28px; padding:0 4px 0 6px; margin-top:6px; border-radius:6px;
+  font-size:11px; line-height:16px; font-weight:500; letter-spacing:0.02em; text-transform:uppercase; color:var(--ink-faint); }
+.sec .chev { width:12px; height:12px; transition:transform .12s; }
+.sec.open .chev { transform:rotate(90deg); }
+.sec .count { color:var(--ink-faint); font-weight:400; letter-spacing:0; }
+.sec .grow { flex:1; }
+.sec .add { opacity:0; width:22px; height:22px; display:grid; place-items:center; border-radius:4px; color:var(--ink-muted); }
+.sec:hover { color:var(--ink-muted); }
+.sec:hover .add, .sec.hover .add { opacity:1; }
+.sec.hover { color:var(--ink-muted); }
+
+.indent { padding-left:26px; }
+.sub-indent { padding-left:44px; }
+.ahead { color:var(--ink-muted); }
+.gone { color:var(--warning); }
+.cur .name { color:var(--ink); font-weight:500; }
+.cur svg.i { color:var(--accent); }
+.pill { flex:none; font-size:11px; line-height:16px; font-weight:500; padding:0 5px; border-radius:4px; background:var(--accent-soft); color:var(--accent); }
+.pill.muted { background:var(--bg-raised); color:var(--ink-muted); }
+.pill.warn { background:var(--warning-soft); color:var(--warning); }
+.dot { width:6px; height:6px; border-radius:50%; flex:none; }
+.more { display:none; width:22px; height:22px; place-items:center; border-radius:4px; color:var(--ink-muted); flex:none; margin-right:-4px; }
+.row:hover .more, .row.hover .more { display:grid; }
+.row:hover .meta.hide-on-hover, .row.hover .meta.hide-on-hover { display:none; }
+.more.pressed { display:grid; background:var(--bg-raised); color:var(--ink); }
+mark { background:var(--accent-soft); color:var(--ink); border-radius:2px; padding:0 1px; }
+
+.foot { flex:none; border-top:1px solid var(--line); padding:8px; display:flex; flex-direction:column; gap:2px; }
+.toast { display:flex; align-items:center; gap:8px; height:28px; padding:0 8px; border-radius:6px; color:var(--ink-muted); }
+.toast:hover { background:var(--bg-hover); color:var(--ink); }
+.toast .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* menus */
+.menu { position:absolute; z-index:5; min-width:220px; padding:4px; background:var(--bg-raised); border-radius:10px; box-shadow:var(--shadow-overlay); }
+.menu .mi { display:flex; align-items:center; gap:8px; height:28px; padding:0 8px; border-radius:6px; color:var(--ink); white-space:nowrap; }
+.menu .mi span { flex:1; }
+.menu .mi span.k { flex:none; }
+.menu .mi svg.i { color:var(--ink-muted); }
+.menu .mi.hl { background:var(--bg-hover); }
+.menu .mi.danger, .menu .mi.danger svg.i { color:var(--danger); }
+.menu .mi.dis { color:var(--ink-faint); }
+.menu .hd { padding:6px 8px 2px; font-size:11px; line-height:16px; font-weight:500; letter-spacing:0.02em; text-transform:uppercase; color:var(--ink-faint); }
+.menu .sep { height:1px; background:var(--line); margin:4px 0; }
+.menu .k { font-size:12px; color:var(--ink-faint); }
+.tip { position:absolute; z-index:6; padding:4px 8px; border-radius:6px; background:var(--bg-raised); box-shadow:var(--shadow-overlay); font-size:12px; line-height:16px; white-space:nowrap; }
+
+table { width:100%; border-collapse:collapse; }
+td, th { text-align:left; vertical-align:top; padding:8px; border-top:1px solid var(--line); }
+th { font-size:11px; line-height:16px; font-weight:500; letter-spacing:0.02em; text-transform:uppercase; color:var(--ink-faint); border-top:0; }
+td:first-child { color:var(--ink); font-weight:500; white-space:nowrap; }
+td { color:var(--ink-muted); }
+.tablewrap { overflow-x:auto; margin-top:40px; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="i-changes" viewBox="0 0 16 16"><path d="M4 1.75h5l3 3v9.5H4z"/><path d="M9 1.75v3h3"/><circle cx="8" cy="10" r="1.6"/></symbol>
+    <symbol id="i-history" viewBox="0 0 16 16"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.85"/><path d="M2.25 2.25v3h3"/><path d="M8 5v3l2 1.5"/></symbol>
+    <symbol id="i-pr" viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="12.5" r="1.5"/><path d="M4 5v6M12 11V6.5a2 2 0 0 0-2-2H8"/><path d="M9.5 3 8 4.5 9.5 6"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 3-7 2-7 4.5"/></symbol>
+    <symbol id="i-head" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.25"/><circle cx="8" cy="8" r="2" fill="currentColor"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 16 16"><path d="M2.5 2.5h5.25l6 6-5.25 5.25-6-6z"/><circle cx="5.5" cy="5.5" r="1"/></symbol>
+    <symbol id="i-stash" viewBox="0 0 16 16"><path d="M2.75 6h10.5v7.25H2.75z"/><path d="M2 2.75h12V6H2zM6.5 9h3"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 4h4l1.5 1.5H14v7.5H2z"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 16 16"><path d="M4.5 12.5a3 3 0 0 1-.3-6 4 4 0 0 1 7.7 1 2.5 2.5 0 0 1 .1 5z"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 16 16"><path d="M8 1.75l5.5 3v6.5L8 14.25l-5.5-3V4.75z"/><path d="M2.5 4.75 8 7.75l5.5-3M8 7.75v6.5"/></symbol>
+    <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+    <symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5 4 2 7l3 3"/><path d="M2 7h7.5a4 4 0 0 1 0 8H7"/></symbol>
+    <symbol id="i-switch" viewBox="0 0 16 16"><path d="M3 5.5h10M10 2.5l3 3-3 3M13 10.5H3M6 7.5l-3 3 3 3"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 16 16"><path d="M10.5 2.5l3 3-8 8H2.5v-3z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 16 16"><path d="M5.5 5.5h8v8h-8z"/><path d="M10.5 5.5v-3h-8v8h3"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.75 9.5h6.5L12 4"/></symbol>
+    <symbol id="i-download" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M2.5 13.5h11"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.55"/><path d="M13 2.5v3h-3"/></symbol>
+    <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 16 16"><path d="M4 7.5h8v6H4zM5.75 7.5V5a2.25 2.25 0 0 1 4.5 0v2.5"/></symbol>
+  </defs>
+</svg>
+
+<div class="page">
+  <div class="top">
+    <div>
+      <h1>Sidebar redesign</h1>
+      <p class="sub">Mockup untuk review sebelum implementasi. Lebar 240px (token <span class="mono">sidebar</span>), row 28px, semua warna/spacing/radius dari <span class="mono">docs/design/tokens.json</span>. Referensi pola: sidebar Linear (nav tenang, section collapsible, aksi muncul saat hover) dan Jira (grouping + context menu).</p>
+    </div>
+    <div class="seg" role="group" aria-label="Theme">
+      <button type="button" data-t="dark" aria-pressed="true">Dark</button>
+      <button type="button" data-t="light" aria-pressed="false">Light</button>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="card">
+      <h2>Masalah di sidebar sekarang</h2>
+      <ol>
+        <li>Hover baris branch memunculkan 3 tombol teks <b>Switch · Rename · Delete</b> (Delete merah) → ramai dan aksi destruktif selalu satu klik jauhnya.</li>
+        <li>Setiap branch punya <b>dot abu-abu</b> yang tidak membawa arti apa pun.</li>
+        <li><b>↑0 ↓0</b> tampil walau tidak ada yang perlu dipush/pull — noise.</li>
+        <li>Header <b>REFS</b> dengan 3 ikon (search, +, ···) — "+" dan "···" tumpang tindih fungsinya; menu ··· punya deskripsi 2 baris per item, berat.</li>
+        <li>Label <b>REMOTE · ORIGIN</b>, blok <b>Git LFS</b> terpisah dengan glyph ▾/▸, dan footer <b>path mono + Reset</b> terasa seperti tool developer, bukan navigasi.</li>
+        <li>Popover ··· terpotong di kiri karena anchor ke kanan sidebar.</li>
+      </ol>
+    </div>
+    <div class="card">
+      <h2>Prinsip redesign</h2>
+      <ul>
+        <li><b>Satu aksi utama per baris</b>: klik = pilih/lihat di History, double-click / Enter = switch. Sisanya di menu ··· / klik kanan.</li>
+        <li><b>Warna hanya untuk state</b>: accent untuk HEAD & view aktif, warning untuk upstream gone / submodule dirty. Ikon lain netral.</li>
+        <li><b>Angka hanya jika bermakna</b>: ahead/behind disembunyikan bila 0, count section berwarna faint.</li>
+        <li><b>Progressive disclosure</b>: Branches terbuka, section lain collapsed dengan count; section kosong tidak tampil.</li>
+        <li><b>Satu tempat untuk "buat"</b>: tombol + di samping filter + tombol + per section saat hover.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="gallery">
+
+    <!-- ===================== 1. Default ===================== -->
+    <div class="shot">
+      <div class="cap"><div class="n">1 · Default</div><div class="t">History aktif</div><div class="d">Nav tetap di atas. Filter selalu terlihat (tekan <span class="mono">/</span>). Hanya Branches yang terbuka.</div></div>
+      <aside class="sb">
+        <div class="scroll">
+          <div class="row"><svg class="i"><use href="#i-changes"/></svg><span class="name">Changes</span><span class="badge">3</span></div>
+          <div class="row active"><svg class="i"><use href="#i-history"/></svg><span class="name">History</span></div>
+          <div class="row"><svg class="i"><use href="#i-pr"/></svg><span class="name">Pull requests</span><span class="badge">2</span></div>
+          <div class="gap"></div>
+          <div class="filter">
+            <div class="field"><svg class="i"><use href="#i-search"/></svg><span>Filter refs</span><span class="kbd">/</span></div>
+            <div class="ibtn" title="Create"><svg class="i"><use href="#i-plus"/></svg></div>
+          </div>
+          <div class="sec open"><svg class="i chev"><use href="#i-chev"/></svg>Branches<span class="count">&nbsp;14</span><span class="grow"></span><span class="add"><svg class="i"><use href="#i-plus"/></svg></span></div>
+          <div class="row cur"><svg class="i"><use href="#i-head"/></svg><span class="name">main</span><span class="meta ahead hide-on-hover">↑2</span><span class="more"><svg class="i"><use href="#i-more"/></svg></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">feat/line-staging</span><span class="meta hide-on-hover">↑1 ↓3</span><span class="more"><svg class="i"><use href="#i-more"/></svg></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-001-ci</span><span class="more"><svg class="i"><use href="#i-more"/></svg></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-007-app-window</span><span class="more"><svg class="i"><use href="#i-more"/></svg></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-010-diff-viewer</span><span class="meta gone hide-on-hover">gone</span><span class="more"><svg class="i"><use href="#i-more"/></svg></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-011-autocrlf</span><span class="more"><svg class="i"><use href="#i-more"/></svg></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-011-status-ui</span><span class="more"><svg class="i"><use href="#i-more"/></svg></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-013-discard-ui</span><span class="more"><svg class="i"><use href="#i-more"/></svg></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-018-graph-renderer</span><span class="more"><svg class="i"><use href="#i-more"/></svg></span></div>
+          <div class="row" style="color:var(--ink-faint)"><span style="width:14px"></span><span class="name">Show 5 more</span></div>
+          <div class="sec"><svg class="i chev"><use href="#i-chev"/></svg>Remotes<span class="count">&nbsp;1</span><span class="grow"></span></div>
+          <div class="sec"><svg class="i chev"><use href="#i-chev"/></svg>Tags<span class="count">&nbsp;8</span><span class="grow"></span><span class="add"><svg class="i"><use href="#i-plus"/></svg></span></div>
+          <div class="sec"><svg class="i chev"><use href="#i-chev"/></svg>Stashes<span class="count">&nbsp;2</span><span class="grow"></span><span class="add"><svg class="i"><use href="#i-plus"/></svg></span></div>
+          <div class="sec"><svg class="i chev"><use href="#i-chev"/></svg>Worktrees<span class="count">&nbsp;2</span><span class="grow"></span><span class="add"><svg class="i"><use href="#i-plus"/></svg></span></div>
+        </div>
+        <div class="foot">
+          <div class="toast"><svg class="i"><use href="#i-undo"/></svg><span class="name">Undo commit</span><span class="kbd">Ctrl Z</span></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ===================== 2. Hover + context menu ===================== -->
+    <div class="shot">
+      <div class="cap"><div class="n">2 · Row actions</div><div class="t">Hover → ··· → menu</div><div class="d">Hover hanya mengganti angka dengan ···. Delete pindah ke bawah menu, dipisah garis. Klik kanan membuka menu yang sama.</div></div>
+      <aside class="sb">
+        <div class="scroll">
+          <div class="row"><svg class="i"><use href="#i-changes"/></svg><span class="name">Changes</span><span class="badge">3</span></div>
+          <div class="row active"><svg class="i"><use href="#i-history"/></svg><span class="name">History</span></div>
+          <div class="row"><svg class="i"><use href="#i-pr"/></svg><span class="name">Pull requests</span><span class="badge">2</span></div>
+          <div class="gap"></div>
+          <div class="filter">
+            <div class="field"><svg class="i"><use href="#i-search"/></svg><span>Filter refs</span><span class="kbd">/</span></div>
+            <div class="ibtn"><svg class="i"><use href="#i-plus"/></svg></div>
+          </div>
+          <div class="sec open"><svg class="i chev"><use href="#i-chev"/></svg>Branches<span class="count">&nbsp;14</span><span class="grow"></span><span class="add"><svg class="i"><use href="#i-plus"/></svg></span></div>
+          <div class="row cur"><svg class="i"><use href="#i-head"/></svg><span class="name">main</span><span class="meta ahead">↑2</span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">feat/line-staging</span><span class="meta">↑1 ↓3</span></div>
+          <div class="row hover"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-001-ci</span><span class="more pressed"><svg class="i"><use href="#i-more"/></svg></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-007-app-window</span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-010-diff-viewer</span><span class="meta gone">gone</span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-011-autocrlf</span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-011-status-ui</span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-013-discard-ui</span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-018-graph-renderer</span></div>
+        </div>
+        <div class="menu" style="top:248px; left:132px;">
+          <div class="mi hl"><svg class="i"><use href="#i-switch"/></svg><span>Switch to branch</span><span class="k">Enter</span></div>
+          <div class="mi"><svg class="i"><use href="#i-branch"/></svg><span>New branch from here</span></div>
+          <div class="mi"><svg class="i"><use href="#i-pencil"/></svg><span>Rename…</span><span class="k">F2</span></div>
+          <div class="mi"><svg class="i"><use href="#i-copy"/></svg><span>Copy name</span><span class="k">Ctrl C</span></div>
+          <div class="sep"></div>
+          <div class="mi danger"><svg class="i"><use href="#i-trash"/></svg><span>Delete branch…</span><span class="k">Del</span></div>
+        </div>
+        <div class="foot">
+          <div class="toast"><svg class="i"><use href="#i-undo"/></svg><span class="name">Undo commit</span><span class="kbd">Ctrl Z</span></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ===================== 3. Filtering ===================== -->
+    <div class="shot">
+      <div class="cap"><div class="n">3 · Filter</div><div class="t">Mengetik "ui"</div><div class="d">Semua section ikut difilter dan terbuka otomatis, match di-highlight, section tanpa hasil disembunyikan. Esc untuk clear.</div></div>
+      <aside class="sb">
+        <div class="scroll">
+          <div class="row"><svg class="i"><use href="#i-changes"/></svg><span class="name">Changes</span><span class="badge">3</span></div>
+          <div class="row active"><svg class="i"><use href="#i-history"/></svg><span class="name">History</span></div>
+          <div class="row"><svg class="i"><use href="#i-pr"/></svg><span class="name">Pull requests</span><span class="badge">2</span></div>
+          <div class="gap"></div>
+          <div class="filter">
+            <div class="field on"><svg class="i" style="color:var(--ink-muted)"><use href="#i-search"/></svg><span>ui<span style="border-left:1px solid var(--ink);margin-left:1px"></span></span><svg class="i" style="color:var(--ink-muted)"><use href="#i-x"/></svg></div>
+            <div class="ibtn"><svg class="i"><use href="#i-plus"/></svg></div>
+          </div>
+          <div class="sec open"><svg class="i chev"><use href="#i-chev"/></svg>Branches<span class="count">&nbsp;6 of 14</span><span class="grow"></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-011-status-<mark>ui</mark></span></div>
+          <div class="row focus"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-013-discard-<mark>ui</mark></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-014-commit-<mark>ui</mark></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-015-branches-<mark>ui</mark></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-016-clone-<mark>ui</mark></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-017-sync-<mark>ui</mark></span></div>
+          <div class="sec open"><svg class="i chev"><use href="#i-chev"/></svg>Remotes<span class="count">&nbsp;2</span><span class="grow"></span></div>
+          <div class="row"><svg class="i"><use href="#i-cloud"/></svg><span class="name">origin/task-014-commit-<mark>ui</mark></span></div>
+          <div class="row"><svg class="i"><use href="#i-cloud"/></svg><span class="name">origin/task-016-clone-<mark>ui</mark></span></div>
+          <div class="sec open"><svg class="i chev"><use href="#i-chev"/></svg>Stashes<span class="count">&nbsp;1</span><span class="grow"></span></div>
+          <div class="row"><svg class="i"><use href="#i-stash"/></svg><span class="name">WIP status-<mark>ui</mark> spacing</span></div>
+          <div class="row" style="color:var(--ink-faint); font-size:12px; margin-top:8px"><span class="name">↑↓ to move · Enter to switch · Esc to clear</span></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ===================== 4. Create menu ===================== -->
+    <div class="shot">
+      <div class="cap"><div class="n">4 · Create</div><div class="t">Tombol + di samping filter</div><div class="d">Menggantikan "+" dan "···" lama. Satu baris per item dengan shortcut, tanpa deskripsi. Submodule & LFS hanya muncul jika repo memakainya.</div></div>
+      <aside class="sb">
+        <div class="scroll">
+          <div class="row active"><svg class="i"><use href="#i-changes"/></svg><span class="name">Changes</span><span class="badge">3</span></div>
+          <div class="row"><svg class="i"><use href="#i-history"/></svg><span class="name">History</span></div>
+          <div class="row"><svg class="i"><use href="#i-pr"/></svg><span class="name">Pull requests</span><span class="badge">2</span></div>
+          <div class="gap"></div>
+          <div class="filter">
+            <div class="field"><svg class="i"><use href="#i-search"/></svg><span>Filter refs</span><span class="kbd">/</span></div>
+            <div class="ibtn pressed"><svg class="i"><use href="#i-plus"/></svg></div>
+          </div>
+          <div class="sec open"><svg class="i chev"><use href="#i-chev"/></svg>Branches<span class="count">&nbsp;14</span><span class="grow"></span></div>
+          <div class="row cur"><svg class="i"><use href="#i-head"/></svg><span class="name">main</span><span class="meta ahead">↑2</span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">feat/line-staging</span><span class="meta">↑1 ↓3</span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-001-ci</span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-007-app-window</span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-010-diff-viewer</span></div>
+        </div>
+        <div class="menu" style="top:150px; left:8px; width:224px; min-width:0;">
+          <div class="mi hl"><svg class="i"><use href="#i-branch"/></svg><span>New branch</span><span class="k">Ctrl Shift N</span></div>
+          <div class="mi"><svg class="i"><use href="#i-tag"/></svg><span>New tag</span></div>
+          <div class="mi"><svg class="i"><use href="#i-stash"/></svg><span>Stash changes</span><span class="k">Ctrl Shift S</span></div>
+          <div class="mi"><svg class="i"><use href="#i-folder"/></svg><span>Add worktree</span></div>
+          <div class="sep"></div>
+          <div class="hd">Repository</div>
+          <div class="mi"><svg class="i"><use href="#i-refresh"/></svg><span>Update submodules</span></div>
+          <div class="mi"><svg class="i"><use href="#i-download"/></svg><span>Pull LFS objects</span></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ===================== 5. Other sections ===================== -->
+    <div class="shot">
+      <div class="cap"><div class="n">5 · Section lain</div><div class="t">Remotes, stashes, worktrees, submodules</div><div class="d">Remote dikelompokkan per nama (bukan header "REMOTE · ORIGIN"). Status ditampilkan sebagai pill kecil hanya jika perlu perhatian.</div></div>
+      <aside class="sb">
+        <div class="scroll">
+          <div class="row"><svg class="i"><use href="#i-changes"/></svg><span class="name">Changes</span><span class="badge">3</span></div>
+          <div class="row active"><svg class="i"><use href="#i-history"/></svg><span class="name">History</span></div>
+          <div class="row"><svg class="i"><use href="#i-pr"/></svg><span class="name">Pull requests</span><span class="badge">2</span></div>
+          <div class="gap"></div>
+          <div class="filter">
+            <div class="field"><svg class="i"><use href="#i-search"/></svg><span>Filter refs</span><span class="kbd">/</span></div>
+            <div class="ibtn"><svg class="i"><use href="#i-plus"/></svg></div>
+          </div>
+          <div class="sec"><svg class="i chev"><use href="#i-chev"/></svg>Branches<span class="count">&nbsp;14</span><span class="grow"></span></div>
+          <div class="sec open"><svg class="i chev"><use href="#i-chev"/></svg>Remotes<span class="count">&nbsp;2</span><span class="grow"></span></div>
+          <div class="row" style="padding-left:6px"><svg class="i chev" style="width:12px;height:12px;transform:rotate(90deg);color:var(--ink-faint)"><use href="#i-chev"/></svg><svg class="i"><use href="#i-cloud"/></svg><span class="name">origin</span><span class="meta">12</span></div>
+          <div class="row indent"><span class="name">main</span></div>
+          <div class="row indent"><span class="name">task-014-commit-ui</span></div>
+          <div class="row indent" style="color:var(--ink-faint)"><span class="name">Show 10 more</span></div>
+          <div class="row" style="padding-left:6px"><svg class="i chev" style="width:12px;height:12px;color:var(--ink-faint)"><use href="#i-chev"/></svg><svg class="i"><use href="#i-cloud"/></svg><span class="name">upstream</span><span class="meta">4</span></div>
+          <div class="sec open hover"><svg class="i chev"><use href="#i-chev"/></svg>Stashes<span class="count">&nbsp;2</span><span class="grow"></span><span class="add"><svg class="i"><use href="#i-plus"/></svg></span></div>
+          <div class="row"><svg class="i"><use href="#i-stash"/></svg><span class="name">WIP status-ui spacing</span><span class="meta mono">{0}</span></div>
+          <div class="row"><svg class="i"><use href="#i-stash"/></svg><span class="name">On main: try histogram</span><span class="meta mono">{1}</span></div>
+          <div class="sec open"><svg class="i chev"><use href="#i-chev"/></svg>Worktrees<span class="count">&nbsp;2</span><span class="grow"></span></div>
+          <div class="row cur"><svg class="i"><use href="#i-folder"/></svg><span class="name">invoke-git</span><span class="pill">current</span></div>
+          <div class="row"><svg class="i"><use href="#i-folder"/></svg><span class="name">invoke-git-review</span><span class="meta"><svg class="i" style="width:12px;height:12px;vertical-align:-2px"><use href="#i-lock"/></svg></span></div>
+          <div class="sec open"><svg class="i chev"><use href="#i-chev"/></svg>Submodules<span class="count">&nbsp;2</span><span class="grow"></span></div>
+          <div class="row"><svg class="i"><use href="#i-cube"/></svg><span class="name">vendor/gpui</span></div>
+          <div class="row"><svg class="i"><use href="#i-cube"/></svg><span class="name">vendor/tree-sitter-scss</span><span class="pill warn">dirty</span></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ===================== 6. Truncation / tooltip ===================== -->
+    <div class="shot">
+      <div class="cap"><div class="n">6 · Nama panjang & sempit</div><div class="t">Lebar minimum 200px</div><div class="d">Tidak ada tombol inline, jadi nama dapat ±40px lebih. Nama terpotong menampilkan tooltip penuh + tracking setelah 500ms.</div></div>
+      <aside class="sb" style="width:200px">
+        <div class="scroll">
+          <div class="row"><svg class="i"><use href="#i-changes"/></svg><span class="name">Changes</span><span class="badge">12</span></div>
+          <div class="row active"><svg class="i"><use href="#i-history"/></svg><span class="name">History</span></div>
+          <div class="row"><svg class="i"><use href="#i-pr"/></svg><span class="name">Pull requests</span></div>
+          <div class="gap"></div>
+          <div class="filter">
+            <div class="field"><svg class="i"><use href="#i-search"/></svg><span>Filter refs</span></div>
+            <div class="ibtn"><svg class="i"><use href="#i-plus"/></svg></div>
+          </div>
+          <div class="sec open"><svg class="i chev"><use href="#i-chev"/></svg>Branches<span class="count">&nbsp;14</span><span class="grow"></span></div>
+          <div class="row cur"><svg class="i"><use href="#i-head"/></svg><span class="name">feature/very-long-branch-name-for-review</span><span class="meta ahead">↑12</span></div>
+          <div class="row hover"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-018-graph-renderer-lanes</span><span class="more"><svg class="i"><use href="#i-more"/></svg></span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-019-commit-detail</span></div>
+          <div class="row"><svg class="i"><use href="#i-branch"/></svg><span class="name">task-020-stash-ui</span></div>
+        </div>
+        <div class="tip" style="top:274px; left:28px">task-018-graph-renderer-lanes · ↑0 ↓4</div>
+        <div class="foot">
+          <div class="toast"><svg class="i"><use href="#i-undo"/></svg><span class="name">Undo switch to main</span></div>
+        </div>
+      </aside>
+    </div>
+
+  </div>
+
+  <div class="card tablewrap">
+    <h2>Perubahan per elemen</h2>
+    <table>
+      <thead><tr><th>Elemen</th><th>Sekarang</th><th>Usulan</th></tr></thead>
+      <tbody>
+        <tr><td>Nav view</td><td>3 item, badge di semua state.</td><td>Tetap 3 item. Aktif = <span class="mono">bg-raised</span> + ikon accent. Badge Changes & PR hanya bila &gt; 0.</td></tr>
+        <tr><td>Header refs</td><td>Label "REFS" + search, +, ··· .</td><td>Dihapus. Diganti field <b>Filter refs</b> yang selalu terlihat (shortcut <span class="mono">/</span>) + satu tombol <b>+</b>.</td></tr>
+        <tr><td>Menu buat</td><td>"Create & manage", 2 baris per item, terpotong.</td><td>Menu 1 baris + shortcut, anchor ke kiri sidebar (lebar 224px, tidak terpotong). Submodule/LFS di grup "Repository".</td></tr>
+        <tr><td>Section</td><td>Uppercase "LOCAL", "REMOTE · ORIGIN", …</td><td>Branches / Remotes / Tags / Stashes / Worktrees / Submodules dengan chevron, count faint, dan + saat hover. Section kosong disembunyikan. Branches terbuka default, sisanya diingat per repo.</td></tr>
+        <tr><td>Baris branch</td><td>Dot abu-abu, ↑0 ↓0 selalu, hover = Switch/Rename/Delete.</td><td>Ikon branch netral; HEAD = ikon ring accent + medium. Tracking hanya bila ≠ 0, "gone" warna warning. Hover = tombol ··· saja.</td></tr>
+        <tr><td>Aksi baris</td><td>Tombol teks inline.</td><td>Context menu (··· atau klik kanan): Switch, New branch from here, Rename, Copy name, — , Delete (danger, selalu lewat dialog konfirmasi yang sudah ada).</td></tr>
+        <tr><td>Remotes</td><td>Header per remote, semua branch rata.</td><td>Satu section, subgroup per remote yang bisa dilipat, nama branch tanpa prefix remote.</td></tr>
+        <tr><td>List panjang</td><td>Semua branch dirender.</td><td>Maksimal 10 lalu "Show N more" (filter tetap mencari semua). Opsional, bisa dibuang.</td></tr>
+        <tr><td>Git LFS</td><td>Blok tersendiri di bawah list.</td><td>Hanya di menu + → "Pull LFS objects".</td></tr>
+        <tr><td>Footer</td><td>Path repo (mono) + Reset + Undo.</td><td>Hanya Undo (muncul bila ada). Path pindah ke tooltip nama repo di toolbar; Reset layout ke command palette.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+document.querySelectorAll('.seg button').forEach(function (b) {
+  b.addEventListener('click', function () {
+    document.documentElement.setAttribute('data-theme', b.dataset.t);
+    document.querySelectorAll('.seg button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+  });
+});
+</script>
+</body>
+</html>
