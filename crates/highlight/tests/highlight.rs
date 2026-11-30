@@ -229,129 +229,337 @@ fn spans_in_returns_touching_spans() {
 }
 
 // --- detection ---
+//
+// The spec tables below restate `docs` Part 1 independently of `src/detect.rs`;
+// the proptests use them as the oracle for the contract
+//   detect(p, Some(l), f) = L(l)
+//   detect(p, None,    f) = N(base p) <|> E(base p) <|> S(f)
 
-#[test]
-fn detection_examples() {
-    assert_eq!(detect("a/b.rs", None, None), Some(Language::Rust));
-    assert_eq!(detect("a\\B.RS", None, None), Some(Language::Rust));
-    assert_eq!(detect("x.rs", Some("Python"), None), Some(Language::Python));
-    assert_eq!(detect("x.rs", Some("Ruby"), None), None);
-    assert_eq!(
-        detect("run", None, Some("#!/usr/bin/env python3")),
-        Some(Language::Python)
-    );
-    assert_eq!(
-        detect("run", None, Some("#!/bin/bash -e")),
-        Some(Language::Bash)
-    );
-    assert_eq!(
-        detect("run", None, Some("#!/usr/bin/env -S node --x")),
-        Some(Language::JavaScript)
-    );
-    assert_eq!(detect("run", None, Some("#!/usr/bin/perl")), None);
-    assert_eq!(detect("run", None, Some("# hi")), None);
-    assert_eq!(detect(".bashrc", None, None), Some(Language::Bash));
-    assert_eq!(
-        detect("x.rs", None, Some("#!/bin/sh")),
-        Some(Language::Rust)
-    );
-    assert_eq!(detect("Makefile", None, None), None);
-    assert_eq!(detect(".rs", None, None), None);
-}
+use Language::*;
 
+/// `E`: every extension the spec names.
 const EXTS: &[(&str, Language)] = &[
-    ("rs", Language::Rust),
-    ("ts", Language::TypeScript),
-    ("tsx", Language::Tsx),
-    ("js", Language::JavaScript),
-    ("go", Language::Go),
-    ("java", Language::Java),
-    ("kt", Language::Kotlin),
-    ("py", Language::Python),
-    ("json", Language::Json),
-    ("yml", Language::Yaml),
-    ("toml", Language::Toml),
-    ("md", Language::Markdown),
-    ("html", Language::Html),
-    ("css", Language::Css),
-    ("sql", Language::Sql),
-    ("sh", Language::Bash),
+    ("rs", Rust),
+    ("ts", TypeScript),
+    ("mts", TypeScript),
+    ("cts", TypeScript),
+    ("tsx", Tsx),
+    ("js", JavaScript),
+    ("mjs", JavaScript),
+    ("cjs", JavaScript),
+    ("jsx", JavaScript),
+    ("go", Go),
+    ("java", Java),
+    ("kt", Kotlin),
+    ("kts", Kotlin),
+    ("py", Python),
+    ("pyi", Python),
+    ("pyw", Python),
+    ("bzl", Python),
+    ("bazel", Python),
+    ("json", Json),
+    ("jsonc", Json),
+    ("json5", Json),
+    ("webmanifest", Json),
+    ("ipynb", Json),
+    ("code-workspace", Json),
+    ("arb", Json),
+    ("yaml", Yaml),
+    ("yml", Yaml),
+    ("toml", Toml),
+    ("md", Markdown),
+    ("markdown", Markdown),
+    ("mdx", Markdown),
+    ("mkd", Markdown),
+    ("rmd", Markdown),
+    ("html", Html),
+    ("htm", Html),
+    ("xhtml", Html),
+    ("ejs", Html),
+    ("hbs", Html),
+    ("css", Css),
+    ("less", Css),
+    ("pcss", Css),
+    ("sql", Sql),
+    ("psql", Sql),
+    ("ddl", Sql),
+    ("dml", Sql),
+    ("sh", Bash),
+    ("bash", Bash),
+    ("zsh", Bash),
+    ("ksh", Bash),
+    ("ash", Bash),
+    ("dash", Bash),
+    ("env", Bash),
 ];
 
+/// `N`: (file name, language, matches ignoring ASCII case).
+const NAMES: &[(&str, Language, bool)] = &[
+    (".bashrc", Bash, true),
+    (".bash_profile", Bash, true),
+    (".bash_login", Bash, true),
+    (".bash_logout", Bash, true),
+    (".zshrc", Bash, true),
+    (".zprofile", Bash, true),
+    (".zshenv", Bash, true),
+    (".profile", Bash, true),
+    (".env", Bash, true),
+    ("Cargo.lock", Toml, true),
+    ("Pipfile", Toml, true),
+    ("poetry.lock", Toml, true),
+    ("uv.lock", Toml, true),
+    ("flake.lock", Json, true),
+    (".eslintrc", Json, true),
+    (".prettierrc", Json, true),
+    (".babelrc", Json, true),
+    (".swcrc", Json, true),
+    (".jshintrc", Json, true),
+    (".clang-format", Yaml, true),
+    (".clang-tidy", Yaml, true),
+    ("SConstruct", Python, true),
+    ("SConscript", Python, true),
+    ("BUILD", Python, false),
+    ("WORKSPACE", Python, false),
+    ("BUILD.bazel", Python, false),
+    ("WORKSPACE.bazel", Python, false),
+];
+
+/// `L`: aliases and canonical names, plus names with no grammar.
 const LINGUIST: &[(&str, Option<Language>)] = &[
-    ("Rust", Some(Language::Rust)),
-    ("typescript", Some(Language::TypeScript)),
-    ("TSX", Some(Language::Tsx)),
-    ("JavaScript", Some(Language::JavaScript)),
-    ("Go", Some(Language::Go)),
-    ("Java", Some(Language::Java)),
-    ("Kotlin", Some(Language::Kotlin)),
-    ("Python", Some(Language::Python)),
-    ("JSON", Some(Language::Json)),
-    ("YAML", Some(Language::Yaml)),
-    ("TOML", Some(Language::Toml)),
-    ("Markdown", Some(Language::Markdown)),
-    ("HTML", Some(Language::Html)),
-    ("CSS", Some(Language::Css)),
-    ("SQL", Some(Language::Sql)),
-    ("Shell", Some(Language::Bash)),
+    ("Rust", Some(Rust)),
+    ("rs", Some(Rust)),
+    ("TypeScript", Some(TypeScript)),
+    ("ts", Some(TypeScript)),
+    ("TSX", Some(Tsx)),
+    ("JavaScript", Some(JavaScript)),
+    ("js", Some(JavaScript)),
+    ("Go", Some(Go)),
+    ("Java", Some(Java)),
+    ("Kotlin", Some(Kotlin)),
+    ("kt", Some(Kotlin)),
+    ("Python", Some(Python)),
+    ("py", Some(Python)),
+    ("JSON", Some(Json)),
+    ("JSON with Comments", Some(Json)),
+    ("jsonc", Some(Json)),
+    ("json5", Some(Json)),
+    ("YAML", Some(Yaml)),
+    ("yml", Some(Yaml)),
+    ("TOML", Some(Toml)),
+    ("Markdown", Some(Markdown)),
+    ("md", Some(Markdown)),
+    ("mdx", Some(Markdown)),
+    ("HTML", Some(Html)),
+    ("CSS", Some(Css)),
+    ("SQL", Some(Sql)),
+    ("Shell", Some(Bash)),
+    ("zsh", Some(Bash)),
+    ("shellscript", Some(Bash)),
     ("Ruby", None),
+    ("Text", None),
     ("", None),
 ];
 
 const SHEBANGS: &[(&str, Option<Language>)] = &[
-    ("#!/bin/sh", Some(Language::Bash)),
-    ("#!/usr/bin/env bash", Some(Language::Bash)),
-    ("#!/usr/bin/python3.11", Some(Language::Python)),
-    ("#!/usr/bin/env node", Some(Language::JavaScript)),
+    ("#!/bin/sh", Some(Bash)),
+    ("#!/usr/bin/env bash", Some(Bash)),
+    ("#!/bin/zsh", Some(Bash)),
+    ("#!/usr/bin/env dash", Some(Bash)),
+    ("#!/bin/ksh -e", Some(Bash)),
+    ("#!/bin/ash", Some(Bash)),
+    ("#!/usr/bin/python3.11", Some(Python)),
+    ("#!/usr/bin/env python3.12", Some(Python)),
+    ("#!/usr/bin/env -S uv run --script", Some(Python)),
+    ("#!/usr/bin/env node", Some(JavaScript)),
+    ("#!/usr/bin/env tsx", Some(TypeScript)),
+    ("#!/usr/bin/env ts-node", Some(TypeScript)),
     ("#!/usr/bin/perl", None),
     ("not a shebang", None),
 ];
 
+fn spec_name(base: &str) -> Option<Language> {
+    let lower = base.to_ascii_lowercase();
+    NAMES
+        .iter()
+        .find(|(n, _, ci)| {
+            if *ci {
+                n.to_ascii_lowercase() == lower
+            } else {
+                *n == base
+            }
+        })
+        .map(|r| r.1)
+        .or_else(|| lower.starts_with(".env.").then_some(Bash))
+}
+
+fn spec_ext(base: &str) -> Option<Language> {
+    let (stem, ext) = base.rsplit_once('.')?;
+    if stem.is_empty() {
+        return None;
+    }
+    let ext = ext.to_ascii_lowercase();
+    EXTS.iter().find(|(e, _)| *e == ext).map(|r| r.1)
+}
+
+/// Flip the case of ASCII letters by the bits of `mask`.
+fn mix_case(s: &str, mask: u64) -> String {
+    s.chars()
+        .enumerate()
+        .map(|(i, c)| {
+            if mask >> (i % 64) & 1 == 1 {
+                if c.is_ascii_lowercase() {
+                    c.to_ascii_uppercase()
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// A file name: a table name (case mixed where the spec allows), a
+/// `.env.<x>` name, a stem with a known/junk/no extension, or a dotfile.
+fn base_strategy() -> impl Strategy<Value = String> {
+    let ext = prop_oneof![
+        (0..EXTS.len(), any::<u64>()).prop_map(|(i, m)| mix_case(EXTS[i].0, m)),
+        "[0-9]{1,3}",
+    ];
+    prop_oneof![
+        (0..NAMES.len(), any::<u64>()).prop_map(|(i, m)| {
+            let (n, _, ci) = NAMES[i];
+            if ci { mix_case(n, m) } else { n.to_string() }
+        }),
+        (ext.clone(), any::<u64>()).prop_map(|(e, m)| mix_case(&format!(".env.{e}"), m)),
+        ("[a-z]{1,6}", prop::option::of(ext)).prop_map(|(s, e)| match e {
+            Some(e) => format!("{s}.{e}"),
+            None => s,
+        }),
+        "\\.[a-z]{1,8}",
+    ]
+}
+
+fn dirs_strategy() -> impl Strategy<Value = Vec<String>> {
+    prop::collection::vec("[a-zA-Z0-9_. -]{1,6}", 0..3)
+}
+
+fn join(dirs: &[String], base: &str, sep: char) -> String {
+    let mut path = String::new();
+    for d in dirs {
+        path.push_str(d);
+        path.push(sep);
+    }
+    path.push_str(base);
+    path
+}
+
+#[test]
+fn detection_examples() {
+    assert_eq!(detect("a/b.rs", None, None), Some(Rust));
+    assert_eq!(detect("a\\B.RS", None, None), Some(Rust));
+    assert_eq!(detect("x.rs", Some("Python"), None), Some(Python));
+    assert_eq!(detect("x.rs", Some("Ruby"), None), None);
+    assert_eq!(
+        detect("run", None, Some("#!/usr/bin/env python3")),
+        Some(Python)
+    );
+    assert_eq!(detect("run", None, Some("#!/bin/bash -e")), Some(Bash));
+    assert_eq!(
+        detect("run", None, Some("#!/usr/bin/env -S node --x")),
+        Some(JavaScript)
+    );
+    assert_eq!(detect("run", None, Some("#!/usr/bin/perl")), None);
+    assert_eq!(detect("run", None, Some("# hi")), None);
+    assert_eq!(detect(".bashrc", None, None), Some(Bash));
+    assert_eq!(detect("x.rs", None, Some("#!/bin/sh")), Some(Rust));
+    assert_eq!(detect("Makefile", None, None), None);
+    assert_eq!(detect(".rs", None, None), None);
+    // Name beats extension: `lock` is no extension, `.env.json` is Bash.
+    assert_eq!(detect("a/Cargo.lock", None, None), Some(Toml));
+    assert_eq!(detect("cargo.LOCK", None, None), Some(Toml));
+    assert_eq!(detect(".env.json", None, None), Some(Bash));
+    assert_eq!(detect(".ENV.Local", None, None), Some(Bash));
+    assert_eq!(detect(".zshrc", None, Some("#!/usr/bin/perl")), Some(Bash));
+    // Bazel names are exact: a lowercase `build` is not guessed.
+    assert_eq!(detect("pkg/BUILD", None, None), Some(Python));
+    assert_eq!(detect("pkg/build", None, None), None);
+    assert_eq!(detect("Workspace", None, None), None);
+    assert_eq!(detect("build.bazel", None, None), Some(Python));
+    assert_eq!(detect("x.code-workspace", None, None), Some(Json));
+    assert_eq!(detect("a.scss", Some("Less"), None), None);
+}
+
 proptest! {
-    /// Attribute beats extension beats shebang, for every combination.
+    /// D3 + D4: the linguist name decides alone; otherwise name, then
+    /// extension, then shebang, for every combination.
     #[test]
     fn detection_order(
-        dir in "[a-z/]{0,8}",
-        stem in "[a-z]{1,6}",
-        ext in prop::option::of(0..EXTS.len()),
-        junk_ext in prop::option::of("[0-9]{1,3}"),
+        dirs in dirs_strategy(),
+        base in base_strategy(),
         attr in prop::option::of(0..LINGUIST.len()),
         shebang in prop::option::of(0..SHEBANGS.len()),
     ) {
-        let ext_text = match (ext, &junk_ext) {
-            (Some(i), _) => Some(EXTS[i].0.to_string()),
-            (None, Some(j)) => Some(j.clone()),
-            (None, None) => None,
-        };
-        let path = match &ext_text {
-            Some(e) => format!("{dir}/{stem}.{e}"),
-            None => format!("{dir}/{stem}"),
-        };
+        let path = join(&dirs, &base, '/');
         let first_line = shebang.map(|i| SHEBANGS[i].0);
         let got = detect(&path, attr.map(|i| LINGUIST[i].0), first_line);
 
-        let expected = if let Some(a) = attr {
-            LINGUIST[a].1
-        } else if let Some(i) = ext {
-            Some(EXTS[i].1)
-        } else {
-            shebang.and_then(|i| SHEBANGS[i].1)
+        let expected = match attr {
+            Some(a) => LINGUIST[a].1,
+            None => spec_name(&base)
+                .or_else(|| spec_ext(&base))
+                .or_else(|| shebang.and_then(|i| SHEBANGS[i].1)),
         };
-        prop_assert_eq!(got, expected);
+        prop_assert_eq!(got, expected, "path {:?}", path);
     }
 
-    /// Extension case never matters.
+    /// D5: extension, case-insensitive names and linguist names ignore
+    /// ASCII case; linguist names also ignore surrounding whitespace.
     #[test]
-    fn detection_ignores_extension_case(i in 0..EXTS.len(), upper in any::<bool>()) {
-        let ext = if upper { EXTS[i].0.to_uppercase() } else { EXTS[i].0.to_string() };
-        prop_assert_eq!(detect(&format!("f.{ext}"), None, None), Some(EXTS[i].1));
+    fn detection_ignores_case(
+        e in 0..EXTS.len(),
+        n in 0..NAMES.len(),
+        l in 0..LINGUIST.len(),
+        mask in any::<u64>(),
+        pad in "[ \t]{0,2}",
+        pad2 in "[ \t\n]{0,2}",
+    ) {
+        let ext = mix_case(EXTS[e].0, mask);
+        prop_assert_eq!(detect(&format!("f.{ext}"), None, None), Some(EXTS[e].1));
+
+        let (name, lang, ci) = NAMES[n];
+        if ci {
+            prop_assert_eq!(detect(&mix_case(name, mask), None, None), Some(lang));
+        }
+
+        let alias = format!("{pad}{}{pad2}", mix_case(LINGUIST[l].0, mask));
+        prop_assert_eq!(detect("f", Some(&alias), None), LINGUIST[l].1);
     }
 
-    /// Detection never panics on arbitrary input.
+    /// D6: only the file name counts, whatever the directory separator.
     #[test]
-    fn detection_total(path in "\\PC{0,30}", attr in prop::option::of("\\PC{0,10}"), line in prop::option::of("\\PC{0,30}")) {
-        let _ = detect(&path, attr.as_deref(), line.as_deref());
+    fn detection_ignores_directory(
+        dirs in dirs_strategy(),
+        base in base_strategy(),
+        shebang in prop::option::of(0..SHEBANGS.len()),
+    ) {
+        let line = shebang.map(|i| SHEBANGS[i].0);
+        let bare = detect(&base, None, line);
+        prop_assert_eq!(detect(&join(&dirs, &base, '/'), None, line), bare);
+        prop_assert_eq!(detect(&join(&dirs, &base, '\\'), None, line), bare);
+    }
+
+    /// D1 + D2: detection never panics on arbitrary input (any Unicode,
+    /// either separator, empty) and gives the same answer twice.
+    #[test]
+    fn detection_total(
+        path in prop_oneof!["\\PC{0,30}", "[a-z./\\\\ é]{0,20}"],
+        attr in prop::option::of("\\PC{0,10}"),
+        line in prop::option::of(prop_oneof!["\\PC{0,30}", "#![a-z/ -]{0,20}"]),
+    ) {
+        let a = detect(&path, attr.as_deref(), line.as_deref());
+        let b = detect(&path, attr.as_deref(), line.as_deref());
+        prop_assert_eq!(a, b);
     }
 }
 
