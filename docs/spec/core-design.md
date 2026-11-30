@@ -91,22 +91,53 @@ pub fn step(state: RepoState, event: Event) -> (RepoState, Vec<Command>);
 
 ## Repo state detection
 
-State is read from `.git` in a fixed order, and the first matching rule decides the phase; the same function runs on open and after every watcher event.
+State is read from `.git` in a fixed order, and the first matching rule decides the phase; the same function (`core::detect::detect_phase`) runs on open and after every watcher event. The shell only reads the markers (`Markers`); every decision is the core's.
 
-| Order | Check (paths relative to the git dir) | Result |
+| Order | Check (paths relative to the worktree's own git dir) | Result |
 | --- | --- | --- |
-| 1 | `rebase-merge/` or `rebase-apply/` exists | `Rebasing`; step and total from `msgnum` and `end` (rebase-merge) or `next` and `last` (rebase-apply) |
-| 2 | `MERGE_HEAD` exists | `Merging` |
-| 3 | `CHERRY_PICK_HEAD` exists | `CherryPicking` |
-| 4 | `REVERT_HEAD` exists | `Reverting` |
-| 5 | none of the above | `Clean` (the worktree may still be dirty) |
+| 1 | `rebase-merge/` exists | `Rebasing`; step and total from `msgnum` and `end` |
+| 2 | `rebase-apply/` exists and `rebase-apply/applying` is a file | `Applying` (`git am`); step and total from `next` and `last` |
+| 3 | `rebase-apply/` exists without `applying` | `Rebasing` (`git rebase --apply`, or the moment git created the directory); step and total from `next` and `last` |
+| 4 | `MERGE_HEAD` exists | `Merging` |
+| 5 | `CHERRY_PICK_HEAD` exists | `CherryPicking`, with the sequence from `sequencer/todo` when it parses |
+| 6 | `REVERT_HEAD` exists | `Reverting`, with the sequence from `sequencer/todo` when it parses |
+| 7 | `sequencer/todo` parses and its first command is `pick` | `CherryPicking` with that sequence (the resolution was committed by hand; `--continue` is still pending, as `git status` reports) |
+| 8 | `sequencer/todo` parses and its first command is `revert` | `Reverting` with that sequence |
+| 9 | `BISECT_START` or `BISECT_LOG` exists | `Bisecting` |
+| 10 | none of the above | `Clean` (the worktree may still be dirty) |
+
+- **Counters:** a missing or unreadable `msgnum`/`end`/`next`/`last` reads as 0 (git creates the directory a moment before it writes them).
+- **Sequence:** `sequencer/todo` is split on `\n` (a trailing `\r` is trimmed); blank lines and lines starting with `#` are skipped; every other line must start with `pick`/`p` or `revert`/`r` followed by whitespace or the end of the line, or the whole file is not trusted (no sequence, and rules 7–8 do not fire). The sequence's `remaining` is the number of commands, including the one git is paused on (git keeps it at the top of the todo); zero commands is no sequence. git records no total, so none is shown. A single-commit cherry-pick or revert writes no todo.
+- **Bisect is lowest** because it is a session, not a paused write: a merge or cherry-pick started during a bisect still shows its own phase and conflict flow. `Bisecting` carries no conflicts and has no Continue, Skip or Abort.
 
 - **Head:** `HEAD` holding `ref: refs/heads/x` is a branch; a bare object id is detached; a branch that does not exist yet is unborn.
 - **Conflicts:** files with index stages 1–3, read through gix.
 - **Lock:** `index.lock` present and not created by us → `HeldByOther`; all writes wait and the UI shows "another git process is running".
 - **Worktrees:** resolve the git dir and common dir first (`.git` may be a file pointing elsewhere); in-progress markers live in the worktree's own git dir.
-- **Watcher scope:** watch the worktree (respecting ignore rules) and the git dir; changes inside `objects/` are ignored, changes to `HEAD`, `index`, `refs/`, `packed-refs` and the in-progress markers trigger a read.
+- **Watcher scope:** watch the worktree (respecting ignore rules) and the git dir; changes inside `objects/` are ignored, changes to `HEAD`, `index`, `refs/`, `packed-refs` and the in-progress markers (`MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge/`, `rebase-apply/`, `sequencer/`, `BISECT_START`, `BISECT_LOG`) trigger a read.
 - **Debounce:** coalesce events for 50 ms after the last one, then issue one `ReadState` with the narrowest scope that covers the changes.
+
+## Phase FSM
+
+`Phase` is one enum, so impossible states cannot be built: `Clean`, `Bisecting`, `Merging { conflicts }`, `Rebasing { step, total, conflicts, pause, origin }`, `Applying { step, total, conflicts }`, `CherryPicking { conflicts, sequence }` and `Reverting { conflicts, sequence }`, where `sequence: Option<Sequence>` and `Sequence { remaining: NonZeroU32 }`. Every phase except `Clean` and `Bisecting` carries the index's conflicts untouched.
+
+The conflict flow acts on `Phase::operation()`: `Merge`, `Rebase { step, total }`, `Apply { step, total }`, `CherryPick`, `Revert` (none for `Clean` and `Bisecting`). The step of a rebase or `git am` is part of the identity, so a Continue or Skip meant for patch 2 never lands on patch 3. Skip exists for `Rebase` and `Apply`. The shell runs `git <merge|rebase|am|cherry-pick|revert> <--continue|--skip|--abort>`; rebase and am steps defer cancellation and are re-checked against the step on disk just before git runs.
+
+`Phase::allows_local_writes()` is true for `Clean` and `Bisecting` only. It guards discard, commit, amend, fetch and push; every other write keeps its "phase must be `Clean`" guard, so a bisect refuses them (conservative). The matrix, as `step` decides it:
+
+| Request | Clean | Bisecting | Merging | Rebasing / Applying | CherryPicking / Reverting |
+| --- | --- | --- | --- | --- | --- |
+| Stage / unstage (file, hunk, line) | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Discard (file, hunk, line) | ✓ | ✓ | RepoBusy | RepoBusy | RepoBusy |
+| Commit | ✓ | ✓ | concludes the merge | Rebasing: amend at an edit stop only; Applying: RepoBusy | RepoBusy |
+| Amend | ✓ | ✓ | AmendDuringMerge | Rebasing: edit stop only; Applying: RepoBusy | RepoBusy |
+| Fetch, push | ✓ | ✓ | RepoBusy | RepoBusy | RepoBusy |
+| Pull; branch create, switch, rename, delete; tags (create, delete, push, delete remote); stash save, apply, pop; cherry-pick; revert; reset; interactive rebase and plan edit; PR checkout; worktrees, submodules, LFS; undo | ✓ | RepoBusy | RepoBusy | RepoBusy | RepoBusy |
+| Set upstream; stash drop | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Resolve, continue, abort | NotInProgress | NotInProgress | ✓ | ✓ | ✓ |
+| Skip | NotInProgress | NotInProgress | SkipNotAvailable | ✓ | SkipNotAvailable |
+
+Set upstream and stash drop touch only config and the stash list and were never phase-guarded; that is kept, as is the undo of a stash drop (it only puts the stash back with `git stash store`). A commit made during a bisect gets an undo point, but its undo is refused (RepoBusy) until the bisect ends. The sequence-only cherry-pick and revert (rules 7–8) behave exactly like their head-marker versions. The owning tests are `core::detect` (detection, F1–F6) and `crates/core/tests/phase_guard_props.rs` (this matrix, F7).
 
 ## Shell and command runner
 
