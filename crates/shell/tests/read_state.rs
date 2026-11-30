@@ -529,6 +529,29 @@ fn multi_commit_cherry_pick_counts_what_is_left() {
 }
 
 #[test]
+fn non_utf8_sequencer_todo_still_counts() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("latin1");
+    let [one, two, three] = picks(&repo);
+    repo.git_stops(&["cherry-pick", &one, &two, &three]);
+    // Subjects follow `i18n.commitEncoding`: "café" in ISO-8859-1.
+    let todo = repo.dir.join(".git/sequencer/todo");
+    let mut bytes = format!("pick {two} caf").into_bytes();
+    bytes.push(0xE9);
+    bytes.extend_from_slice(format!("\npick {three} x\n").as_bytes());
+    fs::write(&todo, &bytes).unwrap();
+    assert!(String::from_utf8(fs::read(&todo).unwrap()).is_err());
+    assert_eq!(
+        repo.read().phase,
+        Phase::CherryPicking {
+            conflicts: conflict_paths(&["a.txt"]),
+            sequence: sequence(2),
+        }
+    );
+    repo.git(&["cherry-pick", "--abort"]);
+}
+
+#[test]
 fn multi_commit_revert_counts_what_is_left() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("reverts");

@@ -150,7 +150,11 @@ pub(crate) fn read_markers(git_dir: &Path) -> Markers {
         merge_head: git_dir.join("MERGE_HEAD").exists(),
         cherry_pick_head: git_dir.join("CHERRY_PICK_HEAD").exists(),
         revert_head: git_dir.join("REVERT_HEAD").exists(),
-        sequencer_todo: fs::read_to_string(git_dir.join("sequencer").join("todo")).ok(),
+        // Bytes, not `read_to_string`: subjects follow `i18n.commitEncoding`
+        // and may not be UTF-8, while the verbs core parses are ASCII.
+        sequencer_todo: fs::read(git_dir.join("sequencer").join("todo"))
+            .ok()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
         bisect: git_dir.join("BISECT_START").exists() || git_dir.join("BISECT_LOG").exists(),
     }
 }

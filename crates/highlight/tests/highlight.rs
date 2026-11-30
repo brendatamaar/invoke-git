@@ -649,9 +649,9 @@ proptest! {
     /// either separator, empty) and gives the same answer twice.
     #[test]
     fn detection_total(
-        path in prop_oneof!["\\PC{0,30}", "[a-z./\\\\ é]{0,20}"],
-        attr in prop::option::of("\\PC{0,10}"),
-        line in prop::option::of(prop_oneof!["\\PC{0,30}", "#![a-z/ -]{0,20}"]),
+        path in prop_oneof!["\\PC{0,30}", "[a-z./\\\\ é]{0,20}", "(?s:.){0,20}"],
+        attr in prop::option::of(prop_oneof!["\\PC{0,10}", "(?s:.){0,10}"]),
+        line in prop::option::of(prop_oneof!["\\PC{0,30}", "#![a-z/ -]{0,20}", "(?s:.){0,30}"]),
     ) {
         let a = detect(&path, attr.as_deref(), line.as_deref());
         let b = detect(&path, attr.as_deref(), line.as_deref());

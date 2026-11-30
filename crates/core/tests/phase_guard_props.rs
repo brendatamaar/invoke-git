@@ -137,12 +137,13 @@ enum Request {
     Revert,
     Reset,
     EditRebasePlan,
+    CheckoutPr,
     Continue,
     Skip,
     Abort,
 }
 
-const REQUESTS: [Request; 18] = [
+const REQUESTS: [Request; 19] = [
     Request::Stage,
     Request::Discard,
     Request::Commit,
@@ -158,6 +159,7 @@ const REQUESTS: [Request; 18] = [
     Request::Revert,
     Request::Reset,
     Request::EditRebasePlan,
+    Request::CheckoutPr,
     Request::Continue,
     Request::Skip,
     Request::Abort,
@@ -228,6 +230,11 @@ fn event(request: Request) -> Event {
         Request::EditRebasePlan => Event::RebasePlanEdited(
             RebasePlan::new(hex('c'), vec![(hex('a'), RebaseAction::Pick)]).unwrap(),
         ),
+        Request::CheckoutPr => Event::CheckoutPrRequested {
+            remote: "origin".into(),
+            remote_ref: RefName("refs/pull/1/head".into()),
+            local_branch: "pr-1".into(),
+        },
         Request::Continue => Event::ContinueRequested,
         Request::Skip => Event::SkipRequested,
         Request::Abort => Event::AbortRequested,
@@ -280,7 +287,8 @@ fn matrix(kind: Kind, request: Request) -> Expected {
         | R::CherryPick
         | R::Revert
         | R::Reset
-        | R::EditRebasePlan => {
+        | R::EditRebasePlan
+        | R::CheckoutPr => {
             if kind == K::Clean {
                 NotBusy
             } else {
@@ -312,7 +320,7 @@ fn refusal(state: &RepoState) -> Option<&Refusal> {
 }
 
 proptest! {
-    // 7 phase kinds x 18 requests: enough cases to hit every cell many times.
+    // 7 phase kinds x 19 requests: enough cases to hit every cell many times.
     #![proptest_config(ProptestConfig::with_cases(2048))]
 
     #[test]
