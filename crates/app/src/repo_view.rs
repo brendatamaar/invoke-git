@@ -285,7 +285,8 @@ impl RepoView {
     }
 
     pub fn trigger_fetch(&mut self, cx: &mut Context<Self>) {
-        if let Some(event) = sync::plan(&self.session.read(cx).state).map(|p| p.fetch()) {
+        if let Some(event) = sync::plan(&self.session.read(cx).state).and_then(|plan| plan.fetch())
+        {
             self.deliver(event, cx);
         }
     }
@@ -384,6 +385,15 @@ impl RepoView {
             },
         ];
         let session = self.session.read(cx);
+        let sync_plan = sync::plan(&session.state);
+        items.retain(|item| {
+            (item.action != PaletteAction::Fetch
+                || sync_plan.as_ref().is_some_and(sync::Plan::can_fetch))
+                && (item.action != PaletteAction::Pull
+                    || sync_plan.as_ref().is_some_and(sync::Plan::can_pull))
+                && (item.action != PaletteAction::ReviewAndPush
+                    || sync_plan.as_ref().is_some_and(sync::Plan::can_push))
+        });
         if let Ok(entry) = session.state.undo.top() {
             items.push(PaletteItem {
                 title: format!("Undo: {}", entry.point.label).into(),

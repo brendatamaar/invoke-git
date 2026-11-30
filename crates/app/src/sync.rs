@@ -21,8 +21,8 @@ pub struct Plan {
     pub remote: String,
     pub upstream: Option<RemoteBranch>,
     pub tracking: Option<Tracking>,
-    /// No merge, rebase, cherry-pick or revert is in progress.
-    pub clean: bool,
+    clean: bool,
+    allows_local_writes: bool,
 }
 
 /// `refs/remotes/origin/feature/x` is the branch `feature/x` on `origin`: a
@@ -82,6 +82,7 @@ pub fn plan(state: &RepoState) -> Option<Plan> {
         upstream,
         tracking: configured.map(|upstream| upstream.tracking),
         clean: matches!(disk.phase, Phase::Clean),
+        allows_local_writes: disk.phase.allows_local_writes(),
     })
 }
 
@@ -100,10 +101,14 @@ impl Plan {
         }
     }
 
-    pub fn fetch(&self) -> Event {
-        Event::FetchRequested {
+    pub fn can_fetch(&self) -> bool {
+        self.allows_local_writes
+    }
+
+    pub fn fetch(&self) -> Option<Event> {
+        self.can_fetch().then(|| Event::FetchRequested {
             remote: self.remote.clone(),
-        }
+        })
     }
 
     /// Only with an upstream that exists and with nothing in progress that
@@ -134,7 +139,8 @@ impl Plan {
     /// A branch without an upstream is published; one that has commits the
     /// remote lacks is pushed; one that is level has nothing to push.
     pub fn can_push(&self) -> bool {
-        self.local.is_some()
+        self.allows_local_writes
+            && self.local.is_some()
             && match self.tracking {
                 None | Some(Tracking::Gone) => true,
                 Some(Tracking::Apart { ahead, .. }) => ahead > 0,
@@ -243,7 +249,7 @@ pub fn progress(running: &RunningOp) -> (String, Option<f32>) {
 mod tests {
     use std::collections::BTreeMap;
 
-    use invoke_core::{Lease, Oid, RepoId, Upstream};
+    use invoke_core::{DiskState, IndexId, Lease, Oid, ReadId, RepoId, Upstream};
     use proptest::prelude::*;
 
     use super::*;
@@ -256,7 +262,7 @@ mod tests {
         local: Option<&str>,
         upstream: Option<(&str, Tracking)>,
         extra_refs: &[&str],
-        clean: bool,
+        phase: Phase,
     ) -> Plan {
         let mut refs = RefsSnapshot::default();
         let oid = Oid::from_hex(&"a".repeat(40)).unwrap();
@@ -274,22 +280,30 @@ mod tests {
             );
         }
         refs.upstreams = upstreams;
-        let upstream_ref = refs
-            .upstreams
-            .values()
-            .next()
-            .and_then(|up| split_tracking_ref(&up.name));
-        let tracking = refs.upstreams.values().next().map(|up| up.tracking);
-        Plan {
-            local: local.map(branch),
-            remote: upstream_ref
-                .as_ref()
-                .map(|up| up.remote.clone())
-                .unwrap_or_else(|| default_remote(&refs)),
-            upstream: upstream_ref,
-            tracking,
-            clean,
-        }
+        let mut state = RepoState::new(RepoId {
+            root_commit: None,
+            remote_url: None,
+        });
+        state.snapshot = Snapshot::Read {
+            read: ReadId(1),
+            disk: DiskState {
+                head: match local {
+                    Some(local) => Head::Branch {
+                        name: branch(local),
+                        oid,
+                    },
+                    None => Head::Detached(oid),
+                },
+                phase,
+                index: IndexId::Absent,
+                status: Default::default(),
+                refs,
+                stashes: Vec::new(),
+                lock: LockState::Free,
+                advanced: Default::default(),
+            },
+        };
+        plan(&state).unwrap()
     }
 
     fn apart(ahead: u32, behind: u32) -> Tracking {
@@ -321,7 +335,7 @@ mod tests {
             Some("main"),
             Some(("refs/remotes/upstream/main", apart(2, 1))),
             &[],
-            true,
+            Phase::Clean,
         );
         assert_eq!(plan.remote, "upstream");
         assert!(plan.diverged());
@@ -344,7 +358,12 @@ mod tests {
 
     #[test]
     fn a_branch_without_an_upstream_is_published_and_gets_one() {
-        let plan = plan_with(Some("topic"), None, &["refs/remotes/origin/main"], true);
+        let plan = plan_with(
+            Some("topic"),
+            None,
+            &["refs/remotes/origin/main"],
+            Phase::Clean,
+        );
         assert!(plan.publishes());
         let Some(Event::PushRequested {
             to, set_upstream, ..
@@ -359,7 +378,7 @@ mod tests {
 
     #[test]
     fn the_default_remote_is_origin_or_the_one_in_use() {
-        let refs = |names: &[&str]| plan_with(Some("t"), None, names, true).remote;
+        let refs = |names: &[&str]| plan_with(Some("t"), None, names, Phase::Clean).remote;
         assert_eq!(refs(&[]), "origin");
         assert_eq!(refs(&["refs/remotes/fork/main"]), "fork");
         assert_eq!(
@@ -374,7 +393,7 @@ mod tests {
             Some("main"),
             Some(("refs/remotes/origin/main", apart(0, 3))),
             &[],
-            true,
+            Phase::Clean,
         );
         assert!(!level.can_push());
         assert!(level.push(false).is_none());
@@ -387,7 +406,7 @@ mod tests {
             Some("main"),
             Some(("refs/remotes/origin/main", Tracking::Gone)),
             &[],
-            true,
+            Phase::Clean,
         );
         assert!(gone.can_push() && !gone.can_pull());
         let Some(Event::PushRequested { set_upstream, .. }) = gone.push(false) else {
@@ -398,20 +417,37 @@ mod tests {
 
     #[test]
     fn a_detached_head_can_only_fetch() {
-        let plan = plan_with(None, None, &[], true);
+        let plan = plan_with(None, None, &[], Phase::Clean);
         assert!(!plan.can_push() && !plan.can_pull());
         assert!(plan.push(false).is_none() && plan.pull(PullMode::Merge).is_none());
-        assert!(matches!(plan.fetch(), Event::FetchRequested { .. }));
+        assert!(matches!(plan.fetch(), Some(Event::FetchRequested { .. })));
     }
 
     #[test]
-    fn a_pull_waits_for_a_merge_or_rebase_to_finish() {
+    fn a_bisect_allows_fetch_and_push_but_blocks_pull() {
         let plan = plan_with(
             Some("main"),
-            Some(("refs/remotes/origin/main", apart(0, 1))),
+            Some(("refs/remotes/origin/main", apart(1, 1))),
             &[],
-            false,
+            Phase::Bisecting,
         );
+        assert!(plan.fetch().is_some() && plan.push(false).is_some());
+        assert!(plan.pull(PullMode::Merge).is_none());
+    }
+
+    #[test]
+    fn a_paused_operation_blocks_fetch_push_and_pull() {
+        let plan = plan_with(
+            Some("main"),
+            Some(("refs/remotes/origin/main", apart(1, 1))),
+            &[],
+            Phase::Applying {
+                step: 1,
+                total: 1,
+                conflicts: Default::default(),
+            },
+        );
+        assert!(plan.fetch().is_none() && plan.push(false).is_none());
         assert!(plan.pull(PullMode::Merge).is_none());
     }
 
@@ -504,7 +540,7 @@ mod tests {
                 Some("main"),
                 has_upstream.then_some(("refs/remotes/origin/main", tracking)),
                 &[],
-                clean,
+                if clean { Phase::Clean } else { Phase::Bisecting },
             );
             if let Some(Event::PushRequested { to, set_upstream, .. }) = plan.push(true) {
                 prop_assert!(!to.remote.is_empty() && !to.branch.0.is_empty());

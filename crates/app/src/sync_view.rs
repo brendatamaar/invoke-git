@@ -67,7 +67,7 @@ impl Render for SyncButtons {
         let busy = self.session.read(cx).state.ops.running.is_some();
         let plan = plan_of(&self.session, cx);
         // A paused operation owns the repo: the core refuses these until it ends.
-        if plan.as_ref().is_some_and(|plan| !plan.clean) {
+        if plan.as_ref().is_some_and(|plan| !plan.can_fetch()) {
             return div()
                 .text_style(&TEXT_SMALL, cx)
                 .text_color(hsla(p.ink_muted))
@@ -103,7 +103,7 @@ impl Render for SyncButtons {
             }
         };
         let (fetch, pull, pull_merge, rebase) = (
-            run(&plan, |plan| Some(plan.fetch())),
+            run(&plan, Plan::fetch),
             run(&plan, |plan| plan.pull(PullMode::Merge)),
             run(&plan, |plan| plan.pull(PullMode::Merge)),
             run(&plan, |plan| plan.pull(PullMode::Rebase)),
@@ -429,7 +429,7 @@ impl Render for SyncStrip {
             } else {
                 let (fetch, rebase, force, dismiss) =
                     (cx.entity(), cx.entity(), cx.entity(), cx.entity());
-                let fetch_event = plan.as_ref().map(Plan::fetch);
+                let fetch_event = plan.as_ref().and_then(Plan::fetch);
                 let rebase_event = plan.as_ref().and_then(|plan| plan.pull(PullMode::Rebase));
                 let can_rebase = rebase_event.is_some();
                 let target_name = target
@@ -442,9 +442,11 @@ impl Render for SyncStrip {
                         format!("Push rejected. {target_name} has changed. Fetch to refresh the comparison."),
                     )
                     .action(
-                        Button::new("rejected-fetch", "Fetch").on_click(move |_, _, cx| {
-                            fetch.update(cx, |this, cx| this.send(fetch_event.clone(), cx))
-                        }),
+                        Button::new("rejected-fetch", "Fetch")
+                            .disabled(fetch_event.is_none())
+                            .on_click(move |_, _, cx| {
+                                fetch.update(cx, |this, cx| this.send(fetch_event.clone(), cx))
+                            }),
                     )
                     .action(
                         Button::new("rejected-rebase", "Pull with rebase")

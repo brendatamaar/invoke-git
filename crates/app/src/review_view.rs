@@ -869,7 +869,7 @@ impl ReviewPane {
             return None;
         }
         sync::plan(state)
-            .filter(|plan| plan.behind() == 0 && plan.clean)
+            .filter(|plan| plan.behind() == 0)
             .and_then(|plan| plan.push(false))
     }
 
