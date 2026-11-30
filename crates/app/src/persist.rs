@@ -14,9 +14,18 @@ use crate::paths;
 
 const HEADER: &str = "invoke-git tabs v1";
 const RECENT_HEADER: &str = "invoke-git recent v1";
+const RECENT_HEADER_V2: &str = "invoke-git recent v2";
 
-/// How many recently opened or closed repositories to remember.
+/// How many unpinned recently opened or closed repositories to remember.
 pub const MAX_RECENT: usize = 10;
+
+/// One saved recent repository entry, with pin state and last-opened Unix time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentEntry {
+    pub path: PathBuf,
+    pub pinned: bool,
+    pub last_opened: Option<i64>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Saved {
@@ -91,19 +100,7 @@ pub fn recent_file() -> Option<PathBuf> {
     data_dir().map(|dir| dir.join("recent.txt"))
 }
 
-/// Pure list update: puts `path` first, deduplicating across platform path
-/// spellings, and caps the list at [`MAX_RECENT`].
-pub fn record_recent(recent: &mut Vec<PathBuf>, path: PathBuf) {
-    recent.retain(|existing| !paths::same_repo(existing, &path));
-    recent.insert(0, path);
-    recent.truncate(MAX_RECENT);
-}
-
-/// Removes every entry matching `path` (by platform path rules).
-pub fn remove_recent(recent: &mut Vec<PathBuf>, path: &Path) {
-    recent.retain(|existing| !paths::same_repo(existing, path));
-}
-
+#[cfg(test)]
 pub fn encode_recent(recent: &[PathBuf]) -> String {
     let mut text = format!("{RECENT_HEADER}\n");
     for path in recent.iter().take(MAX_RECENT) {
@@ -139,19 +136,175 @@ pub fn decode_recent(text: &str) -> Vec<PathBuf> {
     recent
 }
 
-pub fn load_recent() -> Vec<PathBuf> {
+/// Pure list update for v2 entries: records `path` with timestamp `now`,
+/// preserving its `pinned` flag if it was already in the list, keeping pinned
+/// entries ordered before unpinned ones, and capping unpinned entries at
+/// [`MAX_RECENT`].
+pub fn record_recent_entry(recent: &mut Vec<RecentEntry>, path: PathBuf, now: i64) {
+    let was_pinned = recent
+        .iter()
+        .find(|existing| paths::same_repo(&existing.path, &path))
+        .is_some_and(|existing| existing.pinned);
+    recent.retain(|existing| !paths::same_repo(&existing.path, &path));
+    let entry = RecentEntry {
+        path,
+        pinned: was_pinned,
+        last_opened: Some(now),
+    };
+    if was_pinned {
+        recent.insert(0, entry);
+    } else {
+        let first_unpinned = recent
+            .iter()
+            .position(|existing| !existing.pinned)
+            .unwrap_or(recent.len());
+        recent.insert(first_unpinned, entry);
+    }
+    trim_unpinned(recent);
+}
+
+/// Toggles the `pinned` flag of the entry at `path` and re-groups pinned
+/// entries before unpinned ones.
+pub fn toggle_pin_recent(recent: &mut Vec<RecentEntry>, path: &Path) -> bool {
+    let Some(pos) = recent
+        .iter()
+        .position(|existing| paths::same_repo(&existing.path, path))
+    else {
+        return false;
+    };
+    let mut entry = recent.remove(pos);
+    entry.pinned = !entry.pinned;
+    if entry.pinned {
+        let insert_at = recent
+            .iter()
+            .position(|existing| !existing.pinned)
+            .unwrap_or(recent.len());
+        recent.insert(insert_at, entry);
+    } else {
+        let first_unpinned = recent
+            .iter()
+            .position(|existing| !existing.pinned)
+            .unwrap_or(recent.len());
+        recent.insert(first_unpinned, entry);
+        trim_unpinned(recent);
+    }
+    true
+}
+
+/// Removes every entry matching `path` (by platform path rules).
+pub fn remove_recent_entry(recent: &mut Vec<RecentEntry>, path: &Path) {
+    recent.retain(|existing| !paths::same_repo(&existing.path, path));
+}
+
+fn trim_unpinned(recent: &mut Vec<RecentEntry>) {
+    let mut unpinned_seen = 0usize;
+    recent.retain(|entry| {
+        if entry.pinned {
+            true
+        } else {
+            unpinned_seen += 1;
+            unpinned_seen <= MAX_RECENT
+        }
+    });
+}
+
+pub fn encode_recent_entries(recent: &[RecentEntry]) -> String {
+    let mut text = format!("{RECENT_HEADER_V2}\n");
+    let mut unpinned_seen = 0usize;
+    for entry in recent {
+        if !entry.pinned {
+            unpinned_seen += 1;
+            if unpinned_seen > MAX_RECENT {
+                continue;
+            }
+        }
+        if let Some(path) = entry
+            .path
+            .to_str()
+            .filter(|p| !p.contains(['\n', '\r', '\t']))
+        {
+            let pin = if entry.pinned { '1' } else { '0' };
+            match entry.last_opened {
+                Some(ts) => text.push_str(&format!("{pin}\t{ts}\t{path}\n")),
+                None => text.push_str(&format!("{pin}\t\t{path}\n")),
+            }
+        }
+    }
+    text
+}
+
+/// Decodes `invoke-git recent v2` entries and migrates legacy `v1` files.
+pub fn decode_recent_entries(text: &str) -> Vec<RecentEntry> {
+    let mut lines = text.lines();
+    match lines.next() {
+        Some(RECENT_HEADER) => decode_recent(text)
+            .into_iter()
+            .map(|path| RecentEntry {
+                path,
+                pinned: false,
+                last_opened: None,
+            })
+            .collect(),
+        Some(RECENT_HEADER_V2) => {
+            let mut entries: Vec<RecentEntry> = Vec::new();
+            for line in lines {
+                let mut parts = line.splitn(3, '\t');
+                let Some(pin_str) = parts.next() else {
+                    continue;
+                };
+                let Some(ts_str) = parts.next() else {
+                    continue;
+                };
+                let Some(path_str) = parts.next() else {
+                    continue;
+                };
+                if path_str.is_empty() {
+                    continue;
+                }
+                let pinned = match pin_str {
+                    "1" => true,
+                    "0" => false,
+                    _ => continue,
+                };
+                let last_opened = if ts_str.is_empty() {
+                    None
+                } else {
+                    ts_str.parse::<i64>().ok()
+                };
+                let path = PathBuf::from(path_str);
+                if !entries
+                    .iter()
+                    .any(|existing| paths::same_repo(&existing.path, &path))
+                {
+                    entries.push(RecentEntry {
+                        path,
+                        pinned,
+                        last_opened,
+                    });
+                }
+            }
+            // Keep pinned entries ahead of unpinned ones.
+            entries.sort_by_key(|entry| !entry.pinned);
+            trim_unpinned(&mut entries);
+            entries
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub fn load_recent_entries() -> Vec<RecentEntry> {
     recent_file()
         .and_then(|file| std::fs::read_to_string(file).ok())
-        .map(|text| decode_recent(&text))
+        .map(|text| decode_recent_entries(&text))
         .unwrap_or_default()
 }
 
-pub fn save_recent(recent: &[PathBuf]) {
+pub fn save_recent_entries(recent: &[RecentEntry]) {
     let Some(file) = recent_file() else { return };
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(file, encode_recent(recent));
+    let _ = std::fs::write(file, encode_recent_entries(recent));
 }
 
 pub fn load() -> Saved {
@@ -255,31 +408,31 @@ mod tests {
 
     #[test]
     fn recent_moves_reopened_to_front_deduplicates_and_caps() {
-        let mut recent: Vec<PathBuf> = Vec::new();
+        let mut recent: Vec<RecentEntry> = Vec::new();
         for i in 0..15 {
-            record_recent(&mut recent, PathBuf::from(format!(r"C:\work\repo-{i}")));
+            record_recent_entry(&mut recent, PathBuf::from(format!(r"C:\work\repo-{i}")), i);
         }
         assert_eq!(recent.len(), MAX_RECENT);
-        assert_eq!(recent[0], PathBuf::from(r"C:\work\repo-14"));
+        assert_eq!(recent[0].path, PathBuf::from(r"C:\work\repo-14"));
 
         // Re-recording an existing entry (with trailing slash) moves it to front.
-        record_recent(&mut recent, PathBuf::from(r"C:\work\repo-10\"));
+        record_recent_entry(&mut recent, PathBuf::from(r"C:\work\repo-10\"), 100);
         assert_eq!(recent.len(), MAX_RECENT);
-        assert_eq!(recent[0], PathBuf::from(r"C:\work\repo-10\"));
+        assert_eq!(recent[0].path, PathBuf::from(r"C:\work\repo-10\"));
         assert_eq!(
             recent
                 .iter()
-                .filter(|p| paths::same_repo(p, Path::new(r"C:\work\repo-10")))
+                .filter(|e| paths::same_repo(&e.path, Path::new(r"C:\work\repo-10")))
                 .count(),
             1
         );
 
-        remove_recent(&mut recent, Path::new(r"C:\work\repo-10"));
+        remove_recent_entry(&mut recent, Path::new(r"C:\work\repo-10"));
         assert_eq!(recent.len(), MAX_RECENT - 1);
         assert!(
             !recent
                 .iter()
-                .any(|p| paths::same_repo(p, Path::new(r"C:\work\repo-10")))
+                .any(|e| paths::same_repo(&e.path, Path::new(r"C:\work\repo-10")))
         );
     }
 
@@ -291,7 +444,78 @@ mod tests {
         assert!(decode_recent("wrong header\nC:\\work\n").is_empty());
     }
 
+    #[test]
+    fn recent_v2_migrates_v1_preserves_pins_and_round_trips() {
+        let v1 = encode_recent(&[PathBuf::from(r"C:\work\one"), PathBuf::from(r"C:\work\two")]);
+        let migrated = decode_recent_entries(&v1);
+        assert_eq!(
+            migrated,
+            vec![
+                RecentEntry {
+                    path: PathBuf::from(r"C:\work\one"),
+                    pinned: false,
+                    last_opened: None,
+                },
+                RecentEntry {
+                    path: PathBuf::from(r"C:\work\two"),
+                    pinned: false,
+                    last_opened: None,
+                },
+            ]
+        );
+
+        let mut list = migrated;
+        assert!(toggle_pin_recent(&mut list, Path::new(r"C:\work\two")));
+        assert!(list[0].pinned);
+        assert_eq!(list[0].path, PathBuf::from(r"C:\work\two"));
+
+        // Re-opening a pinned repo updates its timestamp without unpinning it.
+        record_recent_entry(&mut list, PathBuf::from(r"C:\work\two"), 1_700_000_000);
+        assert!(list[0].pinned);
+        assert_eq!(list[0].last_opened, Some(1_700_000_000));
+
+        // Adding more than MAX_RECENT unpinned entries never evicts pinned ones.
+        for i in 0..(MAX_RECENT + 5) {
+            record_recent_entry(
+                &mut list,
+                PathBuf::from(format!(r"C:\work\extra-{i}")),
+                1_700_000_001 + i as i64,
+            );
+        }
+        assert!(list[0].pinned);
+        assert_eq!(list[0].path, PathBuf::from(r"C:\work\two"));
+        assert_eq!(list.iter().filter(|e| !e.pinned).count(), MAX_RECENT);
+
+        let encoded = encode_recent_entries(&list);
+        assert_eq!(decode_recent_entries(&encoded), list);
+    }
+
     proptest! {
+        #[test]
+        fn recent_v2_decode_never_panics_and_round_trips(
+            ops in proptest::collection::vec(("[a-z]{1,6}", any::<bool>(), 0i64..2_000_000_000), 0..25),
+        ) {
+            let mut entries = Vec::new();
+            for (name, pin, ts) in ops {
+                let path = PathBuf::from(format!("/work/{name}"));
+                record_recent_entry(&mut entries, path.clone(), ts);
+                if pin {
+                    toggle_pin_recent(&mut entries, &path);
+                }
+            }
+            let unpinned = entries.iter().filter(|e| !e.pinned).count();
+            prop_assert!(unpinned <= MAX_RECENT);
+            let mut seen_unpinned = false;
+            for entry in &entries {
+                if !entry.pinned {
+                    seen_unpinned = true;
+                } else {
+                    prop_assert!(!seen_unpinned);
+                }
+            }
+            prop_assert_eq!(decode_recent_entries(&encode_recent_entries(&entries)), entries);
+        }
+
         #[test]
         fn round_trips_any_single_line_paths(
             paths in proptest::collection::vec("[^\r\n]{1,30}", 0..6),
@@ -307,17 +531,17 @@ mod tests {
         fn recent_never_exceeds_cap_or_duplicates(
             names in proptest::collection::vec("[a-z]{1,6}", 0..25),
         ) {
-            let mut recent: Vec<PathBuf> = Vec::new();
-            for name in names {
-                record_recent(&mut recent, PathBuf::from(format!("/work/{name}")));
+            let mut recent: Vec<RecentEntry> = Vec::new();
+            for (i, name) in names.into_iter().enumerate() {
+                record_recent_entry(&mut recent, PathBuf::from(format!("/work/{name}")), i as i64);
                 prop_assert!(recent.len() <= MAX_RECENT);
             }
             for (i, a) in recent.iter().enumerate() {
                 for b in &recent[i + 1..] {
-                    prop_assert!(!paths::same_repo(a, b));
+                    prop_assert!(!paths::same_repo(&a.path, &b.path));
                 }
             }
-            prop_assert_eq!(decode_recent(&encode_recent(&recent)), recent);
+            prop_assert_eq!(decode_recent_entries(&encode_recent_entries(&recent)), recent);
         }
 
         #[test]

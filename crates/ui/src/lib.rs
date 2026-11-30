@@ -66,4 +66,4 @@ pub use tabs::{TabBar, TabItem};
 pub use text::TextStyleExt;
 pub use text_editor::{EditorEvent, TextEditor, bind_keys as bind_editor_keys};
 pub use theme::{ThemeExt, UiTheme, init, set_theme};
-pub use welcome::{RecentRepo, Welcome};
+pub use welcome::{RecentRepo, Welcome, filter_recent_indices, parent_folder_label};

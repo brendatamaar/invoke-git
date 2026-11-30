@@ -2,25 +2,29 @@
 //! screen when git is missing. It owns the tab list and the sessions; every
 //! repo's own state lives in its `RepoSession`.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Render, Styled, Subscription, Window, actions, div, px,
+    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, PathPromptOptions, Render, Styled, Subscription, Window, actions,
+    div, px,
 };
 use invoke_core::Event;
-use shell::{DiscoverError, Discovered, Git, git::SetupError};
+use shell::{DiscoverError, Discovered, Git, RepoProbe, git::SetupError};
 use tokens::{DIALOG, RADIUS_LG, SPACE_4, SPACE_6, SPACE_8, TEXT_BODY, TEXT_DISPLAY, Theme};
 use ui::convert::{hsla, shadows};
 use ui::{
-    Banner, BannerKind, Button, IconName, RecentRepo, Summary, TabBar, TabItem, TextStyleExt,
-    ThemeExt, Welcome, set_theme,
+    Banner, BannerKind, Button, EditorEvent, IconName, RecentRepo, Summary, TabBar, TabItem,
+    TextEditor, TextStyleExt, ThemeExt, Welcome, filter_recent_indices, parent_folder_label,
+    set_theme, time,
 };
 
 use crate::clone_view::{CloneView, CloneViewEvent};
 use crate::command_palette::{CommandPalette, PaletteAction, PaletteEvent, PaletteItem};
 use crate::paths;
-use crate::persist::{self, Saved};
+use crate::persist::{self, RecentEntry, Saved};
 use crate::repo_view::{RepoView, RepoViewEvent};
 use crate::session::RepoSession;
 use crate::setup;
@@ -39,7 +43,8 @@ actions!(
         FocusNext,
         FocusPrev,
         OpenPalette,
-        ToggleSearch
+        ToggleSearch,
+        ToggleSidebar
     ]
 );
 
@@ -54,6 +59,16 @@ fn display_path(path: &std::path::Path) -> String {
     }
 }
 
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn repo_probe_key(path: &Path) -> String {
+    paths::comparable(path, cfg!(any(windows, target_os = "macos")))
+}
+
 /// What the welcome screen says about the last attempt.
 enum Notice {
     /// The folder is not inside a repository: offer `git init` there.
@@ -65,7 +80,11 @@ pub struct Workspace {
     git: Result<Git, SetupError>,
     tabs: Tabs<Entity<RepoView>>,
     active_repo: Option<Entity<RepoView>>,
-    recent: Vec<PathBuf>,
+    recent: Vec<RecentEntry>,
+    recent_probes: HashMap<String, RepoProbe>,
+    probe_generation: u64,
+    welcome_filter: Entity<TextEditor>,
+    welcome_selected: Option<usize>,
     notice: Option<Notice>,
     /// The clone dialog, shown in place of the welcome screen.
     cloning: Option<(Entity<CloneView>, Subscription)>,
@@ -74,6 +93,7 @@ pub struct Workspace {
     pub focus: FocusHandle,
     title: String,
     _palette_sub: Subscription,
+    _welcome_filter_sub: Subscription,
 }
 
 impl Workspace {
@@ -83,11 +103,35 @@ impl Workspace {
             PaletteEvent::Run(action) => this.run_palette_action(action.clone(), cx),
             PaletteEvent::Closed => cx.notify(),
         });
+        let welcome_filter = cx.new(|cx| {
+            TextEditor::new("Filter repositories by name, folder, or branch…", 1, cx)
+                .single_line()
+                .leading_icon(IconName::Search)
+        });
+        let welcome_filter_sub = cx.subscribe(
+            &welcome_filter,
+            |this, editor, event: &EditorEvent, cx| match event {
+                EditorEvent::Changed => {
+                    this.welcome_selected = if editor.read(cx).text().trim().is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    };
+                    this.clamp_welcome_selection(cx);
+                    cx.notify();
+                }
+                EditorEvent::Submit => this.open_selected_welcome(cx),
+            },
+        );
         let mut workspace = Self {
             git: Git::detect_with_fallback(),
             tabs: Tabs::new(),
             active_repo: None,
-            recent: persist::load_recent(),
+            recent: persist::load_recent_entries(),
+            recent_probes: HashMap::new(),
+            probe_generation: 0,
+            welcome_filter,
+            welcome_selected: None,
             notice: None,
             cloning: None,
             palette,
@@ -95,9 +139,51 @@ impl Workspace {
             focus: cx.focus_handle(),
             title: String::new(),
             _palette_sub: palette_sub,
+            _welcome_filter_sub: welcome_filter_sub,
         };
+        workspace.probe_recent(cx);
         workspace.restore(restore, open, cx);
         workspace
+    }
+
+    /// Reads lightweight branch/status summaries for recent repositories in
+    /// the background (lock-free `gix` reads, one after another so startup
+    /// never floods threads).
+    fn probe_recent(&mut self, cx: &mut Context<Self>) {
+        self.probe_generation = self.probe_generation.wrapping_add(1);
+        let generation = self.probe_generation;
+        let targets: Vec<(String, PathBuf)> = self
+            .recent
+            .iter()
+            .map(|entry| (repo_probe_key(&entry.path), entry.path.clone()))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for (key, path) in targets {
+                let probe = cx
+                    .background_executor()
+                    .spawn(async move { shell::probe_repo(&path) })
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if this.probe_generation != generation {
+                            return false;
+                        }
+                        if let Some(probe) = probe {
+                            this.recent_probes.insert(key, probe);
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     fn retry_setup(&mut self, cx: &mut Context<Self>) {
@@ -210,6 +296,7 @@ impl Workspace {
 
     /// Finds the repo that contains `path` and opens it in a tab.
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.welcome_selected = None;
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
@@ -292,8 +379,8 @@ impl Workspace {
             .detach();
             view
         });
-        persist::record_recent(&mut self.recent, workdir);
-        persist::save_recent(&self.recent);
+        persist::record_recent_entry(&mut self.recent, workdir, now_unix());
+        persist::save_recent_entries(&self.recent);
         self.changed(cx);
     }
 
@@ -312,23 +399,38 @@ impl Workspace {
                 .paths
                 .workdir
                 .clone();
-            persist::record_recent(&mut self.recent, workdir);
-            persist::save_recent(&self.recent);
+            persist::record_recent_entry(&mut self.recent, workdir, now_unix());
+            persist::save_recent_entries(&self.recent);
         }
         self.tabs.close(index);
+        if matches!(self.tabs.active(), Active::Welcome) {
+            self.probe_recent(cx);
+        }
         self.changed(cx);
     }
 
     fn open_recent(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(path) = self.recent.get(index).cloned() {
-            self.open_path(path, cx);
+        self.welcome_selected = None;
+        if let Some(entry) = self.recent.get(index) {
+            self.open_path(entry.path.clone(), cx);
+        }
+    }
+
+    fn toggle_pin_recent(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(path) = self.recent.get(index).map(|entry| entry.path.clone())
+            && persist::toggle_pin_recent(&mut self.recent, &path)
+        {
+            persist::save_recent_entries(&self.recent);
+            cx.notify();
         }
     }
 
     fn remove_recent(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(path) = self.recent.get(index).cloned() {
-            persist::remove_recent(&mut self.recent, &path);
-            persist::save_recent(&self.recent);
+        if let Some(path) = self.recent.get(index).map(|entry| entry.path.clone()) {
+            persist::remove_recent_entry(&mut self.recent, &path);
+            self.recent_probes.remove(&repo_probe_key(&path));
+            persist::save_recent_entries(&self.recent);
+            self.clamp_welcome_selection(cx);
             cx.notify();
         }
     }
@@ -336,8 +438,88 @@ impl Workspace {
     fn clear_recent(&mut self, cx: &mut Context<Self>) {
         if !self.recent.is_empty() {
             self.recent.clear();
-            persist::save_recent(&self.recent);
+            self.recent_probes.clear();
+            self.welcome_selected = None;
+            persist::save_recent_entries(&self.recent);
             cx.notify();
+        }
+    }
+
+    fn build_recent_repos(&self, now: i64) -> Vec<RecentRepo> {
+        self.recent
+            .iter()
+            .map(|entry| {
+                let full_path = display_path(&entry.path);
+                let folder = parent_folder_label(&full_path);
+                let probe = self.recent_probes.get(&repo_probe_key(&entry.path));
+                RecentRepo {
+                    title: paths::title(&entry.path).into(),
+                    folder: folder.into(),
+                    path: full_path.into(),
+                    branch: probe.map(|p| p.branch.clone().into()),
+                    ahead: probe.map_or(0, |p| p.ahead),
+                    behind: probe.map_or(0, |p| p.behind),
+                    changed: probe.map_or(0, |p| p.changed),
+                    phase: probe.and_then(|p| p.phase.clone().map(Into::into)),
+                    opened: entry.last_opened.map(|ts| time::relative(now, ts).into()),
+                    pinned: entry.pinned,
+                }
+            })
+            .collect()
+    }
+
+    fn visible_welcome_indices(&self, cx: &gpui::App) -> (Vec<RecentRepo>, Vec<usize>, String) {
+        let items = self.build_recent_repos(now_unix());
+        let query = self.welcome_filter.read(cx).text().to_owned();
+        let visible = filter_recent_indices(&items, &query);
+        (items, visible, query)
+    }
+
+    fn clamp_welcome_selection(&mut self, cx: &gpui::App) {
+        let (_, visible, _) = self.visible_welcome_indices(cx);
+        self.welcome_selected = match self.welcome_selected {
+            Some(_) if visible.is_empty() => None,
+            Some(pos) => Some(pos.min(visible.len() - 1)),
+            None => None,
+        };
+    }
+
+    fn step_welcome(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let (_, visible, _) = self.visible_welcome_indices(cx);
+        if visible.is_empty() {
+            self.welcome_selected = None;
+            return;
+        }
+        let len = visible.len();
+        let next = match self.welcome_selected {
+            None if delta >= 0 => 0,
+            None => len - 1,
+            Some(current) => {
+                (current.min(len - 1) as isize + delta).rem_euclid(len as isize) as usize
+            }
+        };
+        self.welcome_selected = Some(next);
+        cx.notify();
+    }
+
+    fn open_selected_welcome(&mut self, cx: &mut Context<Self>) {
+        let (_, visible, query) = self.visible_welcome_indices(cx);
+        let pos = self
+            .welcome_selected
+            .or_else(|| (!query.trim().is_empty()).then_some(0));
+        if let Some(pos) = pos
+            && let Some(&repo_index) = visible.get(pos)
+        {
+            self.open_recent(repo_index, cx);
+        }
+    }
+
+    fn toggle_pin_selected_welcome(&mut self, cx: &mut Context<Self>) {
+        let (_, visible, _) = self.visible_welcome_indices(cx);
+        if let Some(pos) = self.welcome_selected
+            && let Some(&repo_index) = visible.get(pos)
+        {
+            self.toggle_pin_recent(repo_index, cx);
         }
     }
 
@@ -351,6 +533,8 @@ impl Workspace {
             session.update(cx, |session, cx| {
                 session.deliver(Event::RefreshRequested, cx)
             });
+        } else {
+            self.probe_recent(cx);
         }
     }
 
@@ -372,7 +556,9 @@ impl Workspace {
     }
 
     fn show_welcome(&mut self, cx: &mut Context<Self>) {
+        self.welcome_selected = None;
         self.tabs.show_welcome();
+        self.probe_recent(cx);
         self.changed(cx);
     }
 
@@ -411,6 +597,13 @@ impl Workspace {
         route!(Refresh => refresh);
         route!(NextTab => select_next_tab);
         route!(PreviousTab => select_previous_tab);
+        route!(ToggleSidebar => toggle_sidebar);
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if let Some(repo) = self.tabs.active_item().cloned() {
+            repo.update(cx, |view, cx| view.toggle_sidebar(cx));
+        }
     }
 
     fn window_title(&self, cx: &gpui::App) -> String {
@@ -470,6 +663,13 @@ impl Workspace {
         if let Some((view, _)) = &self.cloning {
             return view.clone().into_any_element();
         }
+        let (items, visible, query) = self.visible_welcome_indices(cx);
+        let selected = self
+            .welcome_selected
+            .filter(|_| !visible.is_empty())
+            .map(|pos| pos.min(visible.len() - 1));
+
+        let (open_ent, remove_ent, pin_ent) = (cx.entity(), cx.entity(), cx.entity());
         let mut welcome = Welcome::new(
             {
                 let this = cx.entity();
@@ -483,24 +683,27 @@ impl Workspace {
         .on_clone({
             let this = cx.entity();
             move |window, cx| this.update(cx, |this, cx| this.start_clone(window, cx))
-        });
-        if !self.recent.is_empty() {
-            let items = self
-                .recent
-                .iter()
-                .map(|path| RecentRepo {
-                    title: paths::title(path).into(),
-                    path: display_path(path).into(),
-                })
-                .collect();
-            let (open_ent, remove_ent, clear_ent) = (cx.entity(), cx.entity(), cx.entity());
-            welcome = welcome.recent(
-                items,
-                move |index, _, cx| open_ent.update(cx, |this, cx| this.open_recent(index, cx)),
-                move |index, _, cx| remove_ent.update(cx, |this, cx| this.remove_recent(index, cx)),
-                move |_, cx| clear_ent.update(cx, |this, cx| this.clear_recent(cx)),
-            );
+        })
+        .recent(
+            items,
+            move |index, _, cx| open_ent.update(cx, |this, cx| this.open_recent(index, cx)),
+            move |index, _, cx| remove_ent.update(cx, |this, cx| this.remove_recent(index, cx)),
+        )
+        .on_toggle_pin(move |index, _, cx| {
+            pin_ent.update(cx, |this, cx| this.toggle_pin_recent(index, cx))
+        })
+        .selection(visible, selected)
+        .filter(self.welcome_filter.clone(), query);
+
+        let pkg_version = env!("CARGO_PKG_VERSION");
+        if pkg_version != "0.0.0" {
+            welcome = welcome.version(format!("v{pkg_version}"));
         }
+        if let Ok(git) = &self.git {
+            let v = git.version();
+            welcome = welcome.git_version(format!("git {}.{}.{}", v.major, v.minor, v.patch));
+        }
+
         match &self.notice {
             Some(Notice::NotARepo(path)) => {
                 let target = path.clone();
@@ -521,7 +724,63 @@ impl Workspace {
             }
             None => {}
         }
-        welcome.into_any_element()
+
+        let key_ent = cx.entity();
+        let filter_entity = self.welcome_filter.clone();
+        let workspace_focus = self.focus.clone();
+        div()
+            .flex()
+            .flex_1()
+            .size_full()
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                let filter_focused = filter_entity.read(cx).focus_handle(cx).is_focused(window);
+                let mods = &event.keystroke.modifiers;
+                match event.keystroke.key.as_str() {
+                    "up" => {
+                        cx.stop_propagation();
+                        key_ent.update(cx, |this, cx| this.step_welcome(-1, cx));
+                    }
+                    "down" => {
+                        cx.stop_propagation();
+                        key_ent.update(cx, |this, cx| this.step_welcome(1, cx));
+                    }
+                    "enter" if !filter_focused => {
+                        cx.stop_propagation();
+                        key_ent.update(cx, |this, cx| this.open_selected_welcome(cx));
+                    }
+                    "/" if !filter_focused && !mods.control && !mods.alt => {
+                        cx.stop_propagation();
+                        filter_entity.update(cx, |ed, cx| ed.focus(window, cx));
+                    }
+                    "p" if !filter_focused && !mods.control && !mods.alt && !mods.platform => {
+                        cx.stop_propagation();
+                        key_ent.update(cx, |this, cx| this.toggle_pin_selected_welcome(cx));
+                    }
+                    "escape" if filter_focused => {
+                        cx.stop_propagation();
+                        if !filter_entity.read(cx).text().is_empty() {
+                            filter_entity.update(cx, |ed, cx| ed.set_text("", cx));
+                        } else {
+                            key_ent.update(cx, |this, cx| {
+                                this.welcome_selected = None;
+                                cx.notify();
+                            });
+                            workspace_focus.focus(window, cx);
+                        }
+                    }
+                    "escape" => {
+                        key_ent.update(cx, |this, cx| {
+                            if this.welcome_selected.is_some() {
+                                this.welcome_selected = None;
+                                cx.notify();
+                            }
+                        });
+                    }
+                    _ => {}
+                }
+            })
+            .child(welcome)
+            .into_any_element()
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -591,13 +850,22 @@ impl Workspace {
                 action: PaletteAction::ToggleTheme,
             },
         ]);
-        for path in &self.recent {
+        for entry in &self.recent {
             items.push(PaletteItem {
-                title: format!("Open recent: {}", paths::title(path)).into(),
-                subtitle: Some(display_path(path).into()),
+                title: format!("Open recent: {}", paths::title(&entry.path)).into(),
+                subtitle: Some(display_path(&entry.path).into()),
                 shortcut: None,
                 icon: IconName::Worktree,
-                action: PaletteAction::OpenRecent(path.clone()),
+                action: PaletteAction::OpenRecent(entry.path.clone()),
+            });
+        }
+        if !self.recent.is_empty() {
+            items.push(PaletteItem {
+                title: "Clear recent repositories".into(),
+                subtitle: Some("Workspace".into()),
+                shortcut: None,
+                icon: IconName::Trash,
+                action: PaletteAction::ClearRecent,
             });
         }
         items
@@ -625,6 +893,7 @@ impl Workspace {
                 }
             }
             PaletteAction::OpenRecent(path) => self.open_path(path, cx),
+            PaletteAction::ClearRecent => self.clear_recent(cx),
             PaletteAction::ShowWorkingTree => {
                 if let Some(repo) = active {
                     repo.update(cx, |view, cx| view.open_working_tree(cx));

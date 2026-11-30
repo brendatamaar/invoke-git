@@ -23,6 +23,7 @@ pub enum PaletteAction {
     InitRepo,
     CloneRepo,
     OpenRecent(PathBuf),
+    ClearRecent,
     ShowWorkingTree,
     ShowHistory,
     ShowPullRequests,

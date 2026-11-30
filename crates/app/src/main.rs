@@ -41,7 +41,7 @@ use gpui::{
 
 use workspace::{
     CloseTab, FocusNext, FocusPrev, InitRepository, NewTab, NextTab, OpenPalette, OpenRepository,
-    PreviousTab, Refresh, ToggleSearch, Workspace,
+    PreviousTab, Refresh, ToggleSearch, ToggleSidebar, Workspace,
 };
 
 fn main() {
@@ -58,6 +58,7 @@ fn main() {
             KeyBinding::new("ctrl-w", CloseTab, None),
             KeyBinding::new("ctrl-k", OpenPalette, None),
             KeyBinding::new("ctrl-f", ToggleSearch, None),
+            KeyBinding::new("ctrl-b", ToggleSidebar, None),
             KeyBinding::new("f5", Refresh, None),
             KeyBinding::new("ctrl-tab", NextTab, None),
             KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
