@@ -2,7 +2,9 @@
 //! is pure (state in, text out); only [`RepoSummary`] draws.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px};
-use invoke_core::{Freshness, Head, LockState, Phase, RebasePause, RepoState, Snapshot, Tracking};
+use invoke_core::{
+    Freshness, Head, LockState, Phase, RebasePause, RepoState, Sequence, Snapshot, Tracking,
+};
 use tokens::{
     SIDEBAR, SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_BODY_MEDIUM, TEXT_SMALL, TOOLBAR,
 };
@@ -45,6 +47,12 @@ fn conflicts_text(unresolved: usize) -> String {
     } else {
         format!(": {}", plural(unresolved, "conflict", "conflicts"))
     }
+}
+
+fn sequence_text(sequence: Option<Sequence>) -> String {
+    sequence.map_or_else(String::new, |sequence| {
+        format!(" ({} left)", sequence.remaining)
+    })
 }
 
 impl Summary {
@@ -94,6 +102,7 @@ impl Summary {
         };
         let phase = match &disk.phase {
             Phase::Clean => None,
+            Phase::Bisecting => Some("Bisecting".to_owned()),
             Phase::Merging { conflicts } => Some(format!(
                 "Merging{}",
                 conflicts_text(conflicts.unresolved_count())
@@ -114,12 +123,28 @@ impl Summary {
                 };
                 Some(format!("Rebasing {step}/{total}{detail}"))
             }
-            Phase::CherryPicking { conflicts } => Some(format!(
-                "Cherry-picking{}",
+            Phase::Applying {
+                step,
+                total,
+                conflicts,
+            } => Some(format!(
+                "Applying patches {step}/{total}{}",
                 conflicts_text(conflicts.unresolved_count())
             )),
-            Phase::Reverting { conflicts } => Some(format!(
-                "Reverting{}",
+            Phase::CherryPicking {
+                conflicts,
+                sequence,
+            } => Some(format!(
+                "Cherry-picking{}{}",
+                sequence_text(*sequence),
+                conflicts_text(conflicts.unresolved_count())
+            )),
+            Phase::Reverting {
+                conflicts,
+                sequence,
+            } => Some(format!(
+                "Reverting{}{}",
+                sequence_text(*sequence),
                 conflicts_text(conflicts.unresolved_count())
             )),
         };
@@ -319,10 +344,11 @@ impl RenderOnce for RepoSummary {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::num::NonZeroU32;
 
     use invoke_core::{
-        BranchName, Conflicts, DiskState, Freshness, IndexId, Oid, ReadId, RefName, RefsSnapshot,
-        RepoId, StatusSnapshot, Upstream,
+        BranchName, ConflictKind, Conflicts, DiskState, Freshness, IndexId, Oid, ReadId, RefName,
+        RefsSnapshot, RepoId, RepoPath, StatusSnapshot, Upstream,
     };
     use proptest::prelude::*;
 
@@ -469,6 +495,59 @@ mod tests {
         ));
         state.reads.freshness = Freshness::Failed { read: ReadId(2) };
         assert!(Summary::of(&state).stale);
+    }
+
+    #[test]
+    fn phase_labels_show_patch_progress_and_remaining_commands() {
+        let conflicts = Conflicts::from_parts(
+            [(RepoPath("file.txt".to_owned()), ConflictKind::BothModified)],
+            [],
+        );
+        let sequence = Some(Sequence {
+            remaining: NonZeroU32::new(2).unwrap(),
+        });
+        for (phase, expected) in [
+            (Phase::Bisecting, "Bisecting"),
+            (
+                Phase::Applying {
+                    step: 2,
+                    total: 3,
+                    conflicts: conflicts.clone(),
+                },
+                "Applying patches 2/3: 1 conflict",
+            ),
+            (
+                Phase::CherryPicking {
+                    conflicts: conflicts.clone(),
+                    sequence,
+                },
+                "Cherry-picking (2 left): 1 conflict",
+            ),
+            (
+                Phase::Reverting {
+                    conflicts: Conflicts::default(),
+                    sequence,
+                },
+                "Reverting (2 left)",
+            ),
+            (
+                Phase::Reverting {
+                    conflicts,
+                    sequence: None,
+                },
+                "Reverting: 1 conflict",
+            ),
+        ] {
+            let state = state_with(disk(
+                Head::Branch {
+                    name: main_branch(),
+                    oid: oid(),
+                },
+                phase,
+                RefsSnapshot::default(),
+            ));
+            assert_eq!(Summary::of(&state).phase.as_deref(), Some(expected));
+        }
     }
 
     proptest! {

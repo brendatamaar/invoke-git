@@ -480,14 +480,18 @@ impl Render for ConflictPane {
                 );
         } else {
             let (abort, skip, cont) = (cx.entity(), cx.entity(), cx.entity());
-            if is_rebase {
-                actions = actions.child(
-                    Button::new("conflict-skip", "Skip this commit")
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| {
+            if operation.can_skip() {
+                let label = if matches!(operation, Operation::Apply { .. }) {
+                    "Skip this patch"
+                } else {
+                    "Skip this commit"
+                };
+                actions =
+                    actions.child(Button::new("conflict-skip", label).disabled(busy).on_click(
+                        move |_, _, cx| {
                             skip.update(cx, |this, cx| this.deliver(Event::SkipRequested, cx))
-                        }),
-                );
+                        },
+                    ));
             }
             let ready = matches!(gate, invoke_core::ContinueGate::Ready);
             actions = actions

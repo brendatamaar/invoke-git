@@ -14,6 +14,7 @@ pub fn operation_name(operation: Operation) -> &'static str {
     match operation {
         Operation::Merge => "merge",
         Operation::Rebase { .. } => "rebase",
+        Operation::Apply { .. } => "git am",
         Operation::CherryPick => "cherry-pick",
         Operation::Revert => "revert",
     }
@@ -24,6 +25,9 @@ pub fn title(operation: Operation, head: &str) -> String {
     match operation {
         Operation::Merge => format!("Merging into {head}"),
         Operation::Rebase { step, total } => format!("Rebasing {head}: step {step} of {total}"),
+        Operation::Apply { step, total } => {
+            format!("Applying patches onto {head}: patch {step} of {total}")
+        }
         Operation::CherryPick => format!("Cherry-picking onto {head}"),
         Operation::Revert => format!("Reverting on {head}"),
     }
@@ -78,6 +82,7 @@ pub fn side_names(operation: Operation, head: &str) -> (String, String) {
     match operation {
         Operation::Merge => (head.to_owned(), "the branch being merged".to_owned()),
         Operation::Rebase { .. } => (head.to_owned(), "the commit being replayed".to_owned()),
+        Operation::Apply { .. } => (head.to_owned(), "the patch being applied".to_owned()),
         Operation::CherryPick => (head.to_owned(), "the picked commit".to_owned()),
         Operation::Revert => (head.to_owned(), "the revert".to_owned()),
     }
@@ -252,6 +257,21 @@ mod tests {
         assert_eq!(lines_text(1), "1 line");
         assert_eq!(lines_text(4), "4 lines");
         assert_eq!(abort_label(Operation::Merge), "Abort merge");
+    }
+
+    #[test]
+    fn patch_application_names_the_patch_and_the_two_sides() {
+        let operation = Operation::Apply { step: 2, total: 3 };
+        assert_eq!(
+            title(operation, "main"),
+            "Applying patches onto main: patch 2 of 3"
+        );
+        assert_eq!(continue_label(operation), "Continue git am");
+        assert_eq!(abort_label(operation), "Abort git am");
+        assert_eq!(
+            side_names(operation, "main"),
+            ("main".to_owned(), "the patch being applied".to_owned())
+        );
     }
 
     #[test]

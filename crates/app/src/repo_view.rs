@@ -1109,17 +1109,10 @@ impl Render for RepoView {
         let summary_reading = summary_state.reading;
         let head_label = summary_state.head.clone();
         let compact_tracking = summary_state.compact_tracking();
-        let phase_warning = summary_state.phase.clone();
+        let phase_text = summary_state.phase;
         let summary_stale = summary_state.stale;
         let watch_error = session.watch_error.clone();
-        let has_rebase_banner = session
-            .state
-            .snapshot
-            .disk()
-            .is_some_and(|disk| matches!(disk.phase, Phase::Rebasing { .. }));
-        let show_phase_banner = !matches!(self.page, Page::Conflicts | Page::Rebase)
-            && !has_rebase_banner
-            && phase_warning.is_some();
+        let disk_phase = session.state.snapshot.disk().map(|disk| &disk.phase);
         let filtering = !self.changes_filter.read(cx).text().trim().is_empty();
         let status_mode = self.status_mode;
         let rows: Vec<TreeRow> = match &session.state.snapshot {
@@ -1281,9 +1274,17 @@ impl Render for RepoView {
 
         let mut banners = div().flex().flex_col().flex_none().gap(px(SPACE_2));
         let mut any = false;
-        if show_phase_banner && let Some(phase) = phase_warning {
-            banners = banners.child(Banner::new(BannerKind::Warning, phase));
-            any = true;
+        if let (Some(phase), Some(text)) = (disk_phase, phase_text) {
+            if *phase == Phase::Bisecting {
+                banners = banners.child(Banner::new(BannerKind::Info, text));
+                any = true;
+            } else if phase.operation().is_some()
+                && !matches!(phase, Phase::Rebasing { .. })
+                && !matches!(self.page, Page::Conflicts | Page::Rebase)
+            {
+                banners = banners.child(Banner::new(BannerKind::Warning, text));
+                any = true;
+            }
         }
         if let Some(error) = watch_error {
             banners = banners.child(Banner::new(
