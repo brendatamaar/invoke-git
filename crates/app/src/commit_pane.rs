@@ -1,26 +1,31 @@
-//! The commit detail of the History page (task 19): what the selected
+//! The commit inspector of the History page (task 19): what the selected
 //! commit says and changed. It reads the commit and the sides of the chosen
 //! file on a background thread; an answer for a commit or file that is no
 //! longer the chosen one is dropped.
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    Styled, Window, div, px,
+    Styled, Subscription, Task, Window, div, px,
 };
 use invoke_core::{Event, FileChange, Head, Oid, RepoPath, Snapshot};
 use shell::InputsError;
 use shell::commit_detail::{Change, CommitDetail as Detail, read_commit, read_commit_sides};
 use shell::history::CommitId;
 use tokens::TEXT_BODY;
-use ui::components::Button;
+use ui::components::{IconName, MenuItem};
 use ui::convert::hsla;
-use ui::time::format_date_time;
+use ui::diff_rows::Layout as DiffLayout;
+use ui::ref_labels::ref_labels;
+use ui::time::{format_date_time, relative};
 use ui::{
-    CommitDetail, CommitFile, CommitInfo, DiffContent, DiffView, TextStyleExt, ThemeExt, diff_view,
+    CommitDetail, CommitFile, CommitInfo, DiffContent, DiffEvent, DiffView, EXPANDED_META_MAX,
+    EXPANDED_META_MIN, EXPANDED_META_W, StageMode, TextStyleExt, ThemeExt, diff_view,
     split_message,
 };
 
-use crate::file_insights::{FileMode, FileVersion, file_actions};
+use crate::file_insights::{FileMode, FileVersion};
 use crate::rebase_view::rebase_target_allowed;
 use crate::session::RepoSession;
 
@@ -30,27 +35,41 @@ impl EventEmitter<InspectFile> for CommitPane {}
 pub struct StartRebase(pub Oid);
 impl EventEmitter<StartRebase> for CommitPane {}
 
-pub(crate) fn rebase_button(
+pub struct ToggleExpand;
+impl EventEmitter<ToggleExpand> for CommitPane {}
+
+pub struct OpenCommit(pub CommitId);
+impl EventEmitter<OpenCommit> for CommitPane {}
+
+pub(crate) fn rebase_menu_item(
     oid: Oid,
     session: &RepoSession,
     on_start: impl Fn(Oid, &mut gpui::App) + 'static,
-) -> Button {
+) -> MenuItem {
     let allowed = matches!(
         &session.state.snapshot,
         Snapshot::Read { disk, .. } if rebase_target_allowed(disk, &oid)
     );
-    let label = format!("Interactive rebase onto {}…", ui::short_hash(oid.as_hex()));
-    Button::new("interactive-rebase-onto", label)
-        .ghost()
-        .disabled(!allowed)
-        .on_click(move |_, _, cx| on_start(oid.clone(), cx))
+    let target = match session.state.snapshot.disk().map(|disk| &disk.head) {
+        Some(Head::Branch { name, .. } | Head::Unborn(name)) => name.0.as_str(),
+        _ => "current branch",
+    };
+    let commit = ui::short_hash(oid.as_hex());
+    MenuItem::new(
+        "interactive-rebase-onto",
+        IconName::Rebase,
+        "Interactive rebase",
+    )
+    .description(format!("Rebase {target} onto {commit}"))
+    .disabled(!allowed)
+    .on_click(move |_, _, cx| on_start(oid.clone(), cx))
 }
 
-pub(crate) fn replay_buttons(
+pub(crate) fn replay_menu_items(
     oid: Oid,
     session: &RepoSession,
     send: impl Fn(Event, &mut gpui::App) + Clone + 'static,
-) -> [Button; 2] {
+) -> [MenuItem; 2] {
     let clean = matches!(
         &session.state.snapshot,
         Snapshot::Read { disk, .. } if disk.phase == invoke_core::Phase::Clean
@@ -63,19 +82,23 @@ pub(crate) fn replay_buttons(
     [
         (
             "cherry-pick-commit",
-            format!("Cherry-pick {commit} onto {target}"),
+            IconName::CherryPick,
+            "Cherry-pick",
+            format!("Apply {commit} onto {target}"),
             Event::CherryPickRequested(oid.clone()),
         ),
         (
             "revert-commit",
-            format!("Revert {commit} on {target}"),
+            IconName::Undo,
+            "Revert",
+            format!("Undo {commit} on {target}"),
             Event::RevertRequested(oid),
         ),
     ]
-    .map(|(id, label, event)| {
+    .map(|(id, icon, label, desc, event)| {
         let send = send.clone();
-        Button::new(id, label)
-            .ghost()
+        MenuItem::new(id, icon, label)
+            .description(desc)
             .disabled(!clean)
             .on_click(move |_, _, cx| send(event.clone(), cx))
     })
@@ -86,7 +109,7 @@ enum Phase {
     Nothing,
     Loading,
     Ready {
-        info: CommitInfo,
+        info: Box<CommitInfo>,
         selected: Option<usize>,
     },
     Failed(String),
@@ -100,6 +123,20 @@ pub struct CommitPane {
     wanted: Option<CommitId>,
     /// Numbers each file load.
     request: u64,
+    expanded: bool,
+    expanded_meta_w: f32,
+    actions_menu_open: bool,
+    files_collapsed: bool,
+    copied_hash: bool,
+    _copy_reset: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn file_change(change: Change) -> FileChange {
@@ -113,6 +150,10 @@ fn file_change(change: Change) -> FileChange {
 
 /// What the panel prints for `detail`.
 pub fn info_of(detail: &Detail) -> CommitInfo {
+    info_of_at(detail, now_seconds())
+}
+
+fn info_of_at(detail: &Detail, now: i64) -> CommitInfo {
     let (subject, body) = split_message(&detail.message);
     CommitInfo {
         hash: detail.id.clone().into(),
@@ -120,7 +161,9 @@ pub fn info_of(detail: &Detail) -> CommitInfo {
         body: body.into(),
         author: detail.author.clone().into(),
         date: format_date_time(detail.seconds, detail.offset).into(),
+        relative_date: relative(now, detail.seconds).into(),
         parents: detail.parents.iter().map(|p| p.clone().into()).collect(),
+        refs: Vec::new(),
         files: detail
             .files
             .iter()
@@ -134,13 +177,85 @@ pub fn info_of(detail: &Detail) -> CommitInfo {
 
 impl CommitPane {
     pub fn new(session: Entity<RepoSession>, cx: &mut Context<Self>) -> Self {
+        let diff = cx.new(|_| DiffView::new().with_file_insights().with_allow_split(false));
+        let diff_sub = cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
+            DiffEvent::Blame => this.inspect_selected_file(FileMode::Blame, cx),
+            DiffEvent::FileHistory => this.inspect_selected_file(FileMode::History, cx),
+            _ => {}
+        });
         Self {
             session,
-            diff: cx.new(|_| DiffView::new()),
+            diff,
             phase: Phase::Nothing,
             wanted: None,
             request: 0,
+            expanded: false,
+            expanded_meta_w: EXPANDED_META_W,
+            actions_menu_open: false,
+            files_collapsed: false,
+            copied_hash: false,
+            _copy_reset: None,
+            _subscriptions: vec![diff_sub],
         }
+    }
+
+    pub fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        if self.expanded != expanded {
+            self.expanded = expanded;
+            self.actions_menu_open = false;
+            self.diff.update(cx, |diff, cx| {
+                diff.set_allow_split(expanded, cx);
+                if expanded {
+                    diff.set_layout(DiffLayout::Split, cx);
+                }
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn reset_expanded_width(&mut self, cx: &mut Context<Self>) {
+        self.expanded_meta_w = EXPANDED_META_W;
+        cx.notify();
+    }
+
+    fn inspect_selected_file(&self, mode: FileMode, cx: &mut Context<Self>) {
+        let Phase::Ready { info, selected } = &self.phase else {
+            return;
+        };
+        let Some(file) = selected.and_then(|ix| info.files.get(ix)) else {
+            return;
+        };
+        let revision = if matches!(file.change, FileChange::Deleted) {
+            let Some(parent) = info.parents.first() else {
+                return;
+            };
+            parent.to_string()
+        } else {
+            info.hash.to_string()
+        };
+        cx.emit(InspectFile(
+            FileVersion {
+                path: file.path.to_string(),
+                revision: Some(revision),
+            },
+            mode,
+        ));
+    }
+
+    fn copy_hash(&mut self, hash: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(hash));
+        self.copied_hash = true;
+        cx.notify();
+        self._copy_reset = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1200))
+                .await;
+            this.update(cx, |pane, cx| {
+                pane.copied_hash = false;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Shows `id` (or nothing).
@@ -150,6 +265,8 @@ impl CommitPane {
         }
         self.wanted = id;
         self.request += 1;
+        self.actions_menu_open = false;
+        self.copied_hash = false;
         let Some(id) = id else {
             self.phase = Phase::Nothing;
             cx.notify();
@@ -174,7 +291,7 @@ impl CommitPane {
                         let info = info_of(&detail);
                         let first = (!info.files.is_empty()).then_some(0);
                         this.phase = Phase::Ready {
-                            info,
+                            info: Box::new(info),
                             selected: first,
                         };
                         match first {
@@ -250,6 +367,7 @@ impl CommitPane {
                     }
                 })
                 .await;
+            let file_path = path.0.clone();
             let texts = this
                 .update(cx, |this, cx| {
                     if this.request != request {
@@ -265,7 +383,14 @@ impl CommitPane {
                         }
                         Err(message) => {
                             this.diff.update(cx, |diff, cx| {
-                                diff.set_content(DiffContent::Message(message.into()), cx)
+                                diff.set_content(
+                                    DiffContent::FileMessage {
+                                        path: file_path.into(),
+                                        text: message.into(),
+                                        mode: StageMode::ReadOnly,
+                                    },
+                                    cx,
+                                )
                             });
                             None
                         }
@@ -312,46 +437,90 @@ impl Render for CommitPane {
             Phase::Loading => message("Reading the commit…".into(), cx),
             Phase::Failed(error) => message(error.clone(), cx),
             Phase::Ready { info, selected } => {
+                let mut info = (**info).clone();
+                if let Some(disk) = self.session.read(cx).state.snapshot.disk() {
+                    let labels = ref_labels(&disk.refs, &disk.head);
+                    info.refs = labels.get(info.hash.as_ref()).cloned().unwrap_or_default();
+                }
+
                 let this = cx.entity();
+                let copy_ent = cx.entity();
+                let expand_ent = cx.entity();
+                let resize_meta_ent = cx.entity();
+                let toggle_menu_ent = cx.entity();
+                let close_menu_ent = cx.entity();
+                let files_ent = cx.entity();
+                let parent_ent = cx.entity();
                 let hash = info.hash.to_string();
                 let session = self.session.clone();
-                let actions = Oid::from_hex(&hash).ok().map(|oid| {
+
+                let menu_actions = Oid::from_hex(&hash).ok().map(|oid| {
                     let rebase_ent = cx.entity();
+                    let replay_ent = cx.entity();
                     let rebase =
-                        rebase_button(oid.clone(), self.session.read(cx), move |id, cx| {
-                            rebase_ent.update(cx, |_, cx| cx.emit(StartRebase(id)));
+                        rebase_menu_item(oid.clone(), self.session.read(cx), move |id, cx| {
+                            rebase_ent.update(cx, |pane, cx| {
+                                pane.actions_menu_open = false;
+                                cx.emit(StartRebase(id));
+                                cx.notify();
+                            });
                         });
-                    replay_buttons(oid, self.session.read(cx), move |event, cx| {
+                    replay_menu_items(oid, self.session.read(cx), move |event, cx| {
+                        replay_ent.update(cx, |pane, cx| {
+                            pane.actions_menu_open = false;
+                            cx.notify();
+                        });
                         session.update(cx, |session, cx| session.deliver(event, cx));
                     })
                     .into_iter()
                     .chain(std::iter::once(rebase))
                 });
-                let file = selected.and_then(|ix| info.files.get(ix)).and_then(|file| {
-                    let revision = if matches!(file.change, FileChange::Deleted) {
-                        info.parents.first()?.to_string()
-                    } else {
-                        hash.clone()
-                    };
-                    Some(FileVersion {
-                        path: file.path.to_string(),
-                        revision: Some(revision),
-                    })
-                });
-                let inspect = cx.entity();
-                let file_buttons = file.map(|file| {
-                    file_actions(move |mode, cx| {
-                        inspect.update(cx, |_, cx| cx.emit(InspectFile(file.clone(), mode)));
-                    })
-                });
+
                 CommitDetail::new(
-                    info.clone(),
+                    info,
                     *selected,
                     move |index, _, cx| this.update(cx, |pane, cx| pane.select_file(index, cx)),
-                    move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(hash.clone())),
+                    move |_, cx| {
+                        copy_ent.update(cx, |pane, cx| pane.copy_hash(hash.clone(), cx));
+                    },
                 )
-                .actions(actions.into_iter().flatten())
-                .actions(file_buttons.into_iter().flatten())
+                .copied_hash(self.copied_hash)
+                .expanded(self.expanded, move |_, cx| {
+                    expand_ent.update(cx, |_, cx| cx.emit(ToggleExpand));
+                })
+                .expanded_meta_width(self.expanded_meta_w, move |w, _, cx| {
+                    resize_meta_ent.update(cx, |pane, cx| {
+                        pane.expanded_meta_w = w.clamp(EXPANDED_META_MIN, EXPANDED_META_MAX);
+                        cx.notify();
+                    });
+                })
+                .actions_menu(
+                    self.actions_menu_open,
+                    move |_, cx| {
+                        toggle_menu_ent.update(cx, |pane, cx| {
+                            pane.actions_menu_open = !pane.actions_menu_open;
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        close_menu_ent.update(cx, |pane, cx| {
+                            pane.actions_menu_open = false;
+                            cx.notify();
+                        });
+                    },
+                    menu_actions.into_iter().flatten(),
+                )
+                .files_collapsed(self.files_collapsed, move |_, cx| {
+                    files_ent.update(cx, |pane, cx| {
+                        pane.files_collapsed = !pane.files_collapsed;
+                        cx.notify();
+                    });
+                })
+                .on_select_parent(move |parent, _, cx| {
+                    if let Ok(id) = CommitId::from_hex(parent.as_bytes()) {
+                        parent_ent.update(cx, |_, cx| cx.emit(OpenCommit(id)));
+                    }
+                })
                 .diff(self.diff.clone())
                 .into_any_element()
             }
@@ -388,10 +557,11 @@ mod tests {
 
     #[test]
     fn the_panel_prints_what_the_commit_says() {
-        let info = info_of(&detail());
+        let info = info_of_at(&detail(), 1_709_608_830 + 600);
         assert_eq!(info.subject.as_ref(), "Fix the thing");
         assert_eq!(info.body.as_ref(), "It was broken.");
         assert_eq!(info.date.as_ref(), "2024-03-05 10:20 +07:00");
+        assert_eq!(info.relative_date.as_ref(), "10m ago");
         assert!(info.is_merge());
         assert_eq!(info.parents.len(), 2);
         assert_eq!(info.files[0].change, FileChange::Added);

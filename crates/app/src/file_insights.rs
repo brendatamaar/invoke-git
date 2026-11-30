@@ -5,6 +5,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     Context, EventEmitter, IntoElement, ParentElement, Render, Styled, Task,
@@ -15,7 +16,7 @@ use shell::history::CommitId;
 use tokens::{SPACE_3, TEXT_BODY_MEDIUM, TEXT_SMALL};
 use ui::blame_view::{BlameData, BlameRow, BlameView, CommitList, CommitListRow};
 use ui::diff_view::file_toolbar;
-use ui::time::format_date_time;
+use ui::time::relative;
 use ui::{Button, Divider, Segmented, TextStyleExt, ThemeExt, convert::hsla};
 
 #[derive(Clone, Copy)]
@@ -34,19 +35,6 @@ pub struct FileVersion {
 pub enum FileInsightsEvent {
     Back,
     Commit(CommitId),
-}
-
-pub fn file_actions(open: impl Fn(FileMode, &mut gpui::App) + Clone + 'static) -> [Button; 2] {
-    [
-        ("file-blame", "Blame", FileMode::Blame),
-        ("file-history", "File history", FileMode::History),
-    ]
-    .map(|(id, label, mode)| {
-        let open = open.clone();
-        Button::new(id, label)
-            .ghost()
-            .on_click(move |_, _, cx| open(mode, cx))
-    })
 }
 
 enum Content {
@@ -92,6 +80,10 @@ impl FileInsights {
         let worker_cancel = cancel.clone();
         let work = cx.background_executor().spawn(async move {
             let FileVersion { path, revision } = file;
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
             match mode {
                 FileMode::Blame => reader
                     .blame_blocking(revision.as_deref(), &path, &worker_cancel)
@@ -101,7 +93,7 @@ impl FileInsights {
                             .map(|line| BlameRow {
                                 commit: line.is_committed().then(|| line.commit.into()),
                                 author: line.author.into(),
-                                date: format_date_time(line.seconds, line.offset).into(),
+                                date: relative(now, line.seconds).into(),
                                 line: line.line,
                                 text: line.text.into(),
                             })
@@ -122,7 +114,7 @@ impl FileInsights {
                                     details: format!(
                                         "{} · {} · {}",
                                         commit.author,
-                                        format_date_time(commit.seconds, commit.offset),
+                                        relative(now, commit.seconds),
                                         commit.path
                                     )
                                     .into(),

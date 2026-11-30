@@ -1,7 +1,11 @@
 //! The commit graph view (backlog task 18): a fixed-height virtualized list
-//! with columns for the graph, subject (with ref labels), author, date and
-//! short hash. Each visible row draws its own slice of the lanes with a
-//! canvas, so the cost depends only on the rows on screen.
+//! with lanes, compact ref labels, subject, author, compact date and short
+//! hash. Each visible row draws its own slice of the lanes with a canvas, so
+//! the cost depends only on the rows on screen.
+//!
+//! When the working tree has uncommitted changes, a dashed virtual "Working
+//! tree" node sits pinned at the top of the graph above `HEAD` and opens the
+//! Changes view when clicked.
 //!
 //! The view holds the lane layout (`graph::Layout`) and renders it; it reads
 //! nothing from disk. Pages of commits arrive with [`GraphView::push_page`];
@@ -21,8 +25,8 @@ use gpui::{
 };
 use graph::{Edge, Layout, Row};
 use tokens::{
-    LANE, RADIUS_SM, ROW_DIFF, ROW_GRAPH, SPACE_1, SPACE_2, SPACE_4, TEXT_BODY, TEXT_CODE_SMALL,
-    TEXT_LABEL, TEXT_SMALL,
+    LANE, RADIUS_SM, ROW_DIFF, ROW_GRAPH, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY,
+    TEXT_CODE_SMALL, TEXT_SMALL,
 };
 
 use crate::convert::hsla;
@@ -37,10 +41,11 @@ use crate::theme::ThemeExt;
 pub const MAX_LANES: u16 = 16;
 const GRAPH_PAD: f32 = SPACE_2;
 const STROKE: f32 = 2.0;
-const DOT_R: f32 = 5.0;
-const AUTHOR_W: f32 = 110.0;
-const DATE_W: f32 = 96.0;
-const HASH_W: f32 = 64.0;
+const DOT_R: f32 = 4.5;
+const AUTHOR_W: f32 = 124.0;
+const DATE_W: f32 = 82.0;
+const HASH_W: f32 = 58.0;
+const REMOTE_PILL_MAX_W: f32 = 124.0;
 /// Rows whose metadata is requested together.
 const CHUNK: usize = 128;
 /// How far beyond the visible rows metadata is requested.
@@ -63,6 +68,38 @@ pub fn lane_x(column: u16) -> f32 {
     GRAPH_PAD + f32::from(column) * LANE + LANE / 2.0
 }
 
+/// Collapses a redundant `origin/<branch>` remote pill when `<branch>` is on
+/// the same commit, returning `(label, synced_with_origin)` pairs for compact
+/// row display. The commit inspector still displays the full list.
+pub fn compact_row_labels(labels: &[RefLabel]) -> Vec<(RefLabel, bool)> {
+    let mut synced_locals: Vec<&str> = Vec::new();
+    for label in labels {
+        if matches!(label.kind, LabelKind::Current | LabelKind::Local)
+            && labels.iter().any(|other| {
+                other.kind == LabelKind::Remote
+                    && other.name.strip_prefix("origin/") == Some(label.name.as_str())
+            })
+        {
+            synced_locals.push(label.name.as_str());
+        }
+    }
+    labels
+        .iter()
+        .filter(|label| {
+            !(label.kind == LabelKind::Remote
+                && label
+                    .name
+                    .strip_prefix("origin/")
+                    .is_some_and(|branch| synced_locals.contains(&branch)))
+        })
+        .map(|label| {
+            let synced = matches!(label.kind, LabelKind::Current | LabelKind::Local)
+                && synced_locals.contains(&label.name.as_str());
+            (label.clone(), synced)
+        })
+        .collect()
+}
+
 /// What a row shows besides its graph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowMeta {
@@ -76,6 +113,8 @@ pub enum GraphEvent {
     NeedMeta(Range<usize>),
     /// The user selected a row.
     Selected(usize),
+    /// The user clicked the dashed "Working tree" node at the top of the graph.
+    OpenWorkingChanges,
     RowMenu {
         row: usize,
         position: Point<Pixels>,
@@ -98,6 +137,7 @@ pub struct GraphView<I> {
     requested: Vec<bool>,
     labels: HashMap<String, Vec<RefLabel>>,
     head: Option<I>,
+    working_changes: usize,
     selected: Option<(usize, I)>,
     pending_selection: Option<I>,
     hover: Option<usize>,
@@ -126,6 +166,7 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
             requested: Vec::new(),
             labels: HashMap::new(),
             head: None,
+            working_changes: 0,
             selected: None,
             pending_selection: None,
             hover: None,
@@ -152,11 +193,24 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
         self.selected.as_ref().map(|(row, id)| (*row, id))
     }
 
+    /// Shows a dashed virtual "Working tree" node above `HEAD` when `count > 0`.
+    pub fn set_working_changes(&mut self, count: usize, cx: &mut Context<Self>) {
+        if self.working_changes != count {
+            self.working_changes = count;
+            cx.notify();
+        }
+    }
+
+    fn working_offset(&self) -> usize {
+        usize::from(self.working_changes > 0)
+    }
+
     /// Starts over (a new repo, or the first load): everything is dropped.
     pub fn begin(&mut self, cx: &mut Context<Self>) {
         *self = Self {
             labels: std::mem::take(&mut self.labels),
             head: self.head,
+            working_changes: self.working_changes,
             scroll: self.scroll.clone(),
             ..Self::new()
         };
@@ -291,21 +345,29 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
 
     fn top_row(&self) -> Option<usize> {
         let top = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
-        (!self.ids.is_empty())
-            .then(|| ((top / ROW_GRAPH).floor().max(0.0) as usize).min(self.ids.len() - 1))
+        let list_row = (top / ROW_GRAPH).floor().max(0.0) as usize;
+        (!self.ids.is_empty()).then(|| {
+            list_row
+                .saturating_sub(self.working_offset())
+                .min(self.ids.len() - 1)
+        })
     }
 
     fn scroll_to_row(&self, row: usize) {
+        let list_row = row + self.working_offset();
         self.scroll
             .0
             .borrow()
             .base_handle
-            .set_offset(point(px(0.), px(-(row as f32) * ROW_GRAPH)));
+            .set_offset(point(px(0.), px(-(list_row as f32) * ROW_GRAPH)));
     }
 
     /// Asks for the metadata of the rows around `range` that nobody asked
     /// for yet.
     fn request_meta(&mut self, range: &Range<usize>, cx: &mut Context<Self>) {
+        if self.ids.is_empty() || range.is_empty() {
+            return;
+        }
         let from = range.start.saturating_sub(AHEAD) / CHUNK;
         let to = ((range.end + AHEAD).min(self.ids.len())).div_ceil(CHUNK);
         for chunk in from..to.min(self.requested.len()) {
@@ -319,33 +381,105 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
         }
     }
 
-    fn render_header(&self, graph_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = cx.palette();
-        let cell = |text: &'static str, width: Option<f32>| {
-            let base = div().flex_none().overflow_hidden();
-            match width {
-                Some(w) => base.w(px(w)),
-                None => base.flex_1().min_w(px(0.)),
-            }
-            .child(text)
+    fn head_column(&self) -> u16 {
+        let Some(head) = self.head else {
+            return 0;
         };
+        self.ids
+            .iter()
+            .position(|id| *id == head)
+            .and_then(|row| self.layout.row(row))
+            .map_or(0, |row| row.column.min(MAX_LANES - 1))
+    }
+
+    fn render_working_row(
+        &self,
+        graph_w: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.palette();
+        let ring = focus::ring_color(cx);
+        let warning = hsla(p.warning);
+        let panel = hsla(p.bg_panel);
+        let hover_fill = hsla(p.bg_hover);
+        let col = self.head_column();
+        let count = self.working_changes;
+        let badge_text = if count == 1 {
+            "1 uncommitted".to_owned()
+        } else {
+            format!("{count} uncommitted")
+        };
+        let this = cx.entity();
+        let row_id = ElementId::from("graph-working-row");
+        let handle = focus::handle(&row_id, window, cx);
+
         div()
+            .id(row_id)
+            .track_focus(&handle)
+            .tab_stop(true)
             .flex()
-            .flex_none()
             .items_center()
             .h(px(ROW_GRAPH))
             .w_full()
             .pl(px(SPACE_2))
-            .pr(px(SPACE_2 + crate::scrollbar::WIDTH))
-            .border_b_1()
-            .border_color(hsla(p.line))
-            .text_style(&TEXT_LABEL, cx)
-            .text_color(hsla(p.ink_muted))
-            .child(cell("GRAPH", Some(graph_w)))
-            .child(cell("SUBJECT", None))
-            .child(cell("AUTHOR", Some(AUTHOR_W)))
-            .child(cell("DATE", Some(DATE_W)))
-            .child(cell("HASH", Some(HASH_W)))
+            .pr(px(SPACE_3))
+            .cursor_pointer()
+            .focus_visible(move |style| focus::ring(style, ring))
+            .hover(move |style| style.bg(hover_fill))
+            .on_click(move |_, _, cx| {
+                this.update(cx, |_, cx| cx.emit(GraphEvent::OpenWorkingChanges));
+            })
+            .child(
+                div().flex_none().relative().w(px(graph_w)).h_full().child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            paint_working_node(window, bounds, col, warning, panel);
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .text_style(&TEXT_BODY, cx)
+                            .text_color(hsla(p.ink_muted))
+                            .child("Working tree"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .h(px(ROW_DIFF - 2.0))
+                            .px(px(SPACE_1 + 2.0))
+                            .rounded(px(RADIUS_SM))
+                            .bg(hsla(p.warning_soft))
+                            .text_style(&TEXT_CODE_SMALL, cx)
+                            .font_weight(FontWeight(500.0))
+                            .text_color(hsla(p.warning))
+                            .child(badge_text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_style(&TEXT_SMALL, cx)
+                    .font_weight(FontWeight(500.0))
+                    .text_color(hsla(p.accent))
+                    .child("Open Changes →"),
+            )
+            .into_any_element()
     }
 
     fn render_rows(
@@ -355,7 +489,11 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        self.request_meta(&range, cx);
+        let offset = self.working_offset();
+        let commit_start = range.start.saturating_sub(offset);
+        let commit_end = range.end.saturating_sub(offset).min(self.ids.len());
+        self.request_meta(&(commit_start..commit_end), cx);
+
         let p = cx.palette();
         let ring = focus::ring_color(cx);
         let lane_colors: [Hsla; 8] = std::array::from_fn(|i| hsla(p.lane(i)));
@@ -363,24 +501,34 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
             .hover
             .and_then(|row| self.layout.row(row))
             .map(|row| row.color);
+        let has_working = self.working_changes > 0;
+        let warning = hsla(p.warning);
         let this = cx.entity();
+
         range
-            .map(|index| {
+            .map(|list_index| {
+                if has_working && list_index == 0 {
+                    return self.render_working_row(graph_w, window, cx);
+                }
+                let index = list_index - offset;
                 let Some(row) = self.layout.row(index).copied() else {
                     return div().h(px(ROW_GRAPH)).into_any_element();
                 };
                 let id = self.ids[index];
                 let is_head = self.head == Some(id);
                 let is_selected = self.selected.as_ref().is_some_and(|(r, _)| *r == index);
+                let is_hovered = self.hover == Some(index);
                 let palette = Paint {
                     lanes: lane_colors,
                     panel: hsla(if is_selected { p.bg_raised } else { p.bg_panel }),
                     accent: hsla(p.accent),
+                    warning,
                 };
                 let dot = Dot {
                     row,
                     head: is_head,
                     selected: is_selected,
+                    dirty_above: has_working && is_head,
                     dim: hover_color,
                 };
                 let edges_in: Vec<Edge> = self.layout.edges_in(&row).to_vec();
@@ -402,7 +550,8 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
                     .items_center()
                     .h(px(ROW_GRAPH))
                     .w_full()
-                    .px(px(SPACE_2))
+                    .pl(px(SPACE_2))
+                    .pr(px(SPACE_3))
                     .cursor_pointer()
                     .focus_visible(move |style| focus::ring(style, ring))
                     .on_click(move |_, _, cx| select.update(cx, |view, cx| view.select(index, cx)))
@@ -433,29 +582,48 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
                     let hover_fill = hsla(p.bg_hover);
                     line.hover(move |style| style.bg(hover_fill))
                 };
-                let merge_ink = if row.merge { p.ink_muted } else { p.ink };
+                let merge_ink = if row.merge && !is_selected {
+                    p.ink_muted
+                } else {
+                    p.ink
+                };
+                let hash_ink = if is_selected || is_hovered {
+                    p.ink_muted
+                } else {
+                    p.ink_faint
+                };
                 line.child(graph_cell(
                     graph_w, palette, dot, edges_in, edges_out, passing, row.width, cx,
                 ))
-                .child(subject_cell(&labels, meta.as_ref(), merge_ink, p, cx))
+                .child(subject_cell(
+                    &labels,
+                    meta.as_ref(),
+                    merge_ink,
+                    is_selected,
+                    p,
+                    cx,
+                ))
                 .child(text_cell(
                     AUTHOR_W,
                     meta.as_ref().map(|m| m.author.clone()),
                     p.ink_muted,
+                    false,
                     cx,
                 ))
                 .child(text_cell(
                     DATE_W,
                     meta.as_ref().map(|m| m.date.clone()),
-                    p.ink_muted,
+                    p.ink_faint,
+                    true,
                     cx,
                 ))
                 .child(
                     div()
                         .flex_none()
                         .w(px(HASH_W))
+                        .text_right()
                         .text_style(&TEXT_CODE_SMALL, cx)
-                        .text_color(hsla(p.ink_faint))
+                        .text_color(hsla(hash_ink))
                         .child(key[..key.len().min(7)].to_owned()),
                 )
                 .into_any_element()
@@ -469,6 +637,7 @@ struct Paint {
     lanes: [Hsla; 8],
     panel: Hsla,
     accent: Hsla,
+    warning: Hsla,
 }
 
 #[derive(Clone, Copy)]
@@ -476,8 +645,51 @@ struct Dot {
     row: Row,
     head: bool,
     selected: bool,
+    /// When the virtual working-tree node sits above HEAD, draw a dashed
+    /// connector from the top of this row into HEAD's dot.
+    dirty_above: bool,
     /// When a row is hovered, lanes of other colours fade.
     dim: Option<u8>,
+}
+
+fn paint_dashed_vline(window: &mut Window, x: Pixels, from: Pixels, to: Pixels, color: Hsla) {
+    let mut y = f32::from(from);
+    let end = f32::from(to);
+    while y < end {
+        let seg_end = (y + 2.5).min(end);
+        let origin = point(x - px(STROKE / 2.0), px(y));
+        window.paint_quad(fill(
+            Bounds::new(origin, size(px(STROKE), px(seg_end - y))),
+            color,
+        ));
+        y += 5.0;
+    }
+}
+
+fn paint_working_node(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    col: u16,
+    warning: Hsla,
+    panel: Hsla,
+) {
+    let cx = bounds.origin.x + px(lane_x(col));
+    let top = bounds.origin.y;
+    let mid = top + px(ROW_GRAPH / 2.0);
+    let bottom = top + px(ROW_GRAPH);
+    paint_dashed_vline(window, cx, mid + px(DOT_R), bottom, warning.opacity(0.85));
+    let dot_bounds = Bounds::new(
+        point(cx - px(DOT_R), mid - px(DOT_R)),
+        size(px(DOT_R * 2.0), px(DOT_R * 2.0)),
+    );
+    window.paint_quad(quad(
+        dot_bounds,
+        Corners::all(px(DOT_R)),
+        panel,
+        Edges::all(px(1.5)),
+        warning,
+        BorderStyle::Dashed,
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -563,6 +775,15 @@ fn paint_lanes(
             vline(window, col, top, bottom, c);
         }
     }
+    if dot.dirty_above && drawn(row.column) {
+        paint_dashed_vline(
+            window,
+            x(row.column),
+            top,
+            mid - px(DOT_R),
+            paint.warning.opacity(0.85),
+        );
+    }
     for edge in edges_in {
         if !drawn(edge.column) {
             continue;
@@ -630,28 +851,44 @@ fn paint_lanes(
     ));
 }
 
-fn text_cell(width: f32, text: Option<SharedString>, ink: tokens::Rgba, cx: &gpui::App) -> Div {
-    div()
+fn text_cell(
+    width: f32,
+    text: Option<SharedString>,
+    ink: tokens::Rgba,
+    right: bool,
+    cx: &gpui::App,
+) -> Div {
+    let mut cell = div()
         .flex_none()
         .w(px(width))
-        .pr(px(SPACE_2))
+        .pl(px(SPACE_2))
         .truncate()
         .text_style(&TEXT_SMALL, cx)
-        .text_color(hsla(ink))
-        .child(text.unwrap_or_default())
+        .text_color(hsla(ink));
+    if right {
+        cell = cell.text_right();
+    }
+    cell.child(text.unwrap_or_default())
 }
 
-fn label_pill(label: &RefLabel, p: &tokens::Palette, cx: &gpui::App) -> Div {
+pub(crate) fn ref_label_pill(
+    label: &RefLabel,
+    synced: bool,
+    cap_remote: bool,
+    p: &tokens::Palette,
+    cx: &gpui::App,
+) -> Div {
     let base = div()
         .flex_none()
         .flex()
         .items_center()
-        .h(px(ROW_DIFF))
-        .px(px(SPACE_2))
+        .gap(px(SPACE_1))
+        .h(px(ROW_DIFF - 2.0))
+        .px(px(SPACE_1 + 2.0))
         .rounded(px(RADIUS_SM))
         .text_style(&TEXT_SMALL, cx);
     let line = hsla(p.line);
-    match label.kind {
+    let mut pill = match label.kind {
         LabelKind::Current => base
             .bg(hsla(p.accent_soft))
             .text_color(hsla(p.accent))
@@ -662,60 +899,81 @@ fn label_pill(label: &RefLabel, p: &tokens::Palette, cx: &gpui::App) -> Div {
             .border_1()
             .border_color(line)
             .font_weight(FontWeight(500.0)),
-        LabelKind::Remote => base
-            .text_color(hsla(p.ink_muted))
-            .border_1()
-            .border_color(line),
+        LabelKind::Remote => {
+            let remote = base
+                .text_color(hsla(p.ink_muted))
+                .border_1()
+                .border_color(line);
+            if cap_remote {
+                remote.max_w(px(REMOTE_PILL_MAX_W)).overflow_hidden()
+            } else {
+                remote
+            }
+        }
         LabelKind::Tag => base
             .text_color(hsla(p.ink_muted))
             .border_1()
             .border_dashed()
             .border_color(hsla(p.line_control)),
+    };
+    pill = pill.child(div().min_w(px(0.)).truncate().child(label.name.clone()));
+    if synced {
+        pill = pill.child(div().flex_none().size(px(4.5)).rounded_full().bg(hsla(
+            if label.kind == LabelKind::Current {
+                p.accent
+            } else {
+                p.ink_muted
+            },
+        )));
     }
-    .child(label.name.clone())
+    pill
 }
 
 fn subject_cell(
     labels: &[RefLabel],
     meta: Option<&RowMeta>,
     ink: tokens::Rgba,
+    selected: bool,
     p: &tokens::Palette,
     cx: &gpui::App,
 ) -> Div {
+    let compact = compact_row_labels(labels);
     let mut cell = div()
         .flex()
         .flex_1()
         .min_w(px(0.))
         .items_center()
-        .gap(px(SPACE_1))
+        .gap(px(SPACE_1 + 1.0))
         .overflow_hidden()
         .text_style(&TEXT_BODY, cx);
-    for label in labels.iter().take(MAX_LABELS) {
-        cell = cell.child(label_pill(label, p, cx));
+    for (label, synced) in compact.iter().take(MAX_LABELS) {
+        cell = cell.child(ref_label_pill(label, *synced, true, p, cx));
     }
-    if labels.len() > MAX_LABELS {
+    if compact.len() > MAX_LABELS {
         cell = cell.child(
             div()
                 .flex_none()
                 .text_style(&TEXT_SMALL, cx)
                 .text_color(hsla(p.ink_muted))
-                .child(format!("+{}", labels.len() - MAX_LABELS)),
+                .child(format!("+{}", compact.len() - MAX_LABELS)),
         );
     }
-    cell.child(
-        div()
-            .flex_1()
-            .min_w(px(0.))
-            .truncate()
-            .text_color(hsla(ink))
-            .child(meta.map(|m| m.subject.clone()).unwrap_or_default()),
-    )
+    let mut subject = div()
+        .flex_1()
+        .min_w(px(0.))
+        .truncate()
+        .text_color(hsla(ink));
+    if selected {
+        subject = subject.font_weight(FontWeight(500.0));
+    }
+    cell.child(subject.child(meta.map(|m| m.subject.clone()).unwrap_or_default()))
 }
 
 impl<I: Copy + Eq + Display + 'static> Render for GraphView<I> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let graph_w = graph_width(self.max_width.max(1));
+        let total_rows = self.ids.len() + self.working_offset();
         let body: AnyElement = match &self.status {
             Status::Loading => message("Reading the history…", cx),
             Status::Empty => message("No commits yet", cx),
@@ -723,7 +981,7 @@ impl<I: Copy + Eq + Display + 'static> Render for GraphView<I> {
             Status::Ready => {
                 let list = uniform_list(
                     "graph-rows",
-                    self.ids.len(),
+                    total_rows,
                     cx.processor(move |this, range, window, cx| {
                         this.render_rows(range, graph_w, window, cx)
                     }),
@@ -735,11 +993,12 @@ impl<I: Copy + Eq + Display + 'static> Render for GraphView<I> {
                     .flex()
                     .flex_1()
                     .min_h(px(0.))
+                    .pt(px(SPACE_1))
                     .child(list)
                     .child(Scrollbar::new(
                         "graph-scrollbar",
                         self.scroll.clone(),
-                        self.ids.len(),
+                        total_rows,
                         ROW_GRAPH,
                     ))
                     .into_any_element()
@@ -750,7 +1009,6 @@ impl<I: Copy + Eq + Display + 'static> Render for GraphView<I> {
             .flex_col()
             .size_full()
             .bg(hsla(p.bg_panel))
-            .child(self.render_header(graph_w, cx))
             .child(body)
     }
 }
@@ -770,6 +1028,8 @@ fn message(text: impl Into<SharedString>, cx: &gpui::App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     #[test]
@@ -785,5 +1045,73 @@ mod tests {
     fn lanes_are_one_lane_width_apart() {
         assert_eq!(lane_x(1) - lane_x(0), LANE);
         assert_eq!(lane_x(0), GRAPH_PAD + LANE / 2.0);
+    }
+
+    #[test]
+    fn compact_labels_fold_matching_origin_into_local_branch() {
+        let labels = vec![
+            RefLabel {
+                name: "main".into(),
+                kind: LabelKind::Current,
+            },
+            RefLabel {
+                name: "origin/main".into(),
+                kind: LabelKind::Remote,
+            },
+            RefLabel {
+                name: "origin/other".into(),
+                kind: LabelKind::Remote,
+            },
+            RefLabel {
+                name: "v1.0".into(),
+                kind: LabelKind::Tag,
+            },
+        ];
+        let compact = compact_row_labels(&labels);
+        assert_eq!(compact.len(), 3);
+        assert_eq!(compact[0].0.name, "main");
+        assert!(compact[0].1);
+        assert_eq!(compact[1].0.name, "origin/other");
+        assert!(!compact[1].1);
+        assert_eq!(compact[2].0.name, "v1.0");
+        assert!(!compact[2].1);
+    }
+
+    proptest! {
+        #[test]
+        fn compact_labels_never_grows_and_preserves_every_local_and_tag(
+            locals in prop::collection::vec("[a-z]{1,8}", 0..4),
+            remotes in prop::collection::vec("[a-z]{1,8}", 0..4),
+            tags in prop::collection::vec("v[0-9]{1,3}", 0..3),
+        ) {
+            let mut labels = Vec::new();
+            for (ix, name) in locals.iter().enumerate() {
+                labels.push(RefLabel {
+                    name: name.clone(),
+                    kind: if ix == 0 { LabelKind::Current } else { LabelKind::Local },
+                });
+            }
+            for name in &remotes {
+                labels.push(RefLabel {
+                    name: format!("origin/{name}"),
+                    kind: LabelKind::Remote,
+                });
+            }
+            for name in &tags {
+                labels.push(RefLabel {
+                    name: name.clone(),
+                    kind: LabelKind::Tag,
+                });
+            }
+            let compact = compact_row_labels(&labels);
+            prop_assert!(compact.len() <= labels.len());
+            let kept_locals = compact
+                .iter()
+                .filter(|(l, _)| matches!(l.kind, LabelKind::Current | LabelKind::Local))
+                .count();
+            let kept_tags = compact.iter().filter(|(l, _)| l.kind == LabelKind::Tag).count();
+            prop_assert_eq!(kept_locals, locals.len());
+            prop_assert_eq!(kept_tags, tags.len());
+        }
     }
 }

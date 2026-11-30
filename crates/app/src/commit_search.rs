@@ -4,11 +4,12 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, Styled, Task, UniformListScrollHandle, Window, deferred, div, px,
+    AppContext, Context, ElementId, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Task,
+    UniformListScrollHandle, Window, div, px,
 };
 use invoke_core::search::{QueryError, SearchField, SearchQuery};
 use shell::{
@@ -16,10 +17,10 @@ use shell::{
     history::{CommitId, read_meta},
     search::{SearchEvent, search},
 };
-use tokens::{RADIUS_LG, ROW_DIFF, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_8, TEXT_SMALL};
+use tokens::{RADIUS_SM, ROW_DIFF, ROW_LIST, SPACE_1, SPACE_2, SPACE_3, TEXT_SMALL};
 use ui::blame_view::{CommitList, CommitListRow};
-use ui::convert::{hsla, shadows};
-use ui::time::format_date_time;
+use ui::convert::hsla;
+use ui::time::relative;
 use ui::{Button, EditorEvent, Icon, IconName, TextEditor, TextStyleExt, ThemeExt};
 
 const FIELDS: [(SearchField, &str); 4] = [
@@ -48,7 +49,6 @@ pub struct CommitSearch {
     editor: Entity<TextEditor>,
     field: usize,
     open: bool,
-    field_menu_open: bool,
     visible: bool,
     status: Status,
     scanned: usize,
@@ -62,7 +62,11 @@ impl EventEmitter<CommitSelected> for CommitSearch {}
 
 impl CommitSearch {
     pub fn new(paths: RepoPaths, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| TextEditor::new("Search commits…", 1, cx).single_line());
+        let editor = cx.new(|cx| {
+            TextEditor::new("Filter commits…", 1, cx)
+                .single_line()
+                .subtle()
+        });
         cx.subscribe(&editor, |this, _, _: &EditorEvent, cx| this.refresh(cx))
             .detach();
         Self {
@@ -70,7 +74,6 @@ impl CommitSearch {
             editor,
             field: 0,
             open: false,
-            field_menu_open: false,
             visible: false,
             status: Status::Empty,
             scanned: 0,
@@ -87,7 +90,6 @@ impl CommitSearch {
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = true;
-        self.field_menu_open = false;
         self.editor.update(cx, |ed, cx| ed.focus(window, cx));
         self.refresh(cx);
     }
@@ -97,7 +99,6 @@ impl CommitSearch {
             return;
         }
         self.open = false;
-        self.field_menu_open = false;
         self.stop();
         self.editor.update(cx, |ed, cx| ed.set_text("", cx));
         self.rows = Arc::from([]);
@@ -239,6 +240,10 @@ fn result_rows(paths: &RepoPaths, ids: &[CommitId]) -> Vec<CommitListRow> {
         return Vec::new();
     }
     let metadata = read_meta(paths, ids).unwrap_or_default();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     ids.iter()
         .enumerate()
         .map(|(ix, id)| {
@@ -250,12 +255,7 @@ fn result_rows(paths: &RepoPaths, ids: &[CommitId]) -> Vec<CommitListRow> {
                     |meta| meta.subject.clone().into(),
                 ),
                 details: meta.map_or_else(gpui::SharedString::default, |meta| {
-                    format!(
-                        "{} · {}",
-                        meta.author,
-                        format_date_time(meta.seconds, meta.offset)
-                    )
-                    .into()
+                    format!("{} · {}", meta.author, relative(now, meta.seconds)).into()
                 }),
             }
         })
@@ -274,61 +274,71 @@ impl Render for CommitSearch {
             return div().into_any_element();
         }
         let p = cx.palette();
-        let toggle_field = cx.entity();
-        let close_field = cx.entity();
+        let hover_bg = hsla(p.bg_hover);
+        let hover_ink = hsla(p.ink);
         let close_btn = cx.entity();
         let key_close = cx.entity();
         let cancel = cx.entity();
         let pick_commit = cx.entity();
         let rows = self.rows.len();
 
-        let field_popover = self.field_menu_open.then(|| {
-            let mut menu = div()
-                .id("commit-search-field-popover")
-                .occlude()
-                .absolute()
-                .top(px(ROW_DIFF + SPACE_1))
-                .right(px(0.))
+        let mut field_pills = div().flex().flex_wrap().items_center().gap(px(SPACE_1));
+        for (index, (_, label)) in FIELDS.iter().enumerate() {
+            let active = index == self.field;
+            let pick = cx.entity();
+            let mut pill = div()
+                .id(ElementId::from(("commit-search-field", index)))
                 .flex()
-                .flex_col()
-                .min_w(px(SIDEBAR - SPACE_8 * 3.0))
-                .gap(px(SPACE_1 / 2.0))
-                .p(px(SPACE_1))
-                .rounded(px(RADIUS_LG))
-                .border_1()
-                .border_color(hsla(p.line))
-                .bg(hsla(p.bg_raised))
-                .shadow(shadows(p.shadow_overlay))
-                .on_mouse_down_out(move |_, _, cx| {
-                    cx.stop_propagation();
-                    close_field.update(cx, |this, cx| {
-                        this.field_menu_open = false;
-                        cx.notify();
+                .items_center()
+                .h(px(ROW_DIFF))
+                .px(px(SPACE_2))
+                .rounded(px(RADIUS_SM))
+                .text_style(&TEXT_SMALL, cx)
+                .font_weight(FontWeight(500.0))
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    pick.update(cx, |this, cx| {
+                        this.field = index;
+                        this.refresh(cx);
                     });
-                });
-            for (index, (_, label)) in FIELDS.iter().enumerate() {
-                let active = index == self.field;
-                let pick = cx.entity();
-                let item = Button::new(("commit-search-opt", index), *label)
-                    .full_width()
-                    .on_click(move |_, _, cx| {
-                        pick.update(cx, |this, cx| {
-                            this.field = index;
-                            this.field_menu_open = false;
-                            this.refresh(cx);
-                        });
-                    });
-                let item = if active { item } else { item.ghost() };
-                menu = menu.child(item);
-            }
-            deferred(menu)
+                })
+                .child(*label);
+            pill = if active {
+                pill.bg(hsla(p.accent_soft)).text_color(hsla(p.accent))
+            } else {
+                pill.text_color(hsla(p.ink_muted))
+                    .hover(move |s| s.bg(hover_bg).text_color(hover_ink))
+            };
+            field_pills = field_pills.child(pill);
+        }
+
+        let summary_right = self.summary().map(|summary| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(SPACE_2))
+                .text_style(&TEXT_SMALL, cx)
+                .text_color(hsla(p.ink_faint))
+                .child(summary)
+                .children(matches!(self.status, Status::Scanning).then(|| {
+                    Button::new("cancel-commit-search", "Cancel")
+                        .ghost()
+                        .compact()
+                        .on_click(move |_, _, cx| {
+                            cancel.update(cx, |this, cx| {
+                                this.stop();
+                                this.status = Status::Cancelled;
+                                cx.notify();
+                            })
+                        })
+                }))
         });
 
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .bg(hsla(p.bg_panel))
+            .bg(hsla(p.bg_app))
             .border_b_1()
             .border_color(hsla(p.line))
             .on_key_down(move |event: &KeyDownEvent, _, cx| {
@@ -341,9 +351,11 @@ impl Render for CommitSearch {
                 div()
                     .flex()
                     .items_center()
-                    .p(px(SPACE_2))
+                    .px(px(SPACE_3))
+                    .pt(px(SPACE_2))
+                    .pb(px(SPACE_1))
                     .gap(px(SPACE_2))
-                    .child(Icon::new(IconName::Search).small().color(p.ink_muted))
+                    .child(Icon::new(IconName::Search).small().color(p.ink_faint))
                     .child(
                         div()
                             .flex_1()
@@ -351,28 +363,8 @@ impl Render for CommitSearch {
                             .child(self.editor.clone()),
                     )
                     .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .child(
-                                Button::new(
-                                    "commit-search-field-btn",
-                                    format!("{} ▾", FIELDS[self.field].1),
-                                )
-                                .tooltip("Search field")
-                                .compact()
-                                .on_click(move |_, _, cx| {
-                                    toggle_field.update(cx, |this, cx| {
-                                        this.field_menu_open = !this.field_menu_open;
-                                        cx.notify();
-                                    });
-                                }),
-                            )
-                            .children(field_popover),
-                    )
-                    .child(
                         Button::new("commit-search-close", "")
-                            .tooltip("Close commit search")
+                            .tooltip("Close commit search (Esc)")
                             .icon(IconName::Close)
                             .ghost()
                             .compact()
@@ -381,29 +373,17 @@ impl Render for CommitSearch {
                             }),
                     ),
             )
-            .children(self.summary().map(|summary| {
+            .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2))
-                    .px(px(SPACE_2))
+                    .px(px(SPACE_3))
                     .pb(px(SPACE_2))
-                    .text_style(&TEXT_SMALL, cx)
-                    .text_color(hsla(p.ink_muted))
-                    .child(div().flex_1().child(summary))
-                    .children(matches!(self.status, Status::Scanning).then(|| {
-                        Button::new("cancel-commit-search", "Cancel")
-                            .ghost()
-                            .compact()
-                            .on_click(move |_, _, cx| {
-                                cancel.update(cx, |this, cx| {
-                                    this.stop();
-                                    this.status = Status::Cancelled;
-                                    cx.notify();
-                                })
-                            })
-                    }))
-            }))
+                    .gap(px(SPACE_2))
+                    .child(field_pills)
+                    .child(div().flex_1().min_w(px(0.)))
+                    .children(summary_right),
+            )
             .children((rows > 0).then(|| {
                 div()
                     .h(px(rows.min(6) as f32 * ROW_LIST))

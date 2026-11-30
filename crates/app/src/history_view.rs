@@ -1,28 +1,33 @@
-//! The History page of a repo tab: the commit graph. It starts the history
-//! walk on a background thread, feeds the pages to the graph view, reads the
-//! subject, author and date of the rows on screen when the view asks, and
-//! starts the walk again when the refs or `HEAD` change (a refresh keeps the
-//! old graph on screen until the first new page arrives).
+//! The History page of a repo tab: the commit graph beside the commit
+//! inspector. It starts the history walk on a background thread, feeds the
+//! pages to the graph view, reads the subject, author and date of the rows on
+//! screen when the view asks, and starts the walk again when the refs or
+//! `HEAD` change (a refresh keeps the old graph on screen until the first new
+//! page arrives).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, Render, Styled, Subscription, Task, Window, anchored, deferred, div, px,
+    AppContext, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, Render, Styled, Subscription, Task, Window, anchored, deferred,
+    div, px,
 };
 use invoke_core::{Head, Oid, RefsSnapshot, Snapshot};
 use shell::history::{CommitId, CommitMeta, HistoryEvent, HistoryScope, read_meta, walk_scoped};
 use tokens::{SPACE_1, SPACE_2, SPACE_3};
-use ui::convert::{hsla, shadows};
+use ui::convert::hsla;
 use ui::time::relative;
 use ui::{
-    Button, GraphEvent, GraphView, IconName, ResizeEdge, ResizeHandle, RowMeta, Segmented,
-    ThemeExt, ref_labels::ref_labels,
+    Button, Divider, GraphEvent, GraphView, IconName, MenuItem, PANE_BAR_H, ResizeEdge,
+    ResizeHandle, RowMeta, Segmented, ThemeExt, menu_label, menu_surface, ref_labels::ref_labels,
 };
 
-use crate::commit_pane::{CommitPane, InspectFile, StartRebase, rebase_button, replay_buttons};
+use crate::commit_pane::{
+    CommitPane, InspectFile, OpenCommit, StartRebase, ToggleExpand, rebase_menu_item,
+    replay_menu_items,
+};
 use crate::commit_search::{CommitSearch, CommitSelected};
 use crate::session::RepoSession;
 
@@ -57,7 +62,7 @@ impl EventEmitter<InspectFile> for HistoryPane {}
 impl EventEmitter<StartRebase> for HistoryPane {}
 impl EventEmitter<HistoryUiEvent> for HistoryPane {}
 
-/// What a row shows for `meta`, with the date relative to `now`.
+/// What a row shows for `meta`, with a unified relative date to `now`.
 pub fn row_meta(meta: &CommitMeta, now: i64) -> RowMeta {
     RowMeta {
         subject: meta.subject.clone().into(),
@@ -90,6 +95,12 @@ impl HistoryPane {
             cx.subscribe(&detail, |_, _, event: &StartRebase, cx| {
                 cx.emit(StartRebase(event.0.clone()));
             }),
+            cx.subscribe(&detail, |this, _, _: &ToggleExpand, cx| {
+                this.set_expanded(!this.expanded, cx);
+            }),
+            cx.subscribe(&detail, |this, _, event: &OpenCommit, cx| {
+                this.open_commit(event.0, cx);
+            }),
             cx.subscribe(&graph, |this, graph, event: &GraphEvent, cx| match event {
                 GraphEvent::NeedMeta(range) => this.load_meta(range.clone(), cx),
                 GraphEvent::Selected(row) => {
@@ -97,6 +108,10 @@ impl HistoryPane {
                     let id = graph.read(cx).id_at(*row).copied();
                     this.detail.update(cx, |detail, cx| detail.show(id, cx));
                     cx.notify();
+                }
+                GraphEvent::OpenWorkingChanges => {
+                    this.row_menu = None;
+                    cx.emit(HistoryUiEvent::Changes);
                 }
                 GraphEvent::RowMenu { row, position } => {
                     this.row_menu = graph
@@ -135,8 +150,17 @@ impl HistoryPane {
         cx.notify();
     }
 
+    fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        self.expanded = expanded;
+        self.detail
+            .update(cx, |detail, cx| detail.set_expanded(expanded, cx));
+        cx.notify();
+    }
+
     pub fn reset_layout(&mut self, cx: &mut Context<Self>) {
-        self.expanded = false;
+        self.set_expanded(false, cx);
+        self.detail
+            .update(cx, |detail, cx| detail.reset_expanded_width(cx));
         self.set_detail_width(DETAIL_W, cx);
     }
 
@@ -159,13 +183,29 @@ impl HistoryPane {
     }
 
     pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.expanded {
+            self.set_expanded(false, cx);
+        }
         self.search
             .update(cx, |search, cx| search.toggle(window, cx));
         cx.notify();
     }
 
+    fn sync_working_changes(&self, cx: &mut Context<Self>) {
+        let changes = self
+            .session
+            .read(cx)
+            .state
+            .snapshot
+            .disk()
+            .map_or(0, |disk| disk.status.entries.len());
+        self.graph
+            .update(cx, |graph, cx| graph.set_working_changes(changes, cx));
+    }
+
     /// Starts the walk the first time the page is shown.
     pub fn ensure_started(&mut self, cx: &mut Context<Self>) {
+        self.sync_working_changes(cx);
         if self.started {
             return;
         }
@@ -215,6 +255,7 @@ impl HistoryPane {
     }
 
     fn session_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_working_changes(cx);
         self.detail.update(cx, |_, cx| cx.notify());
         cx.notify();
         if !self.started {
@@ -338,11 +379,24 @@ impl Drop for HistoryPane {
 
 impl Render for HistoryPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.expanded {
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_h(px(0.))
+                .child(self.detail.clone())
+                .into_any_element();
+        }
+
         let p = cx.palette();
         let menu = self.row_menu.clone().map(|(oid, position)| {
             let pane = cx.entity().downgrade();
             let rebase_pane = cx.entity().downgrade();
-            let rebase = rebase_button(oid.clone(), self.session.read(cx), move |target, cx| {
+            let copy_pane = cx.entity().downgrade();
+            let full_hash = oid.as_hex().to_owned();
+            let short = ui::short_hash(&full_hash).to_owned();
+            let rebase = rebase_menu_item(oid.clone(), self.session.read(cx), move |target, cx| {
                 rebase_pane
                     .update(cx, |pane, cx| {
                         pane.row_menu = None;
@@ -351,7 +405,7 @@ impl Render for HistoryPane {
                     })
                     .ok();
             });
-            let buttons = replay_buttons(oid, self.session.read(cx), move |event, cx| {
+            let items = replay_menu_items(oid, self.session.read(cx), move |event, cx| {
                 pane.update(cx, |pane, cx| {
                     pane.row_menu = None;
                     pane.session
@@ -362,37 +416,35 @@ impl Render for HistoryPane {
             });
             deferred(
                 anchored().position(position).snap_to_window().child(
-                    div()
-                        .id("commit-row-menu")
-                        .occlude()
-                        .flex()
-                        .flex_col()
-                        .min_w(px(tokens::SIDEBAR - tokens::SPACE_8))
-                        .gap(px(tokens::SPACE_1 / 2.0))
-                        .p(px(tokens::SPACE_1))
-                        .rounded(px(tokens::RADIUS_LG))
-                        .border_1()
-                        .border_color(hsla(p.line))
-                        .bg(hsla(p.bg_raised))
-                        .shadow(shadows(p.shadow_overlay))
+                    menu_surface("commit-row-menu", tokens::SIDEBAR + tokens::SPACE_4, cx)
                         .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
                             pane.row_menu = None;
                             cx.notify();
                         }))
-                        .children(buttons.into_iter().map(ui::Button::full_width))
-                        .child(rebase.full_width()),
+                        .child(menu_label("COMMIT ACTIONS", cx))
+                        .children(items)
+                        .child(rebase)
+                        .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
+                        .child(
+                            MenuItem::new("row-menu-copy-hash", IconName::Copy, "Copy full hash")
+                                .description(format!("Copy {short} to clipboard"))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        full_hash.clone(),
+                                    ));
+                                    copy_pane
+                                        .update(cx, |pane, cx| {
+                                            pane.row_menu = None;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                }),
+                        ),
                 ),
             )
         });
 
         let search_open = self.search.read(cx).is_open();
-        let changes = self
-            .session
-            .read(cx)
-            .state
-            .snapshot
-            .disk()
-            .map_or(0, |disk| disk.status.entries.len());
         let scope_changed = cx.entity();
         let scope = Segmented::new(
             "history-scope",
@@ -407,35 +459,40 @@ impl Render for HistoryPane {
                 scope_changed.update(cx, |pane, cx| pane.set_scope(scope, cx));
             },
         );
-        let header = div()
+
+        // Aligned 36px pane sub-header for the Graph pane (matches CommitDetail's 36px top bar).
+        let graph_bar = div()
             .flex()
-            .flex_wrap()
             .flex_none()
             .items_center()
-            .gap(px(SPACE_2))
-            .px(px(SPACE_3))
-            .py(px(SPACE_1))
+            .h(px(PANE_BAR_H))
+            .pl(px(SPACE_3))
+            .pr(px(SPACE_2))
+            .gap(px(SPACE_1 + 2.0))
             .bg(hsla(p.bg_panel))
             .border_b_1()
             .border_color(hsla(p.line))
             .child(scope)
+            .child(div().flex_1().min_w(px(0.)))
             .child(
-                Button::new(
-                    "history-search",
-                    if search_open {
-                        "Hide search"
+                Button::new("history-search", "Find")
+                    .icon(IconName::Search)
+                    .shortcut("Ctrl+F")
+                    .tooltip(if search_open {
+                        "Close commit search"
                     } else {
-                        "Find commit"
-                    },
-                )
-                .icon(IconName::Search)
-                .shortcut("Ctrl+F")
-                .ghost()
-                .on_click(cx.listener(|pane, _, window, cx| pane.toggle_search(window, cx))),
+                        "Find commit (Ctrl+F)"
+                    })
+                    .ghost()
+                    .compact()
+                    .on_click(cx.listener(|pane, _, window, cx| pane.toggle_search(window, cx))),
             )
             .child(
-                Button::new("history-head", "Jump to HEAD")
+                Button::new("history-head", "HEAD")
+                    .icon(IconName::Target)
+                    .tooltip("Jump to HEAD")
                     .ghost()
+                    .compact()
                     .disabled(self.head_id(cx).is_none())
                     .on_click(cx.listener(|pane, _, _, cx| {
                         if let Some(id) = pane.head_id(cx) {
@@ -445,61 +502,27 @@ impl Render for HistoryPane {
             )
             .child(
                 Button::new("history-recovery", "Recovery")
+                    .icon(IconName::Undo)
+                    .tooltip("Open Reflog recovery")
                     .ghost()
+                    .compact()
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryUiEvent::Recovery))),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new(
-                    "history-expand",
-                    if self.expanded {
-                        "Show graph"
-                    } else {
-                        "Expand details"
-                    },
-                )
-                .ghost()
-                .on_click(cx.listener(|pane, _, _, cx| {
-                    pane.expanded = !pane.expanded;
-                    cx.notify();
-                })),
             );
-        let working = if changes == 0 {
-            "Working changes".to_owned()
-        } else {
-            format!("Working changes · {changes}")
-        };
+
         let graph_col = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
+            .child(graph_bar)
             .child(self.search.clone())
-            .child(
-                div().px(px(SPACE_3)).py(px(SPACE_1)).child(
-                    Button::new("history-changes", working)
-                        .icon(IconName::Changes)
-                        .ghost()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryUiEvent::Changes))),
-                ),
-            )
             .child(div().flex_1().min_h(px(0.)).child(self.graph.clone()));
 
-        if self.expanded {
-            return div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .child(header)
-                .child(div().flex_1().min_h(px(0.)).child(self.detail.clone()))
-                .into_any_element();
-        }
-
         let resize_detail = cx.entity();
-        let panes = div()
+        div()
             .flex()
-            .flex_1()
+            .size_full()
             .min_h(px(0.))
             .child(graph_col)
             .child(ResizeHandle::new(
@@ -523,13 +546,7 @@ impl Render for HistoryPane {
                     .max_w(gpui::relative(0.55))
                     .child(self.detail.clone()),
             )
-            .children(menu);
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(header)
-            .child(panes)
+            .children(menu)
             .into_any_element()
     }
 }
@@ -549,7 +566,7 @@ mod tests {
         let row = row_meta(&meta, 1_000_000_000);
         assert_eq!(row.subject.as_ref(), "Fix it");
         assert_eq!(row.author.as_ref(), "Ada");
-        assert_eq!(row.date.as_ref(), "12 min ago");
+        assert_eq!(row.date.as_ref(), "12m ago");
     }
 
     #[test]

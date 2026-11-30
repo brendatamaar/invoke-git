@@ -1,29 +1,44 @@
-//! The commit detail beside the graph (task 19): the message, who and when,
-//! the parents, the files the commit changed and, below them, the diff of
-//! the chosen file (the caller passes the diff view as a child).
+//! The commit inspector beside the graph (task 19): compact Notion/Linear
+//! header with inline ref pills, click-to-copy hash, consolidated Actions menu,
+//! Expand toggle, single-line metadata strip (clickable parent pills),
+//! collapsible flat changed-files list, and a flush edge-to-edge diff viewer.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, deferred, div, px,
+    uniform_list,
 };
 use invoke_core::FileChange;
 use tokens::{
-    LANE, RADIUS_MD, RADIUS_SM, ROW_LIST, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY,
-    TEXT_CODE_SMALL, TEXT_LABEL, TEXT_SMALL, TEXT_TITLE,
+    LANE, RADIUS_MD, RADIUS_SM, ROW_DIFF, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
+    SPACE_8, TEXT_BODY, TEXT_CODE_SMALL, TEXT_LABEL, TEXT_SMALL, TEXT_TITLE,
 };
 
 use crate::changes::letter;
-use crate::components::Button;
+use crate::components::{Button, Icon, IconName, MenuItem, menu_label, menu_surface, text_tooltip};
 use crate::convert::hsla;
 use crate::focus;
+use crate::graph_view::ref_label_pill;
+use crate::ref_labels::RefLabel;
+use crate::resize::{ResizeEdge, ResizeHandle};
 use crate::scrollbar::Scrollbar;
+use crate::status_tree::split_repo_path;
 use crate::text::TextStyleExt;
 use crate::theme::ThemeExt;
 
-/// How many file rows show before the list scrolls.
-const VISIBLE_FILES: usize = 7;
+/// How many file rows show before the list scrolls in stacked side-inspector mode.
+const VISIBLE_FILES: usize = 5;
+/// Aligned 36px top bar height matching the graph pane's sub-header.
+pub const PANE_BAR_H: f32 = 36.0;
+/// Default left column width when the inspector is expanded into 2-column review mode.
+pub const EXPANDED_META_W: f32 = SIDEBAR + SPACE_8 * 2.0 + SPACE_4;
+/// Minimum left column width in expanded 2-column review mode.
+pub const EXPANDED_META_MIN: f32 = SIDEBAR - SPACE_4;
+/// Maximum left column width in expanded 2-column review mode.
+pub const EXPANDED_META_MAX: f32 = SIDEBAR + SPACE_8 * 8.0;
 
 /// The subject (first line) and the body of a commit message: the body
 /// starts after the blank lines that follow the subject and loses trailing
@@ -46,6 +61,49 @@ pub fn short_hash(hash: &str) -> &str {
     &hash[..end]
 }
 
+/// Up to two uppercase initials for the compact author monogram badge.
+pub fn author_initials(name: &str) -> String {
+    let mut parts = name
+        .split_whitespace()
+        .filter_map(|word| word.chars().next());
+    match (parts.next(), parts.next()) {
+        (Some(first), Some(second)) => format!("{}{}", first.to_uppercase(), second.to_uppercase()),
+        (Some(first), None) => {
+            let mut chars = name.trim().chars();
+            let a = chars.next().unwrap_or(first);
+            match chars.next() {
+                Some(b) => format!("{}{}", a.to_uppercase(), b.to_uppercase()),
+                None => a.to_uppercase().to_string(),
+            }
+        }
+        _ => "?".to_owned(),
+    }
+}
+
+/// Picks the concise relative date for display, falling back to `full` when empty.
+pub fn format_commit_date(relative: &str, full: &str) -> String {
+    if relative.is_empty() {
+        full.to_owned()
+    } else {
+        relative.to_owned()
+    }
+}
+
+/// Returns basenames that appear more than once in `files`, so a flat file
+/// list can stay clean by showing filenames alone unless disambiguation is needed.
+pub fn duplicate_basenames(files: &[CommitFile]) -> HashSet<String> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for file in files {
+        let (_, name) = split_repo_path(&file.path);
+        *counts.entry(name).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .filter(|&(_, count)| count > 1)
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
 /// What a file row shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitFile {
@@ -61,7 +119,9 @@ pub struct CommitInfo {
     pub body: SharedString,
     pub author: SharedString,
     pub date: SharedString,
+    pub relative_date: SharedString,
     pub parents: Vec<SharedString>,
+    pub refs: Vec<RefLabel>,
     pub files: Vec<CommitFile>,
 }
 
@@ -72,15 +132,28 @@ impl CommitInfo {
 }
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
-type OnCopy = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnAction = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnSelectParent = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+type OnResizeMeta = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct CommitDetail {
     info: CommitInfo,
     selected: Option<usize>,
     on_select: OnSelect,
-    on_copy: OnCopy,
-    actions: Vec<AnyElement>,
+    on_copy: OnAction,
+    copied_hash: bool,
+    expanded: bool,
+    expanded_meta_w: f32,
+    on_resize_meta: Option<OnResizeMeta>,
+    on_toggle_expand: Option<OnAction>,
+    actions_menu_open: bool,
+    on_toggle_actions: Option<OnAction>,
+    on_close_actions: Option<OnAction>,
+    menu_actions: Vec<AnyElement>,
+    files_collapsed: bool,
+    on_toggle_files: Option<OnAction>,
+    on_select_parent: Option<OnSelectParent>,
     diff: Option<AnyElement>,
 }
 
@@ -96,18 +169,81 @@ impl CommitDetail {
             selected,
             on_select: Rc::new(on_select),
             on_copy: Rc::new(on_copy),
-            actions: Vec::new(),
+            copied_hash: false,
+            expanded: false,
+            expanded_meta_w: EXPANDED_META_W,
+            on_resize_meta: None,
+            on_toggle_expand: None,
+            actions_menu_open: false,
+            on_toggle_actions: None,
+            on_close_actions: None,
+            menu_actions: Vec::new(),
+            files_collapsed: false,
+            on_toggle_files: None,
+            on_select_parent: None,
             diff: None,
         }
     }
 
-    pub fn actions(mut self, actions: impl IntoIterator<Item = Button>) -> Self {
-        self.actions
+    pub fn copied_hash(mut self, copied: bool) -> Self {
+        self.copied_hash = copied;
+        self
+    }
+
+    pub fn expanded(
+        mut self,
+        expanded: bool,
+        on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.expanded = expanded;
+        self.on_toggle_expand = Some(Rc::new(on_toggle));
+        self
+    }
+
+    pub fn expanded_meta_width(
+        mut self,
+        width: f32,
+        on_resize: impl Fn(f32, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.expanded_meta_w = width;
+        self.on_resize_meta = Some(Rc::new(on_resize));
+        self
+    }
+
+    pub fn actions_menu(
+        mut self,
+        open: bool,
+        on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+        on_close: impl Fn(&mut Window, &mut App) + 'static,
+        actions: impl IntoIterator<Item = MenuItem>,
+    ) -> Self {
+        self.actions_menu_open = open;
+        self.on_toggle_actions = Some(Rc::new(on_toggle));
+        self.on_close_actions = Some(Rc::new(on_close));
+        self.menu_actions
             .extend(actions.into_iter().map(IntoElement::into_any_element));
         self
     }
 
-    /// The diff of the chosen file, shown below the list.
+    pub fn files_collapsed(
+        mut self,
+        collapsed: bool,
+        on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.files_collapsed = collapsed;
+        self.on_toggle_files = Some(Rc::new(on_toggle));
+        self
+    }
+
+    pub fn on_select_parent(
+        mut self,
+        handler: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_select_parent = Some(Rc::new(handler));
+        self
+    }
+
+    /// The diff of the chosen file, shown flush below (or beside when expanded).
     pub fn diff(mut self, diff: impl IntoElement) -> Self {
         self.diff = Some(diff.into_any_element());
         self
@@ -126,68 +262,153 @@ fn change_colour(change: &FileChange, p: &tokens::Palette) -> tokens::Rgba {
 impl RenderOnce for CommitDetail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.palette();
+        let ring = focus::ring_color(cx);
+        let hover_bg = hsla(p.bg_hover);
+        let hover_border = hsla(p.line_control);
         let info = self.info;
         let (selected, on_select) = (self.selected, self.on_select);
         let on_copy = self.on_copy;
         let count = info.files.len();
+        let short = short_hash(&info.hash).to_owned();
 
-        let parents: Vec<String> = info
-            .parents
-            .iter()
-            .map(|parent| short_hash(parent).to_owned())
-            .collect();
-        let fact = |label: &'static str, value: String, mono: bool, cx: &App| {
-            let value_style = if mono { &TEXT_CODE_SMALL } else { &TEXT_SMALL };
-            div()
+        // 1. Aligned 36px Inspector Top Bar
+        let hash_pill = {
+            let id = ElementId::from("commit-copy-hash-pill");
+            let handle = focus::handle(&id, window, cx);
+            let tip: SharedString = format!("Copy full commit hash ({short})").into();
+            let mut pill = div()
+                .id(id)
+                .track_focus(&handle)
+                .tab_stop(true)
+                .flex_none()
                 .flex()
-                .gap(px(SPACE_3))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(72.))
-                        .text_style(&TEXT_SMALL, cx)
-                        .text_color(hsla(p.ink_muted))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_style(value_style, cx)
-                        .text_color(hsla(p.ink))
-                        .child(value),
-                )
+                .items_center()
+                .gap(px(SPACE_1 + 1.0))
+                .h(px(ROW_DIFF + 2.0))
+                .px(px(SPACE_2))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .text_style(&TEXT_CODE_SMALL, cx)
+                .cursor_pointer()
+                .focus_visible(move |style| focus::inset_ring(style, ring))
+                .tooltip(move |_, cx| text_tooltip(tip.clone(), cx))
+                .on_click(move |_, window, cx| on_copy(window, cx));
+            if self.copied_hash {
+                pill = pill
+                    .bg(hsla(p.add_bg))
+                    .border_color(hsla(p.add_bg_strong))
+                    .text_color(hsla(p.add_ink))
+                    .child("Copied");
+            } else {
+                pill = pill
+                    .bg(hsla(p.bg_raised))
+                    .border_color(hsla(p.line))
+                    .text_color(hsla(p.ink))
+                    .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                    .child(short)
+                    .child(Icon::new(IconName::Copy).small().color(p.ink_muted));
+            }
+            pill
         };
-        let mut facts = div().flex().flex_col().gap(px(SPACE_1));
-        facts = facts
-            .child(fact("Commit", short_hash(&info.hash).to_owned(), true, cx))
-            .child(fact("Author", info.author.to_string(), false, cx))
-            .child(fact("Date", info.date.to_string(), false, cx));
-        if !parents.is_empty() {
-            facts = facts.child(fact(
-                if parents.len() > 1 {
-                    "Parents"
-                } else {
-                    "Parent"
-                },
-                parents.join("  "),
-                true,
-                cx,
-            ));
+
+        let mut refs_strip = div()
+            .flex()
+            .items_center()
+            .gap(px(SPACE_1))
+            .min_w(px(0.))
+            .overflow_hidden();
+        for label in info.refs.iter().take(3) {
+            refs_strip = refs_strip.child(ref_label_pill(label, false, false, p, cx));
         }
 
-        let mut header = div().flex().flex_col().flex_none().gap(px(SPACE_2)).child(
+        let actions_trigger = self.on_toggle_actions.map(|on_toggle| {
+            let on_close = self.on_close_actions;
+            let popover = self.actions_menu_open.then(|| {
+                let menu = menu_surface("commit-actions-popover", SIDEBAR + SPACE_4, cx)
+                    .absolute()
+                    .top(px(ROW_DIFF + SPACE_1 + 2.0))
+                    .right(px(0.))
+                    .on_mouse_down_out(move |_, window, cx| {
+                        cx.stop_propagation();
+                        if let Some(close) = &on_close {
+                            close(window, cx);
+                        }
+                    })
+                    .child(menu_label("COMMIT ACTIONS", cx))
+                    .children(self.menu_actions);
+                deferred(menu)
+            });
+
             div()
-                .text_style(&TEXT_TITLE, cx)
-                .text_color(hsla(p.ink))
-                .child(info.subject.clone()),
-        );
+                .relative()
+                .flex_none()
+                .child(
+                    Button::new("commit-actions-trigger", "Actions")
+                        .icon(IconName::More)
+                        .ghost()
+                        .compact()
+                        .tooltip("Commit actions")
+                        .on_click(move |_, window, cx| on_toggle(window, cx)),
+                )
+                .children(popover)
+        });
+
+        let expand_btn = self.on_toggle_expand.map(|on_toggle| {
+            Button::new(
+                "commit-expand-toggle",
+                if self.expanded { "Minimize" } else { "Expand" },
+            )
+            .icon(if self.expanded {
+                IconName::Collapse
+            } else {
+                IconName::Expand
+            })
+            .ghost()
+            .compact()
+            .tooltip(if self.expanded {
+                "Minimize commit inspector"
+            } else {
+                "Expand commit inspector"
+            })
+            .on_click(move |_, window, cx| on_toggle(window, cx))
+        });
+
+        let top_bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(PANE_BAR_H))
+            .pl(px(SPACE_3))
+            .pr(px(SPACE_2))
+            .gap(px(SPACE_2))
+            .border_b_1()
+            .border_color(hsla(p.line))
+            .bg(hsla(p.bg_panel))
+            .children((!info.refs.is_empty()).then_some(refs_strip))
+            .child(hash_pill)
+            .child(div().flex_1().min_w(px(0.)))
+            .children(actions_trigger)
+            .children(expand_btn);
+
+        // 2. Notion-style Commit Identity Header + Single-Line Facts
+        let mut identity = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(SPACE_2))
+            .px(px(SPACE_4))
+            .py(px(SPACE_3))
+            .child(
+                div()
+                    .text_style(&TEXT_TITLE, cx)
+                    .text_color(hsla(p.ink))
+                    .child(info.subject.clone()),
+            );
         if !info.body.is_empty() {
-            header = header.child(
+            identity = identity.child(
                 div()
                     .id("commit-body")
-                    .max_h(px(120.))
+                    .max_h(px(96.))
                     .overflow_y_scroll()
                     .text_style(&TEXT_BODY, cx)
                     .text_color(hsla(p.ink_muted))
@@ -195,6 +416,109 @@ impl RenderOnce for CommitDetail {
             );
         }
 
+        let initials = author_initials(&info.author);
+        let date_label: SharedString = format_commit_date(&info.relative_date, &info.date).into();
+        let full_date = info.date.clone();
+        let mut facts = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(SPACE_1 + 2.0))
+            .text_style(&TEXT_SMALL, cx)
+            .text_color(hsla(p.ink_muted))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(SPACE_1 + 1.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.))
+                            .rounded_full()
+                            .bg(hsla(p.bg_raised))
+                            .border_1()
+                            .border_color(hsla(p.line))
+                            .text_style(&TEXT_LABEL, cx)
+                            .text_color(hsla(p.ink_muted))
+                            .child(initials),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight(500.0))
+                            .text_color(hsla(p.ink))
+                            .child(info.author.clone()),
+                    ),
+            )
+            .child(div().text_color(hsla(p.line_control)).child("·"))
+            .child(
+                div()
+                    .id("commit-date-label")
+                    .flex_none()
+                    .tooltip(move |_, cx| text_tooltip(full_date.clone(), cx))
+                    .child(date_label),
+            );
+
+        if !info.parents.is_empty() {
+            let mut parent_group = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(SPACE_1 + 1.0))
+                .child(if info.parents.len() > 1 {
+                    "Parents"
+                } else {
+                    "Parent"
+                });
+            for (ix, parent) in info.parents.iter().enumerate() {
+                let parent_full = parent.clone();
+                let label = short_hash(parent).to_owned();
+                let tip: SharedString = format!("Jump to parent commit {label}").into();
+                let on_parent = self.on_select_parent.clone();
+                let accent = hsla(p.accent);
+                let pill_id = ElementId::from(("commit-parent-pill", ix));
+                let handle = focus::handle(&pill_id, window, cx);
+                let mut pill = div()
+                    .id(pill_id)
+                    .track_focus(&handle)
+                    .tab_stop(on_parent.is_some())
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(ROW_DIFF))
+                    .px(px(SPACE_1 + 2.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(hsla(p.bg_app))
+                    .border_1()
+                    .border_color(hsla(p.line))
+                    .text_style(&TEXT_CODE_SMALL, cx)
+                    .text_color(hsla(p.ink_muted))
+                    .tooltip(move |_, cx| text_tooltip(tip.clone(), cx))
+                    .child(label);
+                if let Some(on_parent) = on_parent {
+                    pill = pill
+                        .cursor_pointer()
+                        .focus_visible(move |style| focus::inset_ring(style, ring))
+                        .hover(move |s| {
+                            s.bg(hover_bg).border_color(hover_border).text_color(accent)
+                        })
+                        .on_click(move |_, window, cx| {
+                            on_parent(parent_full.clone(), window, cx);
+                        });
+                }
+                parent_group = parent_group.child(pill);
+            }
+            facts = facts
+                .child(div().text_color(hsla(p.line_control)).child("·"))
+                .child(parent_group);
+        }
+        identity = identity.child(facts);
+
+        // 3. Collapsible Flat Files Changed Block (matches Changes flat list!)
         let scroll = window
             .use_keyed_state("commit-files-scroll", cx, |_, _| {
                 gpui::UniformListScrollHandle::new()
@@ -202,6 +526,7 @@ impl RenderOnce for CommitDetail {
             .read(cx)
             .clone();
         let files: Rc<[CommitFile]> = info.files.clone().into();
+        let dupes: Rc<HashSet<String>> = Rc::new(duplicate_basenames(&files));
         let rows = files.clone();
         let list = uniform_list("commit-files", count, move |range, window, cx| {
             let p = cx.palette();
@@ -209,10 +534,43 @@ impl RenderOnce for CommitDetail {
             range
                 .map(|index| {
                     let file = &rows[index];
+                    let (dir, name) = split_repo_path(&file.path);
+                    let show_dir = dupes.contains(name);
+                    let full_path = file.path.clone();
                     let id = ElementId::from(("commit-file", index));
                     let handle = focus::handle(&id, window, cx);
                     let on_select = on_select.clone();
                     let hover = hsla(p.bg_hover);
+                    let is_selected = selected == Some(index);
+                    let mut name_row = div()
+                        .flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .items_baseline()
+                        .gap(px(SPACE_1 + 1.0))
+                        .overflow_hidden()
+                        .child({
+                            let mut label = div()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_style(&TEXT_BODY, cx)
+                                .text_color(hsla(p.ink));
+                            if is_selected {
+                                label = label.font_weight(FontWeight(500.0));
+                            }
+                            label.child(name.to_owned())
+                        });
+                    if show_dir && let Some(dir) = dir {
+                        name_row = name_row.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_style(&TEXT_SMALL, cx)
+                                .text_color(hsla(p.ink_faint))
+                                .child(dir.to_owned()),
+                        );
+                    }
                     let row = div()
                         .id(id)
                         .track_focus(&handle)
@@ -225,28 +583,21 @@ impl RenderOnce for CommitDetail {
                         .h(px(ROW_LIST))
                         .px(px(SPACE_2))
                         .rounded(px(RADIUS_MD))
-                        .text_style(&TEXT_BODY, cx)
-                        .text_color(hsla(p.ink))
                         .cursor_pointer()
                         .focus_visible(move |style| focus::ring(style, ring))
+                        .tooltip(move |_, cx| text_tooltip(full_path.clone(), cx))
                         .child(
                             div()
                                 .flex_none()
                                 .w(px(LANE))
-                                .text_style(&TEXT_SMALL, cx)
-                                .font_weight(gpui::FontWeight(600.0))
+                                .text_style(&TEXT_CODE_SMALL, cx)
+                                .font_weight(FontWeight(600.0))
                                 .text_color(hsla(change_colour(&file.change, p)))
                                 .child(letter(&file.change)),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .child(file.path.clone()),
-                        )
+                        .child(name_row)
                         .on_click(move |_, window, cx| on_select(index, window, cx));
-                    if selected == Some(index) {
+                    if is_selected {
                         row.bg(hsla(p.bg_raised))
                             .child(
                                 div()
@@ -269,82 +620,169 @@ impl RenderOnce for CommitDetail {
         .flex_1()
         .h_full();
 
-        let list_height = count.clamp(1, VISIBLE_FILES) as f32 * ROW_LIST;
-        let files_title = if info.is_merge() {
-            format!("FILES CHANGED · {count} · against the first parent")
-        } else {
-            format!("FILES CHANGED · {count}")
+        let files_header = {
+            let mut header = div()
+                .id("commit-files-header")
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(30.))
+                .px(px(SPACE_3))
+                .gap(px(SPACE_2))
+                .child(
+                    Icon::new(if self.files_collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .small()
+                    .color(p.ink_faint),
+                )
+                .child(
+                    div()
+                        .text_style(&TEXT_LABEL, cx)
+                        .text_color(hsla(p.ink_faint))
+                        .child("FILES CHANGED"),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(SPACE_1 + 1.0))
+                        .rounded(px(RADIUS_SM))
+                        .bg(hsla(p.bg_raised))
+                        .text_style(&TEXT_SMALL, cx)
+                        .text_color(hsla(p.ink_muted))
+                        .child(count.to_string()),
+                );
+            if info.is_merge() {
+                header = header.child(
+                    div()
+                        .text_style(&TEXT_SMALL, cx)
+                        .text_color(hsla(p.ink_faint))
+                        .child("· against the first parent"),
+                );
+            }
+            if let Some(on_toggle) = self.on_toggle_files {
+                header = header
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(move |_, window, cx| on_toggle(window, cx));
+            }
+            header
         };
-        let files_block = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(px(SPACE_1))
-            .child(
-                div()
-                    .text_style(&TEXT_LABEL, cx)
-                    .text_color(hsla(p.ink_muted))
-                    .child(files_title),
-            )
-            .child(if count == 0 {
+
+        let files_body = (!self.files_collapsed).then(|| {
+            if count == 0 {
                 div()
                     .h(px(ROW_LIST))
                     .flex()
                     .items_center()
-                    .px(px(SPACE_2))
+                    .px(px(SPACE_4))
+                    .pb(px(SPACE_2))
                     .text_style(&TEXT_SMALL, cx)
                     .text_color(hsla(p.ink_muted))
                     .child("This commit changes no file.")
                     .into_any_element()
             } else {
-                div()
+                let mut container = div()
                     .flex()
-                    .h(px(list_height))
+                    .px(px(SPACE_1 + 2.0))
+                    .pb(px(SPACE_2))
                     .child(list)
                     .child(Scrollbar::new(
                         "commit-files-scrollbar",
                         scroll,
                         count,
                         ROW_LIST,
-                    ))
-                    .into_any_element()
-            });
+                    ));
+                container = if self.expanded {
+                    container.flex_1().min_h(px(0.))
+                } else {
+                    let list_height = count.clamp(1, VISIBLE_FILES) as f32 * ROW_LIST;
+                    container.h(px(list_height + SPACE_2))
+                };
+                container.into_any_element()
+            }
+        });
 
-        let copy_hash = Button::new("copy-hash", "Copy hash")
-            .ghost()
-            .on_click(move |_, window, cx| on_copy(window, cx));
+        let mut files_block = div()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(hsla(p.line))
+            .child(files_header)
+            .children(files_body);
+        files_block = if self.expanded {
+            files_block.flex_1().min_h(px(0.))
+        } else {
+            files_block.flex_none()
+        };
+
+        let mut meta_col = div()
+            .flex()
+            .flex_col()
+            .min_h(px(0.))
+            .child(identity)
+            .child(files_block);
+        let expanded_resize = if self.expanded {
+            meta_col = meta_col.flex_none().w(px(self.expanded_meta_w)).h_full();
+            match self.on_resize_meta {
+                Some(on_resize) => Some(
+                    ResizeHandle::new(
+                        "commit-expanded-meta-resize",
+                        self.expanded_meta_w,
+                        EXPANDED_META_W,
+                        EXPANDED_META_MIN,
+                        EXPANDED_META_MAX,
+                        ResizeEdge::Right,
+                        move |w, window, cx| on_resize(w, window, cx),
+                    )
+                    .into_any_element(),
+                ),
+                None => {
+                    meta_col = meta_col.border_r_1().border_color(hsla(p.line));
+                    None
+                }
+            }
+        } else {
+            meta_col = meta_col.flex_none();
+            None
+        };
+
+        // 4. Flush Edge-to-Edge Diff Pane (zero outer padding, zero box-in-box!)
+        let mut diff_pane = div().flex().flex_1().min_h(px(0.)).min_w(px(0.));
+        if !self.expanded {
+            diff_pane = diff_pane.border_t_1().border_color(hsla(p.line));
+        }
+        diff_pane = diff_pane.children(self.diff);
+
+        let body = if self.expanded {
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h(px(0.))
+                .child(meta_col)
+                .children(expanded_resize)
+                .child(diff_pane)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .child(meta_col)
+                .child(diff_pane)
+        };
 
         div()
             .flex()
             .flex_col()
             .size_full()
             .min_h(px(0.))
-            .gap(px(SPACE_3))
-            .p(px(SPACE_4))
             .bg(hsla(p.bg_panel))
-            .child(header)
-            .child(facts)
-            .child(files_block)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .flex_none()
-                    .gap(px(SPACE_2))
-                    .child(copy_hash)
-                    .children(self.actions),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .border_1()
-                    .border_color(hsla(p.line))
-                    .rounded(px(RADIUS_MD))
-                    .overflow_hidden()
-                    .children(self.diff),
-            )
+            .child(top_bar)
+            .child(body)
     }
 }
 
@@ -381,6 +819,51 @@ mod tests {
         assert_eq!(short_hash(""), "");
     }
 
+    #[test]
+    fn author_initials_handles_multi_single_and_empty_names() {
+        assert_eq!(author_initials("Brendatama Akbar"), "BA");
+        assert_eq!(author_initials("brendatamaar"), "BR");
+        assert_eq!(author_initials("A"), "A");
+        assert_eq!(author_initials("   "), "?");
+    }
+
+    #[test]
+    fn commit_date_prefers_concise_relative_and_falls_back_to_full() {
+        assert_eq!(
+            format_commit_date("Yesterday", "2026-11-27 15:45 +07:00"),
+            "Yesterday"
+        );
+        assert_eq!(
+            format_commit_date("Nov 19", "2026-11-19 21:37 +07:00"),
+            "Nov 19"
+        );
+        assert_eq!(
+            format_commit_date("", "2026-11-19 21:37 +07:00"),
+            "2026-11-19 21:37 +07:00"
+        );
+    }
+
+    #[test]
+    fn duplicate_basenames_flags_only_colliding_filenames() {
+        let files = vec![
+            CommitFile {
+                path: "web/src/index.ts".into(),
+                change: FileChange::Modified,
+            },
+            CommitFile {
+                path: "server/src/index.ts".into(),
+                change: FileChange::Modified,
+            },
+            CommitFile {
+                path: "web/src/Home.astro".into(),
+                change: FileChange::Added,
+            },
+        ];
+        let dupes = duplicate_basenames(&files);
+        assert!(dupes.contains("index.ts"));
+        assert!(!dupes.contains("Home.astro"));
+    }
+
     proptest! {
         /// Nothing but whitespace is lost, and the subject is one line.
         #[test]
@@ -396,6 +879,12 @@ mod tests {
             let short = short_hash(&hash);
             prop_assert!(short.chars().count() <= 7);
             prop_assert!(hash.starts_with(short));
+        }
+
+        #[test]
+        fn author_initials_is_always_non_empty(name in "\\PC{0,40}") {
+            let initials = author_initials(&name);
+            prop_assert!(!initials.is_empty());
         }
     }
 }

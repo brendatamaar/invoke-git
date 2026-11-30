@@ -4,7 +4,7 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use invoke_core::ReflogEntry;
@@ -12,7 +12,10 @@ use tokens::{
     RADIUS_MD, RADIUS_SM, ROW_LIST, SPACE_1, SPACE_2, SPACE_8, TEXT_CODE_SMALL, TEXT_SMALL,
 };
 
-use crate::{Pill, PillTone, TextStyleExt, ThemeExt, convert::hsla, focus, scrollbar::Scrollbar};
+use crate::{
+    Pill, PillTone, TextStyleExt, ThemeExt, components::text_tooltip, convert::hsla, focus,
+    scrollbar::Scrollbar,
+};
 
 type Select = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -20,6 +23,7 @@ type Select = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub struct ReflogView {
     entries: Arc<[ReflogEntry]>,
     selection: Option<usize>,
+    now: i64,
     scroll: UniformListScrollHandle,
     select: Select,
 }
@@ -28,12 +32,14 @@ impl ReflogView {
     pub fn new(
         entries: Arc<[ReflogEntry]>,
         selection: Option<usize>,
+        now: i64,
         scroll: UniformListScrollHandle,
         select: impl Fn(usize, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             entries,
             selection,
+            now,
             scroll,
             select: Rc::new(select),
         }
@@ -45,6 +51,7 @@ impl RenderOnce for ReflogView {
         let count = self.entries.len();
         let entries = self.entries;
         let selected = self.selection;
+        let now = self.now;
         let select = self.select;
         let list = uniform_list("reflog-entries", count, move |range, window, cx| {
             let p = cx.palette();
@@ -117,12 +124,16 @@ impl RenderOnce for ReflogView {
                                 .text_color(hsla(p.ink_muted))
                                 .child(entry.actor.clone()),
                         )
-                        .child(
+                        .child({
+                            let full_ts: SharedString =
+                                crate::time::format_date_time(entry.seconds, entry.offset).into();
                             div()
+                                .id(ElementId::from(("reflog-date", index)))
                                 .flex_none()
                                 .text_color(hsla(p.ink_muted))
-                                .child(crate::time::format_date_time(entry.seconds, entry.offset)),
-                        );
+                                .tooltip(move |_, cx| text_tooltip(full_ts.clone(), cx))
+                                .child(crate::time::relative(now, entry.seconds))
+                        });
                     row = if is_selected {
                         row.bg(hsla(p.bg_raised)).child(
                             div()

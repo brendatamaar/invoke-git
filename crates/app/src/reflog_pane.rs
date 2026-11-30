@@ -4,6 +4,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
@@ -483,11 +484,16 @@ impl Render for ReflogPane {
                 )
                 .child(self.recovery_form(entry, cx))
         });
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         let view = cx.entity();
         let entries = self.entries.clone();
         let list = ReflogView::new(
             entries.clone(),
             self.selected,
+            now,
             self.scroll.clone(),
             move |ix, _, cx| {
                 view.update(cx, |this, cx| {
