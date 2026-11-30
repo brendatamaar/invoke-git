@@ -38,6 +38,7 @@ pub enum PaletteAction {
     ReviewAndPush,
     Refresh,
     Undo,
+    ResetLayout,
     ToggleTheme,
 }
 
