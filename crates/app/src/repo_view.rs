@@ -22,9 +22,9 @@ use tokens::{
 };
 use ui::convert::hsla;
 use ui::{
-    Banner, BannerKind, Button, DiffContent, DiffEvent, DiffView, Divider, EditorEvent, Icon,
-    IconName, Pill, ResizeEdge, ResizeHandle, Section, Segmented, StatusTree, StatusViewMode,
-    Summary, TextEditor, TextStyleExt, ThemeExt, TreeAction, TreeRow, compact_tree_rows, diff_view,
+    Banner, BannerKind, Button, DiffContent, DiffEvent, DiffView, EditorEvent, Icon, IconName,
+    Pill, ResizeEdge, ResizeHandle, Section, Segmented, StatusTree, StatusViewMode, Summary,
+    TextEditor, TextStyleExt, ThemeExt, TreeAction, TreeRow, compact_tree_rows, diff_view,
     file_rows, focus,
 };
 
@@ -1638,7 +1638,7 @@ impl Render for RepoView {
             .flex_none()
             .gap(px(SPACE_1 / 2.0))
             .px(px(SPACE_2))
-            .pt(px(SPACE_1));
+            .pt(px(SPACE_2));
         for (index, (target, label, icon, badge)) in nav_items.into_iter().enumerate() {
             let active = self.page == target;
             let switch = cx.entity();
@@ -1676,9 +1676,9 @@ impl Render for RepoView {
                         .flex_none()
                         .px(px(SPACE_1))
                         .rounded(px(RADIUS_SM))
-                        .bg(hsla(if active { p.accent_soft } else { p.bg_panel }))
+                        .bg(hsla(if active { p.accent_soft } else { p.bg_raised }))
                         .text_style(&TEXT_SMALL, cx)
-                        .font_weight(FontWeight(if active { 600.0 } else { 500.0 }))
+                        .font_weight(FontWeight(500.0))
                         .text_color(hsla(if active { p.accent } else { p.ink_muted }))
                         .child(count)
                 }));
@@ -1744,12 +1744,8 @@ impl Render for RepoView {
             .max_w(gpui::relative(0.28))
             .bg(hsla(p.bg_app))
             .child(nav_list)
-            .child(
-                div()
-                    .px(px(SPACE_3))
-                    .py(px(SPACE_2))
-                    .child(Divider::horizontal()),
-            )
+            // Whitespace, not a rule, separates the views from the refs.
+            .child(div().flex_none().h(px(SPACE_3)))
             .child(
                 div()
                     .flex()
