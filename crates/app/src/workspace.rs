@@ -971,6 +971,11 @@ impl Workspace {
                     repo.update(cx, |view, cx| view.trigger_undo(cx));
                 }
             }
+            PaletteAction::ResetLayout => {
+                if let Some(repo) = active {
+                    repo.update(cx, |view, cx| view.reset_layout(cx));
+                }
+            }
             PaletteAction::ToggleTheme => {
                 let next = match cx.ui_theme().theme() {
                     Theme::Dark => Theme::Light,
