@@ -97,7 +97,14 @@ fn query_source(lang: Language) -> String {
             tree_sitter_svelte_ng::HIGHLIGHTS_QUERY
         ),
         Language::Vue => format!("{}\n{}", tree_sitter_html::HIGHLIGHTS_QUERY, VUE_QUERY),
-        Language::Scss => tree_sitter_scss::HIGHLIGHTS_QUERY.to_string(),
+        // The SCSS query (nvim-treesitter style) covers only what SCSS adds
+        // and expects to inherit CSS; the grammar reuses CSS's node names,
+        // so the CSS query is prepended.
+        Language::Scss => format!(
+            "{}\n{}",
+            tree_sitter_css::HIGHLIGHTS_QUERY,
+            tree_sitter_scss::HIGHLIGHTS_QUERY
+        ),
         Language::Xml => tree_sitter_xml::XML_HIGHLIGHT_QUERY.to_string(),
     }
 }

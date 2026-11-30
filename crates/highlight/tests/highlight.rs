@@ -181,6 +181,13 @@ const SAMPLES: &[(Language, &str, Capture, &str)] = &[
         Capture::Comment,
         "// c",
     ),
+    // Plain CSS inside SCSS comes from the CSS query the SCSS one inherits.
+    (
+        Language::Scss,
+        ".a { .b { width: 10px; } }\n",
+        Capture::Number,
+        "10",
+    ),
     (Language::Xml, "<a b=\"c\">t</a>\n", Capture::Type, "a"),
     (
         Language::Xml,
