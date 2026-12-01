@@ -1241,10 +1241,25 @@ impl RepoView {
         while let Some(file) = self.queue.pop_front() {
             let event = match file {
                 QueuedFile::Toggle(section, path) => {
-                    if !has(&disk.status, section, &path) {
+                    // The toggles of one section that follow go with it, as
+                    // one write: a folder or "Stage all" is one git run.
+                    let mut paths = Vec::new();
+                    if has(&disk.status, section, &path) {
+                        paths.push(path);
+                    }
+                    while let Some(QueuedFile::Toggle(next, _)) = self.queue.front()
+                        && *next == section
+                    {
+                        if let Some(QueuedFile::Toggle(_, path)) = self.queue.pop_front()
+                            && has(&disk.status, section, &path)
+                        {
+                            paths.push(path);
+                        }
+                    }
+                    if paths.is_empty() {
                         continue;
                     }
-                    staging::file_request(section, path, disk.index.clone())
+                    staging::files_request(section, paths, disk.index.clone())
                 }
                 QueuedFile::Discard(event) => *event,
             };

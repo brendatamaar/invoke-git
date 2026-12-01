@@ -48,54 +48,78 @@ impl StagingRunner {
         Event::OpFinished(op, self.apply_outcome(patch, expect_index))
     }
 
-    /// Run whole-file Git staging against a private index. The real index
-    /// stays locked until the successful result can be installed atomically.
-    pub(crate) fn apply_path(&self, args: &GitArgs, path: &RepoPath, expect: &Expect) -> OpOutcome {
-        match self.write_path(args, path, expect) {
+    /// Run whole-file Git staging of `paths` against a private index, in one
+    /// git run (two when some paths are gone from disk on Windows). The real
+    /// index stays locked until the successful result can be installed
+    /// atomically, so either every path is staged or none is.
+    pub(crate) fn apply_paths(
+        &self,
+        args: &GitArgs,
+        paths: &[RepoPath],
+        expect: &Expect,
+    ) -> OpOutcome {
+        match self.write_paths(args, paths, expect) {
             Ok(()) => OpOutcome::Succeeded,
             Err(failure) => OpOutcome::Failed(failure),
         }
     }
 
-    fn write_path(&self, args: &GitArgs, path: &RepoPath, expect: &Expect) -> Result<(), Failure> {
+    fn write_paths(
+        &self,
+        args: &GitArgs,
+        paths: &[RepoPath],
+        expect: &Expect,
+    ) -> Result<(), Failure> {
         let invalid = |details| Failure {
             class: ErrorClass::PreconditionChanged,
             details,
         };
+        let what = match paths {
+            [path] => path.0.clone(),
+            _ => format!("{} files", paths.len()),
+        };
         let environment = |error: std::io::Error| Failure {
             class: ErrorClass::Environment,
-            details: format!("stage {}: {error}", path.0),
+            details: format!("stage {what}: {error}"),
         };
+        if paths.is_empty() {
+            return Err(invalid("no paths to stage".into()));
+        }
+        let unstage = matches!(args, GitArgs::RestoreStagedPaths(_));
         let lock = precondition::IndexLock::acquire(&self.paths, expect)?;
-        crate::discard::check_repo_path(path).map_err(invalid)?;
         let repo = precondition::open_with_worktree(&self.paths).map_err(invalid)?;
-        let entry = crate::discard::index_entry(&repo, path).map_err(invalid)?;
         let source = match &expect.head {
-            Head::Branch { oid, .. } | Head::Detached(oid)
-                if matches!(args, GitArgs::RestoreStagedPath(_)) =>
-            {
-                Some(oid)
-            }
+            Head::Branch { oid, .. } | Head::Detached(oid) if unstage => Some(oid),
             _ => None,
         };
-        if let Some(source) = source {
-            let id = gix::ObjectId::from_hex(source.as_hex().as_bytes())
-                .map_err(|e| invalid(e.to_string()))?;
-            let commit = repo.find_commit(id).map_err(|e| invalid(e.to_string()))?;
-            let tree = commit.tree().map_err(|e| invalid(e.to_string()))?;
-            let entry = tree
-                .lookup_entry_by_path(path.0.as_str())
-                .map_err(|e| invalid(e.to_string()))?;
-            if entry.is_some_and(|entry| {
-                matches!(
-                    entry.mode().kind(),
-                    gix::object::tree::EntryKind::Tree | gix::object::tree::EntryKind::Commit
-                )
-            }) {
-                return Err(invalid(format!(
-                    "{} is a directory or submodule in HEAD",
-                    path.0
-                )));
+        let head_tree = match source {
+            Some(source) => {
+                let id = gix::ObjectId::from_hex(source.as_hex().as_bytes())
+                    .map_err(|e| invalid(e.to_string()))?;
+                let commit = repo.find_commit(id).map_err(|e| invalid(e.to_string()))?;
+                Some(commit.tree().map_err(|e| invalid(e.to_string()))?)
+            }
+            None => None,
+        };
+        let mut entries = Vec::with_capacity(paths.len());
+        for path in paths {
+            crate::discard::check_repo_path(path).map_err(invalid)?;
+            entries.push(crate::discard::index_entry(&repo, path).map_err(invalid)?);
+            if let Some(tree) = &head_tree {
+                let entry = tree
+                    .lookup_entry_by_path(path.0.as_str())
+                    .map_err(|e| invalid(e.to_string()))?;
+                if entry.is_some_and(|entry| {
+                    matches!(
+                        entry.mode().kind(),
+                        gix::object::tree::EntryKind::Tree | gix::object::tree::EntryKind::Commit
+                    )
+                }) {
+                    return Err(invalid(format!(
+                        "{} is a directory or submodule in HEAD",
+                        path.0
+                    )));
+                }
             }
         }
         let scratch = precondition::ScratchDir::for_index(&self.paths).map_err(environment)?;
@@ -115,63 +139,94 @@ impl StagingRunner {
                 .and_then(|file| file.set_modified(modified))
                 .map_err(environment)?;
         }
-        // An unstage only writes the index. For add, validate the path
+        // An unstage only writes the index. For add, validate each path
         // immediately before reading it, including while Git runs on Windows.
-        let add = matches!(args, GitArgs::AddPath(_));
         #[cfg(not(windows))]
-        if add {
-            let full = crate::discard::worktree_path(&self.paths.workdir, path).map_err(invalid)?;
-            crate::discard::check_leaf(&full, path).map_err(invalid)?;
+        if !unstage {
+            for path in paths {
+                let full =
+                    crate::discard::worktree_path(&self.paths.workdir, path).map_err(invalid)?;
+                crate::discard::check_leaf(&full, path).map_err(invalid)?;
+            }
         }
+        // Every path stays pinned until git is done with all of them.
         #[cfg(windows)]
-        let (_guards, missing) = if add {
-            crate::discard::stage_path_guard(&self.paths.workdir, path).map_err(invalid)?
-        } else {
-            (Vec::new(), None)
+        let mut _guards = Vec::new();
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut missing: Vec<Option<std::path::PathBuf>> = vec![None; paths.len()];
+        #[cfg(windows)]
+        if !unstage {
+            for (at, path) in paths.iter().enumerate() {
+                let (guards, gone) =
+                    crate::discard::stage_path_guard(&self.paths.workdir, path).map_err(invalid)?;
+                _guards.extend(guards);
+                missing[at] = gone;
+            }
+        }
+        // A path with a missing component cannot be pinned: it is removed by
+        // its exact indexed name, without traversing the worktree. So is
+        // every path of an unstage on an unborn branch.
+        let unborn_unstage = unstage && matches!(expect.head, Head::Unborn(_));
+        let mut removed = Vec::new();
+        let mut kept = Vec::new();
+        for ((path, entry), gone) in paths.iter().zip(&entries).zip(&missing) {
+            if gone.is_some() && entry.is_none() {
+                return Err(invalid(format!("{} no longer exists", path.0)));
+            }
+            if gone.is_some() || unborn_unstage {
+                removed.push(path.clone());
+            } else {
+                kept.push(path.clone());
+            }
+        }
+        let run = |mut command: std::process::Command| -> Result<(), Failure> {
+            command
+                .envs(self.env.iter().cloned())
+                .env("GIT_INDEX_FILE", &copy);
+            let done = run_child(command, None, None, &Control::default()).map_err(environment)?;
+            if done.success {
+                Ok(())
+            } else {
+                Err(Failure {
+                    class: ErrorClass::PreconditionChanged,
+                    details: done.output,
+                })
+            }
         };
-        #[cfg(windows)]
-        let remove_missing = missing.is_some();
-        #[cfg(not(windows))]
-        let remove_missing = false;
-
-        if remove_missing && entry.is_none() {
-            return Err(invalid(format!("{} no longer exists", path.0)));
-        }
-        let mut command = self.git.command(&self.paths.workdir);
-        if remove_missing
-            || (matches!(args, GitArgs::RestoreStagedPath(_))
-                && matches!(expect.head, Head::Unborn(_)))
-        {
-            // A missing component cannot be pinned. Remove only the exact
-            // indexed path without traversing the worktree in this case.
+        if !removed.is_empty() {
+            let mut command = self.git.command(&self.paths.workdir);
             command
                 .args(GLOBAL_ARGS)
-                .args(["update-index", "--force-remove", "--", &path.0]);
-        } else {
-            let mut run = invocation(args);
-            if let Some(source) = source {
-                run.args
-                    .insert(run.args.len() - 2, format!("--source={source}").into());
-            }
-            command.args(run.args);
+                .args(["update-index", "--force-remove", "--"])
+                .args(removed.iter().map(|path| &path.0));
+            run(command)?;
         }
-        command
-            .envs(self.env.iter().cloned())
-            .env("GIT_INDEX_FILE", &copy);
-        let done = run_child(command, None, None, &Control::default()).map_err(environment)?;
-        if !done.success {
-            return Err(Failure {
-                class: ErrorClass::PreconditionChanged,
-                details: done.output,
+        if !kept.is_empty() {
+            let mut command = self.git.command(&self.paths.workdir);
+            let mut invoked = invocation(&if unstage {
+                GitArgs::RestoreStagedPaths(kept)
+            } else {
+                GitArgs::AddPaths(kept)
             });
+            if let Some(source) = source
+                && let Some(at) = invoked.args.iter().position(|arg| arg == "--")
+            {
+                invoked.args.insert(at, format!("--source={source}").into());
+            }
+            command.args(invoked.args);
+            run(command)?;
         }
         #[cfg(windows)]
-        if let Some(missing) = missing {
+        for (path, gone) in paths.iter().zip(&missing) {
             // Ancestors of the first absent component are still pinned.
-            match fs::symlink_metadata(&missing) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(environment(error)),
-                Ok(_) => return Err(invalid(format!("{} reappeared during staging", path.0))),
+            if let Some(gone) = gone {
+                match fs::symlink_metadata(gone) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(environment(error)),
+                    Ok(_) => {
+                        return Err(invalid(format!("{} reappeared during staging", path.0)));
+                    }
+                }
             }
         }
         let bytes = fs::read(&copy).map_err(environment)?;

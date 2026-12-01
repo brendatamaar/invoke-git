@@ -5,8 +5,8 @@
 
 use diff::{Direction, Mode, PatchSpec, Pick, TextDiff, build_patch};
 use invoke_core::{
-    DiscardRequest, Event, FileAction, FileRequest, IndexId, Patch, RepoPath, Selection,
-    StageRequest,
+    DiscardRequest, Event, FileAction, FileRequest, FilesRequest, IndexAction, IndexId, Patch,
+    RepoPath, Selection, StageRequest,
 };
 use ui::{InputsMeta, Section};
 
@@ -16,6 +16,25 @@ pub enum Part {
     File,
     Hunk(usize),
     Lines { hunk: usize, lines: Vec<usize> },
+}
+
+/// Several whole files of one section at once (a folder, "Stage all"): one
+/// write, one undo point. One file goes as a plain file request.
+pub fn files_request(section: Section, mut paths: Vec<RepoPath>, based_on: IndexId) -> Event {
+    if paths.len() == 1
+        && let Some(path) = paths.pop()
+    {
+        return file_request(section, path, based_on);
+    }
+    let action = match section {
+        Section::Unstaged => IndexAction::Stage,
+        Section::Staged => IndexAction::Unstage,
+    };
+    Event::FilesRequested(FilesRequest {
+        paths,
+        action,
+        based_on,
+    })
 }
 
 pub fn file_request(section: Section, path: RepoPath, based_on: IndexId) -> Event {

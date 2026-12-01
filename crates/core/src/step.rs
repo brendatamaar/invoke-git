@@ -15,7 +15,7 @@ use crate::ops::{
     ErrorClass, Failure, GitArgs, Lease, OpOutcome, PullMode, RemoteBranch, StageRequest,
     WriteRequest,
 };
-use crate::ops::{FileAction, FileRequest};
+use crate::ops::{FileAction, FileRequest, IndexAction};
 use crate::rebase::{
     RebaseControl, RebaseFinish, RebaseIntent, RebaseOrigin, RebaseRun, RebaseState, RebaseUndo,
 };
@@ -49,6 +49,17 @@ pub fn step(mut state: RepoState, event: Event) -> (RepoState, Vec<Command>) {
             enqueue_index_write(&mut state, Action::Unstage, request, WriteRequest::Unstage);
         }
         Event::FileRequested(request) => enqueue(&mut state, WriteRequest::File(request)),
+        Event::FilesRequested(request) => {
+            if request.paths.is_empty() {
+                let action = match request.action {
+                    IndexAction::Stage => Action::Stage,
+                    IndexAction::Unstage => Action::Unstage,
+                };
+                refuse_because(&mut state, action, Refusal::NothingSelected);
+            } else {
+                enqueue(&mut state, WriteRequest::Files(request));
+            }
+        }
         // Task 13: an empty patch changes nothing and is refused up front.
         Event::DiscardRequested(request) => {
             if request.patch.0.is_empty() {
@@ -482,6 +493,14 @@ fn enqueue_front(state: &mut RepoState, request: WriteRequest) -> OpId {
     id
 }
 
+/// "Stage a.rs" for one file, "Stage 3 files" for more.
+fn files_label(verb: &str, paths: &[crate::RepoPath]) -> String {
+    match paths {
+        [path] => format!("{verb} {}", path.0),
+        _ => format!("{verb} {} files", paths.len()),
+    }
+}
+
 /// A whole-file stage or unstage that the shell refused because the index
 /// or its lock changed under it. Patches (hunks, lines) are built from one
 /// index and discards rewrite files, so those are never run again blindly.
@@ -491,7 +510,7 @@ fn retries_after_collision(request: &WriteRequest, outcome: &OpOutcome) -> bool 
         WriteRequest::File(FileRequest {
             action: FileAction::Stage | FileAction::Unstage,
             ..
-        })
+        }) | WriteRequest::Files(_)
     ) && matches!(
         outcome,
         OpOutcome::Failed(Failure {
@@ -524,7 +543,10 @@ fn cancel(state: &mut RepoState, op: OpId, commands: &mut Vec<Command>) {
             || is_conflict_flow(&running.request)
             || matches!(
                 running.request,
-                WriteRequest::Discard(_) | WriteRequest::File(_) | WriteRequest::Reset { .. }
+                WriteRequest::Discard(_)
+                    | WriteRequest::File(_)
+                    | WriteRequest::Files(_)
+                    | WriteRequest::Reset { .. }
             )
         {
             return;
@@ -932,11 +954,15 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
             WriteRequest::File(file) => {
                 let path = &file.path;
                 let (action, verb, args) = match &file.action {
-                    FileAction::Stage => (Action::Stage, "Stage", GitArgs::AddPath(path.clone())),
+                    FileAction::Stage => (
+                        Action::Stage,
+                        "Stage",
+                        GitArgs::AddPaths(vec![path.clone()]),
+                    ),
                     FileAction::Unstage => (
                         Action::Unstage,
                         "Unstage",
-                        GitArgs::RestoreStagedPath(path.clone()),
+                        GitArgs::RestoreStagedPaths(vec![path.clone()]),
                     ),
                     FileAction::Discard { file } => (
                         Action::Discard,
@@ -973,6 +999,44 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                         index: expect.index.clone(),
                         index_effect,
                         reverse,
+                    };
+                    commands.push(Command::SnapshotForUndo(point.clone()));
+                    state.undo.pending = UndoPending::Recording { point };
+                }
+                commands.push(Command::RunGit {
+                    op: id,
+                    args,
+                    expect,
+                });
+            }
+            // Whole files in one go: planned like one file, one undo point
+            // for all of them (the index bytes are restored as a whole).
+            WriteRequest::Files(files) => {
+                let (action, verb, args) = match files.action {
+                    IndexAction::Stage => (
+                        Action::Stage,
+                        "Stage",
+                        GitArgs::AddPaths(files.paths.clone()),
+                    ),
+                    IndexAction::Unstage => (
+                        Action::Unstage,
+                        "Unstage",
+                        GitArgs::RestoreStagedPaths(files.paths.clone()),
+                    ),
+                };
+                if files.based_on != expect.index && state.ops.retry != Some(id) {
+                    refuse_because(state, action, Refusal::StaleDiff);
+                    continue;
+                }
+                if !matches!(state.rebase, RebaseState::Paused(_)) {
+                    let point = UndoPoint {
+                        op: id,
+                        label: files_label(verb, &files.paths),
+                        head: HeadTarget::of(&disk.head),
+                        refs: Vec::new(),
+                        index: expect.index.clone(),
+                        index_effect: IndexEffect::RestoreBytes,
+                        reverse: Reversal::Refs,
                     };
                     commands.push(Command::SnapshotForUndo(point.clone()));
                     state.undo.pending = UndoPending::Recording { point };

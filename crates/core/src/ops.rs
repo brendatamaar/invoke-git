@@ -29,6 +29,9 @@ pub enum WriteRequest {
     // Task 13: takes lines out of a worktree file; undoable.
     Discard(DiscardRequest),
     File(FileRequest),
+    // Several whole files at once (a folder, "Stage all"): one undo point,
+    // one git run, one read.
+    Files(FilesRequest),
     // Task 15: branches. Checked against the fresh snapshot at dispatch.
     CreateBranch {
         name: BranchName,
@@ -243,8 +246,10 @@ pub struct Lease {
 /// typed here lets tests check what the core asked for without parsing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitArgs {
-    AddPath(RepoPath),
-    RestoreStagedPath(RepoPath),
+    /// `git add` of whole files (one or more).
+    AddPaths(Vec<RepoPath>),
+    /// `git restore --staged` of whole files (one or more).
+    RestoreStagedPaths(Vec<RepoPath>),
     DiscardPath {
         path: RepoPath,
         file: Option<FileVersion>,
@@ -433,8 +438,8 @@ impl GitArgs {
             oid: oid.cloned(),
         };
         match self {
-            GitArgs::AddPath(_)
-            | GitArgs::RestoreStagedPath(_)
+            GitArgs::AddPaths(_)
+            | GitArgs::RestoreStagedPaths(_)
             | GitArgs::DiscardPath { .. }
             | GitArgs::Commit { .. }
             | GitArgs::StashSave { .. }
@@ -651,6 +656,21 @@ pub struct FileRequest {
     pub path: RepoPath,
     pub action: FileAction,
     pub based_on: IndexId,
+}
+
+/// Several whole files staged or unstaged together; never empty once the core
+/// accepts it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilesRequest {
+    pub paths: Vec<RepoPath>,
+    pub action: IndexAction,
+    pub based_on: IndexId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexAction {
+    Stage,
+    Unstage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

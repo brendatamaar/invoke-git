@@ -1110,3 +1110,57 @@ fn whole_file_stage_and_undo_keep_a_deleted_path_deleted() {
     assert_eq!(repo.index_entries(), before);
     assert!(!repo.paths.workdir.join("dir").exists());
 }
+
+#[test]
+fn several_whole_files_stage_and_unstage_as_one_write_and_one_undo() {
+    use invoke_core::{FilesRequest, IndexAction};
+
+    let repo = TempRepo::new();
+    repo.write("a", "a\n");
+    repo.write("dir/b", "b\n");
+    repo.write("gone", "g\n");
+    repo.commit_all("base");
+    repo.write("a", "a2\n");
+    repo.write("dir/b", "b2\n");
+    fs::remove_file(repo.paths.workdir.join("gone")).unwrap();
+    repo.write("new", "n\n");
+    let at_head = repo.index_entries();
+    let mut driver = Driver::open(&repo);
+    let paths: Vec<RepoPath> = ["a", "dir/b", "gone", "new"]
+        .map(|path| RepoPath(path.into()))
+        .to_vec();
+    let request = |action| {
+        Event::FilesRequested(FilesRequest {
+            paths: paths.clone(),
+            action,
+            based_on: shell::precondition::current(&repo.paths).unwrap().index,
+        })
+    };
+
+    driver.deliver(request(IndexAction::Stage));
+    assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+    for path in ["a", "dir/b", "new"] {
+        assert_eq!(
+            repo.index_bytes(path),
+            Some(repo.worktree_bytes(path)),
+            "{path}"
+        );
+    }
+    assert_eq!(repo.index_bytes("gone"), None);
+    // The worktree is untouched (law 4) and matches the index everywhere.
+    assert_eq!(repo.git(&["diff", "--name-only"]), "");
+    assert_eq!(repo.worktree_bytes("a"), b"a2\n");
+
+    // One undo takes back the whole list.
+    driver.deliver(Event::UndoRequested);
+    assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+    assert_eq!(repo.index_entries(), at_head);
+
+    // Stage then unstage the same list restores the index (law 6).
+    driver.deliver(request(IndexAction::Stage));
+    assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+    driver.deliver(request(IndexAction::Unstage));
+    assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+    assert_eq!(repo.index_entries(), at_head);
+    assert_eq!(repo.worktree_bytes("new"), b"n\n");
+}

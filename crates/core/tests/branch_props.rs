@@ -384,8 +384,8 @@ impl Sim {
                 moved.insert(n.to_ref());
                 recorded_names = vec![n.to_ref()];
             }
-            GitArgs::AddPath(_)
-            | GitArgs::RestoreStagedPath(_)
+            GitArgs::AddPaths(_)
+            | GitArgs::RestoreStagedPaths(_)
             | GitArgs::DiscardPath { .. }
             | GitArgs::Commit { .. }
             | GitArgs::StashSave { .. }

@@ -170,10 +170,10 @@ pub struct Invocation {
 pub fn invocation(args: &GitArgs) -> Invocation {
     let mut argv: Vec<OsString> = GLOBAL_ARGS.iter().map(OsString::from).collect();
     match args {
-        GitArgs::AddPath(path) => stage_path(argv, path),
-        GitArgs::RestoreStagedPath(path) => {
+        GitArgs::AddPaths(paths) => stage_paths(argv, paths),
+        GitArgs::RestoreStagedPaths(paths) => {
             argv.extend(["--literal-pathspecs", "restore", "--staged", "--"].map(OsString::from));
-            argv.push((&path.0).into());
+            argv.extend(paths.iter().map(|path| OsString::from(&path.0)));
             plain(argv)
         }
         GitArgs::DiscardPath { path, .. } => {
@@ -386,7 +386,7 @@ pub fn invocation(args: &GitArgs) -> Invocation {
             argv.push((&path.0).into());
             plain(argv)
         }
-        GitArgs::ResolveStage { path } => stage_path(argv, path),
+        GitArgs::ResolveStage { path } => stage_paths(argv, std::slice::from_ref(path)),
         GitArgs::InteractiveRebase(plan) => {
             argv.extend(
                 [
@@ -562,7 +562,10 @@ pub fn invocations(args: &GitArgs) -> Vec<Invocation> {
     match args {
         GitArgs::ResolveTakeSide { path, .. } => {
             let argv = GLOBAL_ARGS.iter().map(OsString::from).collect();
-            vec![invocation(args), stage_path(argv, path)]
+            vec![
+                invocation(args),
+                stage_paths(argv, std::slice::from_ref(path)),
+            ]
         }
         _ => vec![invocation(args)],
     }
@@ -570,9 +573,9 @@ pub fn invocations(args: &GitArgs) -> Vec<Invocation> {
 
 /// `git add -- <path>`. It also stages a deletion when the user removed the
 /// file by hand (git 2.x stages removals named explicitly).
-fn stage_path(mut argv: Vec<OsString>, path: &RepoPath) -> Invocation {
+fn stage_paths(mut argv: Vec<OsString>, paths: &[RepoPath]) -> Invocation {
     argv.extend(["--literal-pathspecs", "add", "--"].map(OsString::from));
-    argv.push((&path.0).into());
+    argv.extend(paths.iter().map(|path| OsString::from(&path.0)));
     plain(argv)
 }
 

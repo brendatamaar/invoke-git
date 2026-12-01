@@ -6,8 +6,8 @@ use crate::advanced::{SubmoduleOp, WorktreeSpec};
 use crate::conflict::ResolveChoice;
 use crate::ids::{BranchName, IndexId, Oid, OpId, ReadId, RefName, RepoPath, TagName};
 use crate::ops::{
-    AuthAnswer, AuthPrompt, BranchStart, DiscardRequest, Failure, FileRequest, GitArgs, OpOutcome,
-    Patch, Progress, PullMode, RemoteBranch, StageRequest,
+    AuthAnswer, AuthPrompt, BranchStart, DiscardRequest, Failure, FileRequest, FilesRequest,
+    GitArgs, OpOutcome, Patch, Progress, PullMode, RemoteBranch, StageRequest,
 };
 use crate::reflog::ResetMode;
 use crate::state::{DiskState, Head};
@@ -22,6 +22,7 @@ pub enum Event {
     StageRequested(StageRequest),
     UnstageRequested(StageRequest),
     FileRequested(FileRequest),
+    FilesRequested(FilesRequest),
     // Task 13.
     DiscardRequested(DiscardRequest),
     CommitRequested {

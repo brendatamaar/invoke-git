@@ -250,9 +250,9 @@ proptest! {
         }));
         if current {
             let args = if unstage {
-                GitArgs::RestoreStagedPath(path)
+                GitArgs::RestoreStagedPaths(vec![path])
             } else {
-                GitArgs::AddPath(path)
+                GitArgs::AddPaths(vec![path])
             };
             let correct = matches!(commands.as_slice(),
                 [Command::SnapshotForUndo(point), Command::RunGit { args: actual, expect, .. }]
@@ -480,5 +480,79 @@ proptest! {
         }
         prop_assert!(runs <= 2, "ran {} times", runs);
         prop_assert!(state.ops.queued.is_empty());
+    }
+}
+
+// Several whole files at once: one undo point, one git run.
+
+fn files_request(paths: &[&str], action: IndexAction, based_on: IndexId) -> Event {
+    Event::FilesRequested(FilesRequest {
+        paths: paths.iter().map(|path| RepoPath((*path).into())).collect(),
+        action,
+        based_on,
+    })
+}
+
+#[test]
+fn an_empty_file_list_is_refused_at_once() {
+    let state = ready(disk(index('b'), LockState::Free));
+    let (state, commands) = step(state, files_request(&[], IndexAction::Unstage, index('b')));
+    assert!(commands.is_empty(), "{commands:?}");
+    assert_eq!(
+        state.notice,
+        Some(Notice::Refused {
+            action: Action::Unstage,
+            reason: Refusal::NothingSelected,
+        })
+    );
+}
+
+proptest! {
+    // A list of files runs as one guarded write, with one undo point that
+    // restores the whole index, exactly when its index is the one on disk;
+    // a collision is retried like a single file.
+    #[test]
+    fn several_files_run_as_one_write(
+        names in proptest::collection::btree_set("[a-z]{1,6}(/[a-z]{1,6})?", 1..8),
+        unstage: bool,
+        current: bool,
+    ) {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let action = if unstage { IndexAction::Unstage } else { IndexAction::Stage };
+        let on_disk = if current { index('b') } else { index('c') };
+        let state = ready(disk(on_disk, LockState::Free));
+        let (state, commands) = step(state, files_request(&names, action, index('b')));
+        if !current {
+            prop_assert!(commands.is_empty());
+            let refused = matches!(state.notice, Some(Notice::Refused { reason: Refusal::StaleDiff, .. }));
+            prop_assert!(refused);
+            return Ok(());
+        }
+        let paths: Vec<RepoPath> = names.iter().map(|name| RepoPath((*name).into())).collect();
+        let args = if unstage {
+            GitArgs::RestoreStagedPaths(paths.clone())
+        } else {
+            GitArgs::AddPaths(paths.clone())
+        };
+        let [Command::SnapshotForUndo(point), Command::RunGit { op, args: actual, .. }] =
+            commands.as_slice()
+        else {
+            return Err(TestCaseError::fail(format!("{commands:?}")));
+        };
+        prop_assert_eq!(actual, &args);
+        prop_assert_eq!(point.index_effect, IndexEffect::RestoreBytes);
+        let verb = if unstage { "Unstage" } else { "Stage" };
+        let label = if names.len() == 1 {
+            format!("{verb} {}", names[0])
+        } else {
+            format!("{verb} {} files", names.len())
+        };
+        prop_assert_eq!(&point.label, &label);
+        // A collision runs the same list once more.
+        let (state, asked) = step(state.clone(), Event::OpFinished(*op, failed(ErrorClass::PreconditionChanged)));
+        prop_assert!(state.notice.is_none() && state.ops.retry.is_some());
+        let (_, commands) = land_read(state, &asked, index('c'));
+        let rerun = commands.iter().any(|command| matches!(command, Command::RunGit { args: again, .. } if *again == args));
+        prop_assert!(rerun, "{commands:?}");
     }
 }

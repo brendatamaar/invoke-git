@@ -278,10 +278,10 @@ impl Job {
             return OpOutcome::Failed(failure);
         }
         match &self.args {
-            GitArgs::AddPath(path) | GitArgs::RestoreStagedPath(path) => {
+            GitArgs::AddPaths(paths) | GitArgs::RestoreStagedPaths(paths) => {
                 return crate::staging::StagingRunner::new(self.git, self.paths)
                     .with_env(self.env)
-                    .apply_path(&self.args, path, &self.expect);
+                    .apply_paths(&self.args, paths, &self.expect);
             }
             GitArgs::DiscardPath { path, file } => {
                 return crate::discard::DiscardRunner::new(self.git, self.paths)
