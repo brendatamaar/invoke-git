@@ -1485,6 +1485,18 @@ impl Render for ReviewPane {
 
         let (push_this, next_note) = (cx.entity(), cx.entity());
         let can_push = self.reviewed_push(cx).is_some();
+        let pushing =
+            sync::busy(&self.session.read(cx).state).filter(|busy| busy.slot == sync::Slot::Push);
+        let mut push_button = Button::new(
+            "review-push",
+            crate::sync_view::busy_label(pushing.as_ref(), push_action),
+        )
+        .primary()
+        .disabled(!can_push)
+        .on_click(move |_, _, cx| push_this.update(cx, |pane, cx| pane.push(cx)));
+        if let Some(pushing) = &pushing {
+            push_button = crate::sync_view::while_busy(push_button, pushing, &self.session);
+        }
         let push_scope = if count > 0 {
             format!("All outgoing commits to {target}")
         } else if creates_branch {
@@ -1528,12 +1540,7 @@ impl Render for ReviewPane {
             )
             .child(div().flex_1())
             .child(back(cx))
-            .child(
-                Button::new("review-push", push_action)
-                    .primary()
-                    .disabled(!can_push)
-                    .on_click(move |_, _, cx| push_this.update(cx, |pane, cx| pane.push(cx))),
-            );
+            .child(push_button);
 
         let resize_aside = cx.entity();
         div()

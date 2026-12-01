@@ -52,6 +52,8 @@ pub fn host_key_answer(trust: bool) -> AuthAnswer {
 
 pub struct AuthPromptView {
     prompt: AuthPrompt,
+    /// The operation that asks, above the heading ("Pushing to origin/main").
+    context: Option<String>,
     field: Option<Entity<TextEditor>>,
     _subscription: Option<Subscription>,
 }
@@ -78,9 +80,16 @@ impl AuthPromptView {
         });
         Self {
             prompt,
+            context: None,
             field,
             _subscription: subscription,
         }
+    }
+
+    /// Names the operation that asks, for a prompt shown away from it.
+    pub fn with_context(mut self, context: impl Into<String>) -> Self {
+        self.context = Some(context.into());
+        self
     }
 
     /// Puts the cursor in the field.
@@ -161,6 +170,12 @@ impl Render for AuthPromptView {
             .bg(hsla(p.bg_raised))
             .border_1()
             .border_color(hsla(p.line_control))
+            .children(self.context.clone().map(|context| {
+                div()
+                    .text_style(&TEXT_SMALL, cx)
+                    .text_color(hsla(p.ink_muted))
+                    .child(context)
+            }))
             .child(
                 div()
                     .text_style(&TEXT_BODY_MEDIUM, cx)

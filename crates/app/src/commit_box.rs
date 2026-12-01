@@ -17,6 +17,7 @@ use tokens::{SPACE_2, TEXT_CODE_SMALL, TEXT_SMALL};
 use ui::convert::hsla;
 use ui::{Button, CheckState, Checkbox, EditorEvent, TextEditor, TextStyleExt, ThemeExt};
 
+use crate::linger::Linger;
 use crate::session::RepoSession;
 
 /// The Commit button's words and whether it can be pressed.
@@ -47,6 +48,9 @@ pub struct CommitBox {
     pending: Option<(OpId, String)>,
     /// The merge message was offered once for this merge.
     merge_offered: bool,
+    /// Another process's `index.lock`, once it has lasted (an editor's
+    /// `git status` holds it for a moment; a commit then just waits).
+    lock_held: Linger,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -73,6 +77,7 @@ impl CommitBox {
             draft: None,
             pending: None,
             merge_offered: false,
+            lock_held: Linger::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -114,7 +119,7 @@ impl CommitBox {
         if self.pending.is_some() {
             return Err("Commit in progress…");
         }
-        if disk.lock == LockState::HeldByOther {
+        if disk.lock == LockState::HeldByOther && self.lock_held.shown() {
             return Err("Another Git process holds the index lock.");
         }
         if self.amend_target.is_some() {
@@ -162,6 +167,18 @@ impl CommitBox {
     /// Reacts to the session: a commit that succeeded clears the box; a
     /// merge in progress offers git's own message once.
     fn session_changed(&mut self, cx: &mut Context<Self>) {
+        // While one of our own writes runs, the lock on disk is its own.
+        let held = {
+            let state = &self.session.read(cx).state;
+            state.ops.running.is_none()
+                && state
+                    .snapshot
+                    .disk()
+                    .is_some_and(|disk| disk.lock == LockState::HeldByOther)
+        };
+        let mut lock_held = std::mem::take(&mut self.lock_held);
+        lock_held.set(held, |this: &mut Self| &mut this.lock_held, cx);
+        self.lock_held = lock_held;
         let (notice, merging) = {
             let state = &self.session.read(cx).state;
             (

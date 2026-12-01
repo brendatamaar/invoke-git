@@ -259,6 +259,113 @@ pub fn what(request: &WriteRequest) -> Option<String> {
     }
 }
 
+/// The words for a network operation that finished, for the banner that
+/// says so; `None` where `what` has none.
+pub fn done(request: &WriteRequest) -> Option<String> {
+    match request {
+        WriteRequest::Fetch { remote } => Some(format!("Fetched {remote}")),
+        WriteRequest::Pull { from, .. } => Some(format!("Pulled {}", remote_text(from))),
+        WriteRequest::Push { to, lease, .. } => Some(if lease.is_some() {
+            format!("Force pushed to {}", remote_text(to))
+        } else {
+            format!("Pushed to {}", remote_text(to))
+        }),
+        WriteRequest::WorktreeAdd { path, .. } => Some(format!("Added worktree {path}")),
+        WriteRequest::WorktreeRemove { path, .. } => Some(format!("Removed worktree {path}")),
+        WriteRequest::Submodule { op, path } => {
+            let verb = match op {
+                invoke_core::SubmoduleOp::Init => "Initialized",
+                invoke_core::SubmoduleOp::UpdateInitRecursive => "Updated",
+                invoke_core::SubmoduleOp::SyncRecursive => "Synced",
+            };
+            Some(match path {
+                Some(path) => format!("{verb} submodule {}", path.0),
+                None => format!("{verb} submodules"),
+            })
+        }
+        WriteRequest::LfsPull { path } => Some(match path {
+            Some(path) => format!("Pulled LFS object {}", path.0),
+            None => "Pulled Git LFS objects".to_owned(),
+        }),
+        WriteRequest::CheckoutPr { local_branch, .. } => {
+            Some(format!("Checked out {}", local_branch.0))
+        }
+        _ => None,
+    }
+}
+
+/// The button that shows a network operation while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Fetch,
+    Pull,
+    Push,
+    /// Started from a menu (worktree, submodule, LFS, PR checkout): it gets
+    /// a button of its own in the header for as long as it runs.
+    Other,
+}
+
+/// A network operation on screen as a busy button.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Busy {
+    pub op: invoke_core::OpId,
+    pub slot: Slot,
+    /// The button's label while it runs ("Pulling…").
+    pub label: String,
+    /// The tooltip: what it is doing and how far it is.
+    pub detail: String,
+    /// How far, when git said a total.
+    pub fraction: Option<f32>,
+    /// A cancel was asked for: the button no longer offers one.
+    pub cancelling: bool,
+}
+
+/// The running network operation, if any, as its button shows it.
+pub fn busy(state: &RepoState) -> Option<Busy> {
+    let running = state.ops.running.as_ref()?;
+    let what = what(&running.request)?;
+    let (slot, label) = match &running.request {
+        WriteRequest::Fetch { .. } => (Slot::Fetch, "Fetching…".to_owned()),
+        WriteRequest::Pull { .. } => (Slot::Pull, "Pulling…".to_owned()),
+        WriteRequest::Push { lease, .. } => (
+            Slot::Push,
+            if lease.is_some() {
+                "Force pushing…".to_owned()
+            } else {
+                "Pushing…".to_owned()
+            },
+        ),
+        _ => (Slot::Other, format!("{what}…")),
+    };
+    let cancelling = matches!(running.phase, invoke_core::OpPhase::Cancelling);
+    let (detail, fraction) = match &running.phase {
+        invoke_core::OpPhase::AwaitingAuth(_) => {
+            (format!("{what}: waiting for you to sign in"), None)
+        }
+        invoke_core::OpPhase::Cancelling => (format!("{what}: cancelling"), None),
+        invoke_core::OpPhase::Running { .. } => {
+            let (stage, fraction) = progress(running);
+            let detail = match fraction {
+                Some(fraction) => format!("{what}: {stage} {:.0}%", fraction * 100.0),
+                None => format!("{what}: {stage}"),
+            };
+            (detail, fraction)
+        }
+    };
+    Some(Busy {
+        op: running.id,
+        slot,
+        label: if cancelling {
+            "Cancelling…".to_owned()
+        } else {
+            label
+        },
+        detail,
+        fraction,
+        cancelling,
+    })
+}
+
 /// The stage git printed, and how far it is when it said a total.
 pub fn progress(running: &RunningOp) -> (String, Option<f32>) {
     match &running.phase {
@@ -547,6 +654,126 @@ mod tests {
             "Fetching origin"
         );
         assert!(what(&WriteRequest::Undo).is_none());
+    }
+
+    fn running(request: WriteRequest, phase: invoke_core::OpPhase) -> RepoState {
+        let mut state = RepoState::new(RepoId {
+            root_commit: None,
+            remote_url: None,
+        });
+        state.ops.running = Some(RunningOp {
+            id: invoke_core::OpId(7),
+            request,
+            phase,
+        });
+        state
+    }
+
+    fn origin_main() -> RemoteBranch {
+        RemoteBranch {
+            remote: "origin".into(),
+            branch: branch("main"),
+        }
+    }
+
+    #[test]
+    fn each_network_operation_spins_its_own_button() {
+        let idle = invoke_core::OpPhase::Running { progress: None };
+        let fetch = busy(&running(
+            WriteRequest::Fetch {
+                remote: "origin".into(),
+            },
+            idle.clone(),
+        ))
+        .unwrap();
+        assert_eq!(
+            (fetch.slot, fetch.label.as_str()),
+            (Slot::Fetch, "Fetching…")
+        );
+        assert_eq!(fetch.detail, "Fetching origin: Connecting");
+        assert!(!fetch.cancelling && fetch.fraction.is_none());
+
+        let pull = busy(&running(
+            WriteRequest::Pull {
+                local: branch("main"),
+                from: origin_main(),
+                mode: PullMode::Rebase,
+            },
+            idle.clone(),
+        ))
+        .unwrap();
+        assert_eq!((pull.slot, pull.label.as_str()), (Slot::Pull, "Pulling…"));
+
+        let push = busy(&running(
+            WriteRequest::Push {
+                local: branch("main"),
+                to: origin_main(),
+                lease: None,
+                set_upstream: false,
+            },
+            invoke_core::OpPhase::Cancelling,
+        ))
+        .unwrap();
+        assert_eq!(push.slot, Slot::Push);
+        assert_eq!(push.label, "Cancelling…");
+        assert!(push.cancelling);
+
+        let lfs = busy(&running(WriteRequest::LfsPull { path: None }, idle.clone())).unwrap();
+        assert_eq!(lfs.slot, Slot::Other);
+        assert_eq!(lfs.label, "Pulling Git LFS objects…");
+
+        // Quick local writes have no button to spin.
+        assert!(busy(&running(WriteRequest::Undo, idle)).is_none());
+    }
+
+    #[test]
+    fn a_finished_operation_is_said_in_the_past() {
+        assert_eq!(
+            done(&WriteRequest::Fetch {
+                remote: "origin".into()
+            })
+            .unwrap(),
+            "Fetched origin"
+        );
+        assert_eq!(
+            done(&WriteRequest::Push {
+                local: branch("main"),
+                to: origin_main(),
+                lease: None,
+                set_upstream: true,
+            })
+            .unwrap(),
+            "Pushed to origin/main"
+        );
+        assert!(done(&WriteRequest::Undo).is_none());
+    }
+
+    proptest! {
+        // Whatever git reports, the busy button's fraction is drawable and
+        // the tooltip names the stage; a percentage only with a total.
+        #[test]
+        fn busy_progress_is_always_drawable(
+            done in prop_oneof![Just(0u64), 0u64..10_000],
+            // git says a total of 0 for an empty stage: sample it often.
+            total in proptest::option::of(prop_oneof![Just(0u64), 1u64..10_000]),
+        ) {
+            let state = running(
+                WriteRequest::Fetch { remote: "origin".into() },
+                invoke_core::OpPhase::Running {
+                    progress: Some(Progress { stage: "Receiving objects".into(), done, total }),
+                },
+            );
+            let busy = busy(&state).unwrap();
+            prop_assert!(busy.detail.contains("Receiving objects"));
+            match busy.fraction {
+                Some(fraction) => {
+                    prop_assert!((0.0..=1.0).contains(&fraction));
+                    prop_assert!(total.is_some_and(|total| total > 0));
+                    prop_assert!(busy.detail.ends_with('%'));
+                }
+                None => prop_assert!(total.is_none_or(|total| total == 0)),
+            }
+        }
     }
 
     #[test]

@@ -8,11 +8,14 @@ use gpui::{
     Render, StatefulInteractiveElement, Styled, Subscription, Window, deferred, div, px,
 };
 use invoke_core::{Event, Notice, OpId, OpPhase, PullMode, RunningOp};
-use tokens::{ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, TEXT_CODE_SMALL, TEXT_SMALL};
+use tokens::{
+    RADIUS_MD, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, TEXT_CODE_SMALL, TEXT_SMALL,
+};
 use ui::convert::hsla;
-use ui::{Banner, BannerKind, Button, IconName, ProgressBar, TextStyleExt, ThemeExt};
+use ui::{Banner, BannerKind, Button, IconName, TextStyleExt, ThemeExt};
 
 use crate::auth_prompt::{AuthEvent, AuthPromptView};
+use crate::linger::Linger;
 use crate::session::RepoSession;
 use crate::sync::{self, Plan};
 
@@ -23,6 +26,9 @@ fn plan_of(session: &Entity<RepoSession>, cx: &gpui::App) -> Option<Plan> {
 fn deliver(session: &Entity<RepoSession>, event: Event, cx: &mut gpui::App) {
     session.update(cx, |session, cx| session.deliver(event, cx));
 }
+
+/// The credential popover: a little narrower than a dialog.
+const AUTH_POPOVER_W: f32 = tokens::DIALOG - 4.0 * tokens::SPACE_4;
 
 /// The choices in the Pull menu, in the order shown.
 const PULL_MODES: [(PullMode, &str, IconName, &str); 3] = [
@@ -52,6 +58,27 @@ fn mode_title(mode: PullMode) -> &'static str {
         PullMode::FastForwardOnly => "Fast-forward only",
         PullMode::Rebase => "Rebase",
     }
+}
+
+/// The label of a button that may be running its operation.
+pub fn busy_label(busy: Option<&sync::Busy>, idle: String) -> String {
+    busy.map_or(idle, |busy| busy.label.clone())
+}
+
+/// `button` while `busy` runs: a spinner, what it is doing in the tooltip,
+/// and Cancel on hover until a cancel has been asked for.
+pub fn while_busy(button: Button, busy: &sync::Busy, session: &Entity<RepoSession>) -> Button {
+    let mut button = button
+        .loading(true)
+        .tooltip(busy.detail.clone())
+        .progress(busy.fraction);
+    if !busy.cancelling {
+        let (session, op) = (session.clone(), busy.op);
+        button = button.on_cancel(move |_, _, cx| {
+            deliver(&session, Event::OpCancelRequested(op), cx);
+        });
+    }
+    button
 }
 
 /// What the buttons ask the tab to do besides running git.
@@ -94,14 +121,33 @@ impl SyncButtons {
 impl Render for SyncButtons {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let busy = self.session.read(cx).state.ops.running.is_some();
+        let state = &self.session.read(cx).state;
+        let busy = state.ops.running.is_some();
+        let running = sync::busy(state);
+        let running_in = |slot| running.as_ref().filter(|running| running.slot == slot);
+        // An operation started from a menu has no button of its own: it gets
+        // one here while it runs.
+        let other = running_in(sync::Slot::Other).map(|running| {
+            while_busy(
+                Button::new("sync-other-busy", running.label.clone()).ghost(),
+                running,
+                &self.session,
+            )
+        });
         let plan = plan_of(&self.session, cx);
         // A paused operation owns the repo: the core refuses these until it ends.
         if plan.as_ref().is_some_and(|plan| !plan.can_fetch()) {
             return div()
-                .text_style(&TEXT_SMALL, cx)
-                .text_color(hsla(p.ink_muted))
-                .child("Fetch, pull and push are paused until this is finished")
+                .flex()
+                .items_center()
+                .gap(px(SPACE_2))
+                .children(other)
+                .child(
+                    div()
+                        .text_style(&TEXT_SMALL, cx)
+                        .text_color(hsla(p.ink_muted))
+                        .child("Fetch, pull and push are paused until this is finished"),
+                )
                 .into_any_element();
         }
         let ready = plan.is_some() && !busy;
@@ -157,7 +203,8 @@ impl Render for SyncButtons {
             !self.suppress_primary && ready && can_pull && behind > 0 && !push_is_primary;
 
         let toggle = cx.entity();
-        let mut pull_btn = Button::new("sync-pull", pull_label)
+        let pulling = running_in(sync::Slot::Pull);
+        let mut pull_btn = Button::new("sync-pull", busy_label(pulling, pull_label))
             .icon(IconName::Pull)
             .tooltip(pull_tooltip)
             .disabled(!ready || !can_pull)
@@ -179,6 +226,9 @@ impl Render for SyncButtons {
             );
         if pull_is_primary {
             pull_btn = pull_btn.primary();
+        }
+        if let Some(pulling) = pulling {
+            pull_btn = while_busy(pull_btn, pulling, &self.session);
         }
 
         let close_out = cx.entity();
@@ -218,29 +268,38 @@ impl Render for SyncButtons {
                 )
             }));
 
-        let mut push_btn = Button::new("sync-push", push_label)
+        let pushing = running_in(sync::Slot::Push);
+        let mut push_btn = Button::new("sync-push", busy_label(pushing, push_label))
             .icon(IconName::Push)
             .disabled(!ready || !can_push)
             .on_click(move |_, _, cx| review.update(cx, |_, cx| cx.emit(SyncEvent::Review)));
         if push_is_primary {
             push_btn = push_btn.primary();
         }
+        if let Some(pushing) = pushing {
+            push_btn = while_busy(push_btn, pushing, &self.session);
+        }
+
+        let fetching = running_in(sync::Slot::Fetch);
+        let mut fetch_btn = Button::new("sync-fetch", busy_label(fetching, "Fetch".to_owned()))
+            .icon(IconName::Fetch)
+            .ghost()
+            .disabled(!ready)
+            .on_click(move |_, _, cx| {
+                if let Some(event) = fetch_event.clone() {
+                    deliver(&s1, event, cx);
+                }
+            });
+        if let Some(fetching) = fetching {
+            fetch_btn = while_busy(fetch_btn, fetching, &self.session);
+        }
 
         div()
             .flex()
             .items_center()
             .gap(px(SPACE_2))
-            .child(
-                Button::new("sync-fetch", "Fetch")
-                    .icon(IconName::Fetch)
-                    .ghost()
-                    .disabled(!ready)
-                    .on_click(move |_, _, cx| {
-                        if let Some(event) = fetch_event.clone() {
-                            deliver(&s1, event, cx);
-                        }
-                    }),
-            )
+            .children(other)
+            .child(fetch_btn)
             .child(pull_group)
             .child(push_btn)
             .into_any_element()
@@ -259,6 +318,8 @@ pub struct SyncStrip {
     show_rejection_output: bool,
     /// The user pressed "Remove lock file…" and has not answered yet.
     confirm_lock: bool,
+    /// Another process's `index.lock`, once it has lasted.
+    lock_held: Linger,
     _observe: Subscription,
 }
 
@@ -272,6 +333,7 @@ impl SyncStrip {
             confirm_force: false,
             show_rejection_output: false,
             confirm_lock: false,
+            lock_held: Linger::default(),
             _observe: observe,
         }
     }
@@ -288,25 +350,37 @@ impl SyncStrip {
             self.confirm_force = false;
             self.show_rejection_output = false;
         }
-        if !sync::lock_to_offer(&self.session.read(cx).state) {
+        let lock = sync::lock_to_offer(&self.session.read(cx).state);
+        if !lock {
             self.confirm_lock = false;
         }
+        // An editor's `git status` holds the lock for a moment: only a lock
+        // that stays is worth a banner.
+        let mut held = std::mem::take(&mut self.lock_held);
+        held.set(lock, |strip: &mut Self| &mut strip.lock_held, cx);
+        self.lock_held = held;
         let wanted = match &self.session.read(cx).state.ops.running {
             Some(RunningOp {
                 id,
+                request,
                 phase: OpPhase::AwaitingAuth(prompt),
-                ..
-            }) => Some((*id, prompt.clone())),
+            }) => Some((*id, prompt.clone(), sync::what(request))),
             _ => None,
         };
         match wanted {
-            Some((op, prompt)) => {
+            Some((op, prompt, what)) => {
                 let same = self
                     .auth
                     .as_ref()
                     .is_some_and(|(have, asked, _)| *have == op && *asked == prompt);
                 if !same {
-                    let view = cx.new(|cx| AuthPromptView::new(prompt.clone(), cx));
+                    let view = cx.new(|cx| {
+                        let view = AuthPromptView::new(prompt.clone(), cx);
+                        match what {
+                            Some(what) => view.with_context(what),
+                            None => view,
+                        }
+                    });
                     cx.subscribe(&view, move |this, _, event: &AuthEvent, cx| {
                         this.auth = None;
                         let event = match event {
@@ -347,77 +421,23 @@ impl Render for SyncStrip {
         let mut column = div().flex().flex_col().gap(px(SPACE_2));
         let mut any = false;
 
-        if let Some(running) = &state.ops.running
-            && let Some(what) = sync::what(&running.request)
-        {
-            any = true;
-            let op = running.id;
-            match &running.phase {
-                OpPhase::AwaitingAuth(_) => {
-                    if let Some((_, _, view)) = &self.auth {
-                        column = column
-                            .child(
-                                div()
-                                    .text_style(&TEXT_SMALL, cx)
-                                    .text_color(hsla(p.ink_muted))
-                                    .child(what),
-                            )
-                            .child(div().max_w(px(460.)).child(view.clone()));
-                    }
-                }
-                OpPhase::Cancelling => {
-                    column = column.child(
-                        div()
-                            .text_style(&TEXT_SMALL, cx)
-                            .text_color(hsla(p.ink_muted))
-                            .child(format!("{what}: cancelling…")),
-                    );
-                }
-                OpPhase::Running { .. } => {
-                    let (stage, fraction) = sync::progress(running);
-                    let cancel = cx.entity();
-                    column = column.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(SPACE_3))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_style(&TEXT_SMALL, cx)
-                                    .text_color(hsla(p.ink))
-                                    .child(what),
-                            )
-                            .children(fraction.map(|fraction| {
-                                div()
-                                    .w(px(tokens::SIDEBAR))
-                                    .child(ProgressBar::new(fraction))
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_style(&TEXT_SMALL, cx)
-                                    .text_color(hsla(p.ink_muted))
-                                    .child(match fraction {
-                                        Some(fraction) => {
-                                            format!("{stage}: {:.0}%", fraction * 100.0)
-                                        }
-                                        None => stage,
-                                    }),
-                            )
-                            .child(Button::new("sync-cancel", "Cancel").on_click(
-                                move |_, _, cx| {
-                                    cancel.update(cx, |this, cx| {
-                                        this.send(Some(Event::OpCancelRequested(op)), cx)
-                                    })
-                                },
-                            )),
-                    );
-                }
-            }
-        }
+        // The operation's own button shows it running; only git's question
+        // for credentials needs room, as a popover hanging from the header's
+        // right end, where that button sits.
+        let auth = self.auth.as_ref().map(|(_, _, view)| {
+            div().relative().h(px(0.)).child(deferred(
+                div()
+                    .id("sync-auth-popover")
+                    .occlude()
+                    .absolute()
+                    .top(px(SPACE_1))
+                    .right(px(SPACE_3))
+                    .w(px(AUTH_POPOVER_W))
+                    .rounded(px(RADIUS_MD))
+                    .shadow(ui::convert::shadows(p.shadow_overlay))
+                    .child(view.clone()),
+            ))
+        });
 
         if let Some(Notice::PushRejected { failure, .. }) = &state.notice {
             any = true;
@@ -526,7 +546,7 @@ impl Render for SyncStrip {
             }
         }
 
-        if sync::lock_to_offer(state) {
+        if sync::lock_to_offer(state) && self.lock_held.shown() {
             any = true;
             let (ask, yes, no) = (cx.entity(), cx.entity(), cx.entity());
             column = column.child(if self.confirm_lock {
@@ -570,15 +590,13 @@ impl Render for SyncStrip {
             });
         }
 
-        if any {
+        div().children(auth).children(any.then(|| {
             div()
                 .p(px(SPACE_2))
                 .bg(hsla(p.bg_panel))
                 .border_b_1()
                 .border_color(hsla(p.line))
                 .child(column)
-        } else {
-            div()
-        }
+        }))
     }
 }

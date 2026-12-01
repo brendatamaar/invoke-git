@@ -16,6 +16,7 @@ mod discard;
 mod file_insights;
 mod forge_accounts;
 mod history_view;
+mod linger;
 mod notes_db;
 mod notice;
 mod paths;
@@ -58,8 +59,8 @@ fn main() {
             KeyBinding::new("ctrl-w", CloseTab, None),
             KeyBinding::new("ctrl-k", OpenPalette, None),
             KeyBinding::new("ctrl-f", ToggleSearch, None),
-            KeyBinding::new("ctrl-b", ToggleSidebar, None),
             KeyBinding::new("ctrl-h", JumpToHead, None),
+            KeyBinding::new("ctrl-b", ToggleSidebar, None),
             KeyBinding::new("f5", Refresh, None),
             // Text fields bind ctrl-z in their own context, which wins while
             // one is focused, so this only undoes the last Git operation.

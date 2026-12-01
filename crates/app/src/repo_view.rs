@@ -37,6 +37,7 @@ use crate::diff_load::{self, Loaded};
 use crate::discard::{self, Confirm, What};
 use crate::file_insights::{FileInsights, FileInsightsEvent, FileMode, FileVersion};
 use crate::history_view::{HistoryPane, HistoryUiEvent};
+use crate::linger::Linger;
 use crate::notice::{self, Tone};
 use crate::pr_view::PrPane;
 use crate::rebase_view::{RebaseView, RebaseViewEvent, origin_label, paused_heading};
@@ -55,6 +56,28 @@ const SIDEBAR_MAX: f32 = SIDEBAR + 3.0 * SPACE_8 + SPACE_6;
 const CHANGES_W: f32 = SIDEBAR + 2.0 * SPACE_8;
 const CHANGES_MIN: f32 = SIDEBAR - SPACE_4;
 const CHANGES_MAX: f32 = DIALOG;
+
+/// How long a success banner stays while the pointer is not on it.
+const SUCCESS_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What the success banner says. It leaves on its own after `SUCCESS_TTL`;
+/// warnings, errors and questions stay until answered or dismissed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Success {
+    /// A commit was made on Changes; the banner offers the review.
+    Committed,
+    /// A network operation finished ("Pushed to origin/main").
+    Finished(String),
+}
+
+/// An error, cancel or refusal: shown until the user dismisses it. A failed
+/// read lasts only while it is true, and a rejected push is the sync strip's.
+fn stays_until_dismissed(notice: &Notice) -> bool {
+    !matches!(
+        notice,
+        Notice::ReadFailed { .. } | Notice::PushRejected { .. }
+    ) && notice::message(notice).is_some()
+}
 
 /// Destinations within a repository tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,9 +123,24 @@ pub struct RepoView {
     last_main: Page,
     changes_filter: Entity<TextEditor>,
     saved_ui: Option<crate::persist::WorktreeUi>,
-    committed: bool,
+    /// The success banner on screen, if any.
+    success: Option<Success>,
+    /// The pointer is on the success banner: it stays until it leaves.
+    success_hovered: bool,
+    /// Takes the success banner away when it fires; dropped to keep it.
+    success_timer: Option<gpui::Task<()>>,
     notice_details: bool,
     named_op: Option<(OpId, String)>,
+    /// The error or refusal on screen, with the operation's name; it stays
+    /// until dismissed, whatever finishes after it.
+    stuck: Option<(Notice, Option<String>)>,
+    /// The core's notice when the session last moved, to see a new one.
+    seen_notice: Option<Notice>,
+    /// Reads failing, once it has lasted: one read can land while another
+    /// process rewrites a file and fail; the next one fixes it.
+    read_failed: Linger,
+    /// The running network operation and what to say when it succeeds.
+    finishing_op: Option<(OpId, String)>,
     tab_visible: bool,
     history: Entity<HistoryPane>,
     reflog: Entity<ReflogPane>,
@@ -181,7 +219,9 @@ impl RepoView {
                 .update(cx, |insights, _| insights.close());
         }
         self.page = page;
-        self.committed = false;
+        if self.success == Some(Success::Committed) {
+            self.clear_success();
+        }
         if matches!(page, Page::Changes | Page::History) && self.last_main != page {
             self.last_main = page;
             self.save_ui(cx);
@@ -486,7 +526,9 @@ impl RepoView {
         }
         cx.observe(&commit, |this, _, cx| this.save_ui(cx)).detach();
         cx.subscribe(&commit, |this, _, _: &CommitSucceeded, cx| {
-            this.committed = this.page == Page::Changes;
+            if this.page == Page::Changes {
+                this.show_success(Success::Committed, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -578,9 +620,15 @@ impl RepoView {
             last_main,
             changes_filter,
             saved_ui: saved_ui.clone(),
-            committed: false,
+            success: None,
+            success_hovered: false,
+            success_timer: None,
             notice_details: false,
             named_op: None,
+            stuck: None,
+            seen_notice: None,
+            read_failed: Linger::default(),
+            finishing_op: None,
             tab_visible: false,
             history,
             reflog,
@@ -693,12 +741,12 @@ impl RepoView {
 
     /// The session moved. Only a new read can change the list or the diff.
     fn session_changed(&mut self, cx: &mut Context<Self>) {
-        let (paused, rebase_edit, rebase_done) = {
+        let (paused, rebase_edit, rebase_done, finished) = {
             let state = &self.session.read(cx).state;
             if let Some(op) = &state.ops.running
                 && self.named_op.as_ref().is_none_or(|(id, _)| *id != op.id)
             {
-                self.notice_details = false;
+                self.finishing_op = sync::done(&op.request).map(|text| (op.id, text));
                 self.named_op = sync::what(&op.request)
                     .or_else(|| match &op.request {
                         invoke_core::WriteRequest::Commit { amend: true, .. } => {
@@ -725,8 +773,65 @@ impl RepoView {
                         } if conflicts.unresolved_count() == 0
                     )
             );
-            (paused, rebase_edit, state.rebase == RebaseState::Done)
+            // A new error or refusal replaces the one on screen; a later
+            // success does not take it away (it stays until dismissed).
+            if state.notice != self.seen_notice {
+                self.seen_notice = state.notice.clone();
+                if let Some(new) = state
+                    .notice
+                    .as_ref()
+                    .filter(|new| stays_until_dismissed(new))
+                {
+                    let label = match (new, &self.named_op) {
+                        (Notice::OpEnded { op, .. }, Some((id, label))) if op == id => {
+                            Some(label.clone())
+                        }
+                        _ => None,
+                    };
+                    self.stuck = Some((new.clone(), label));
+                    self.notice_details = false;
+                }
+            }
+            // The network operation ended: say so if it succeeded. Failures
+            // and cancels come through the notice like any other.
+            let ended = match &state.notice {
+                Some(Notice::OpEnded { op, outcome }) => {
+                    Some((*op, matches!(outcome, invoke_core::OpOutcome::Succeeded)))
+                }
+                _ => None,
+            };
+            let finished = match ended {
+                Some((op, succeeded))
+                    if self.finishing_op.as_ref().is_some_and(|(id, _)| *id == op) =>
+                {
+                    self.finishing_op
+                        .take()
+                        .filter(|_| succeeded)
+                        .map(|(_, text)| text)
+                }
+                _ => None,
+            };
+            (
+                paused,
+                rebase_edit,
+                state.rebase == RebaseState::Done,
+                finished,
+            )
         };
+        let failing = {
+            let state = &self.session.read(cx).state;
+            matches!(state.reads.freshness, invoke_core::Freshness::Failed { .. })
+                || matches!(state.notice, Some(Notice::ReadFailed { .. }))
+        };
+        let mut read_failed = std::mem::take(&mut self.read_failed);
+        read_failed.set(failing, |view: &mut Self| &mut view.read_failed, cx);
+        self.read_failed = read_failed;
+        // The review says "Pushed to …" itself.
+        if let Some(text) = finished
+            && self.page != Page::Review
+        {
+            self.show_success(Success::Finished(text), cx);
+        }
         if paused && !self.was_paused {
             self.was_paused = true;
             self.was_rebase_edit = rebase_edit;
@@ -1116,14 +1221,54 @@ impl RepoView {
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
-        self.committed = false;
+        self.clear_success();
         self.deliver(Event::UndoRequested, cx);
+    }
+
+    /// Puts up the success banner and starts its clock.
+    fn show_success(&mut self, success: Success, cx: &mut Context<Self>) {
+        self.success = Some(success);
+        self.success_hovered = false;
+        self.arm_success_timer(cx);
+        cx.notify();
+    }
+
+    fn arm_success_timer(&mut self, cx: &mut Context<Self>) {
+        self.success_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SUCCESS_TTL).await;
+            this.update(cx, |view, cx| {
+                view.clear_success();
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn clear_success(&mut self) {
+        self.success = None;
+        self.success_hovered = false;
+        self.success_timer = None;
+    }
+
+    /// The clock stops while the pointer is on the banner, and starts over
+    /// when it leaves, so a banner being read does not vanish.
+    fn hover_success(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.success.is_none() || hovered == self.success_hovered {
+            return;
+        }
+        self.success_hovered = hovered;
+        if hovered {
+            self.success_timer = None;
+        } else {
+            self.arm_success_timer(cx);
+        }
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.local_notice = None;
+        self.stuck = None;
         self.notice_details = false;
-        self.committed = false;
+        self.clear_success();
         self.session.update(cx, |session, cx| {
             session.deliver(Event::NoticeDismissed, cx)
         });
@@ -1166,20 +1311,24 @@ impl Render for RepoView {
             .top()
             .ok()
             .map(|entry| entry.point.label.clone());
-        // A rejected push is shown by the sync strip, with its next steps.
-        let mut notice = session
-            .state
-            .notice
-            .as_ref()
-            .filter(|notice| !matches!(notice, Notice::PushRejected { .. }))
-            .and_then(notice::message);
-        if let Some(Notice::OpEnded { op, .. }) = &session.state.notice
-            && let Some((id, label)) = &self.named_op
-            && op == id
-            && let Some(message) = &mut notice
-        {
-            message.text = format!("{label} · {}", message.text);
-        }
+        // An error or refusal stays until dismissed (`stuck`); a failed read
+        // is shown while it lasts. A rejected push is the sync strip's.
+        let notice = match &self.stuck {
+            Some((stuck, label)) => notice::message(stuck).map(|mut message| {
+                if let Some(label) = label {
+                    message.text = format!("{label} · {}", message.text);
+                }
+                message
+            }),
+            None => session
+                .state
+                .notice
+                .as_ref()
+                .filter(|notice| {
+                    matches!(notice, Notice::ReadFailed { .. }) && self.read_failed.shown()
+                })
+                .and_then(notice::message),
+        };
         let selected: Option<(Section, SharedString)> = self
             .selected
             .as_ref()
@@ -1347,7 +1496,7 @@ impl Render for RepoView {
             ));
             any = true;
         }
-        if summary_stale {
+        if summary_stale && self.read_failed.shown() {
             banners = banners.child(Banner::new(
                 BannerKind::Error,
                 "The last read failed. What you see may be out of date.",
@@ -1476,25 +1625,39 @@ impl Render for RepoView {
                 );
             }
             any = true;
-        } else if self.committed
-            && session.state.fresh_disk().is_some()
-            && let Some(plan) = sync::plan(&session.state)
-            && plan.can_push()
-            && (plan.ahead() > 0 || plan.publishes())
-        {
-            banners = banners.child(
-                Banner::new(BannerKind::Success, "Commit created")
-                    .action(
+        }
+        if let Some(success) = &self.success {
+            let review_offered = *success == Success::Committed
+                && session.state.fresh_disk().is_some()
+                && sync::plan(&session.state)
+                    .is_some_and(|plan| plan.can_push() && (plan.ahead() > 0 || plan.publishes()));
+            let banner = match success {
+                Success::Committed => review_offered.then(|| {
+                    Banner::new(BannerKind::Success, "Commit created").action(
                         Button::new("commit-created-review", "Review & push")
                             .on_click(cx.listener(|view, _, _, cx| view.open_review(cx))),
                     )
-                    .action(
-                        Button::new("commit-created-dismiss", "Dismiss")
-                            .ghost()
-                            .on_click(cx.listener(|view, _, _, cx| view.dismiss(cx))),
-                    ),
-            );
-            any = true;
+                }),
+                Success::Finished(text) => Some(Banner::new(BannerKind::Success, text.clone())),
+            };
+            if let Some(banner) = banner {
+                // Hovering keeps it; see `hover_success`.
+                banners = banners.child(
+                    div()
+                        .id("success-banner")
+                        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                            view.hover_success(*hovered, cx)
+                        }))
+                        .child(
+                            banner.action(
+                                Button::new("success-dismiss", "Dismiss")
+                                    .ghost()
+                                    .on_click(cx.listener(|view, _, _, cx| view.dismiss(cx))),
+                            ),
+                        ),
+                );
+                any = true;
+            }
         }
         let banners = any.then(|| {
             banners
