@@ -93,7 +93,8 @@ Not a token family yet; the rules are:
 
 - 120ms ease-out for hover, press, menus opening and panel toggles.
 - No motion on scrolling, diff rendering or graph updates: content appears in place.
-- Progress is shown with a determinate bar whenever git reports a percentage.
+- Progress lives where the operation started. An operation that owns a screen (clone) shows a determinate bar when git reports a percentage. An action started from a button (fetch, pull, push) turns that button into a spinner with a short label ("Pulling…"); its tooltip names the stage and percentage, a hairline along its bottom edge fills when git reports a percentage, and hovering it offers Cancel. An operation started from a menu gets such a button in the header while it runs. Without a real percentage there is no bar.
+- Banners are for results, questions and state that stays (a paused rebase, conflicts), never for progress. A success banner leaves on its own after 5 seconds, and the clock starts over while the pointer is on it; warnings, errors and confirmations stay until answered or dismissed. A condition read from disk that can be momentary (another process holding `index.lock`, a failed read) is shown only once it has lasted 2 seconds, so an editor's `git status` does not flash a banner.
 
 ## Iconography
 

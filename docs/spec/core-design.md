@@ -189,7 +189,7 @@ Every failure is classified once, in the shell, and the core decides what the us
 | Class | Examples | What the user sees |
 | --- | --- | --- |
 | Expected outcome | Push rejected (non-fast-forward), merge conflict, nothing to commit | A state change, not an error: the push flow offers fetch + rebase, the conflict flow opens |
-| Precondition changed | Index or ref moved since we read it, `index.lock` held | "The repo changed" banner, state re-read, action can be retried |
+| Precondition changed | Index or ref moved since we read it, `index.lock` held | State re-read. A whole-file stage or unstage runs once more on the fresh read without a banner (it does not depend on what the index held); anything else, or a second collision, shows "The repo changed" banner, which stays until dismissed |
 | Auth | Bad credentials, unknown host key, expired token | Auth dialog again with the reason; never a silent retry loop |
 | Environment | git missing or below 2.40, path too long on Windows | Blocking setup screen with the fix |
 | Network | Timeout, DNS, TLS | Inline error on the operation with Retry |

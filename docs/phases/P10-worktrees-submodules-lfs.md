@@ -30,7 +30,7 @@ Menyediakan dukungan operasional untuk git worktrees (list, add, switch/open in 
   - [ ] Buka repo utama, klik `+ Worktree`, buat linked worktree baru dengan branch baru; pastikan muncul di section `WORKTREES` sidebar.
   - [ ] Klik `Open` (atau double-click) pada linked worktree di sidebar (termasuk worktree dengan `.git` relatif `../.git/worktrees/<name>`); pastikan terbuka di tab terpisah tanpa merusak atau mengganti tab repo utama, dan masing-masing tab menampilkan branch/status sendiri.
   - [ ] Klik `Remove` pada linked worktree non-aktif (uji normal & force pada worktree locked/modified); pastikan dialog konfirmasi muncul dan worktree terhapus dari disk serta sidebar.
-  - [ ] Buka repo dengan submodule (uninitialized, clean, dirty, out-of-sync); verifikasi badge status di section `SUBMODULES`, klik `Update` dan `Sync`, cek progress bar + tombol `Cancel` di strip atas.
+  - [ ] Buka repo dengan submodule (uninitialized, clean, dirty, out-of-sync); verifikasi badge status di section `SUBMODULES`, klik `Update` dan `Sync`, cek tombol sementara di header (spinner + label "Updating submodules…", tooltip tahap/persen, hover = `Cancel`) dan banner sukses yang hilang sendiri setelah 5 detik (lihat DECISIONS 2026-12-01).
   - [ ] Buka repo dengan file pointer Git LFS di halaman Changes; verifikasi pill `LFS` dan banner ukuran/SHA-256 tampil di diff viewer, staging/unstaging pointer tetap berfungsi, dan tombol `Pull LFS` berjalan saat `git-lfs` terpasang (serta menampilkan error Environment yang jelas saat `git-lfs` tidak tersedia).
   - [ ] Cek tema light & dark memastikan seluruh badge/warna/spacing berasal dari `crates/tokens`.
 - Cross review fixes (Sol #1–#12):

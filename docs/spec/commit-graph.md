@@ -39,11 +39,11 @@ For each commit `c`:
 
 The graph is a fixed-height virtualized list; each visible row draws its own slice of lanes with a custom GPUI element, so cost depends only on rows on screen.
 
-- **Row:** 28 px tall; columns are graph, subject (with ref labels), author, date, short hash.
+- **Row:** 28 px tall; columns are Branch / Tag, graph, commit message, date, under a header naming them. The author is the commit's avatar; the full hash is in the inspector.
 - **Lane width:** 14 px per column; the graph column grows to fit the widest visible row, capped at 16 lanes, with a "+N" marker when a row has more.
 - **Per row, draw:** straight segments for passing lanes; the incoming half (top edge to dot) and outgoing half (dot to bottom edge) for the commit's own lane; quarter curves for edges that change column; the commit dot on top.
-- **Dots:** filled circle for normal commits, hollow for merges, ring for HEAD; the selected row's dot gets the accent colour.
-- **Ref labels:** pills before the subject: local branch, remote branch and tag styles from the tokens; the current branch is bold.
+- **Dots:** a normal commit whose metadata is read shows an avatar (the author's initials on the lane colour, narrower than two lanes) that names the author and any `Co-authored-by` trailers on hover; merges keep a small hollow dot, and a commit not read yet a filled one. HEAD and the selected commit get an accent ring.
+- **Ref labels:** in the Branch / Tag column: a local branch in step with `origin/<name>` is one pill with local and remote icons; one pill per row plus a `+N` chip, and hovering them expands every label as a stack of pills over the rows below, where a click checks the branch out. Local branch, remote branch and tag styles come from the tokens; the current branch is bold.
 - **Colours:** a palette of 8 lane colours from the design tokens, picked in rotation as lanes open.
 - **Hover:** a lane highlights end to end when hovered, so a long branch can be followed by eye.
 
