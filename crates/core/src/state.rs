@@ -313,6 +313,11 @@ pub struct OpQueue {
     pub next: OpId,
     pub running: Option<RunningOp>,
     pub queued: VecDeque<QueuedOp>,
+    /// A whole-file stage or unstage that ran into another git process (an
+    /// editor's `git status` refreshing the index) and was queued once more.
+    /// It runs against the index the next fresh read finds, and is not
+    /// retried a second time.
+    pub retry: Option<OpId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -582,6 +587,7 @@ impl RepoState {
                 next: OpId(0),
                 running: None,
                 queued: VecDeque::new(),
+                retry: None,
             },
             undo: UndoStack::default(),
             rebase: crate::RebaseState::Idle,

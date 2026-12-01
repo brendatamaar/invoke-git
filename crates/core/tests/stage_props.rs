@@ -351,3 +351,134 @@ proptest! {
         }
     }
 }
+
+// P12: whole-file staging that collides with another git process (an
+// editor refreshing the index) runs once more on the next fresh read.
+
+/// The read the last step asked for, delivered with `index` on disk.
+fn land_read(state: RepoState, commands: &[Command], index: IndexId) -> (RepoState, Vec<Command>) {
+    let read = commands
+        .iter()
+        .rev()
+        .find_map(|command| match command {
+            Command::ReadState { read, .. } => Some(*read),
+            _ => None,
+        })
+        .expect("a read was asked for");
+    step(
+        state,
+        Event::StateRead {
+            read,
+            disk: disk(index, LockState::Free),
+        },
+    )
+}
+
+fn failed(class: ErrorClass) -> OpOutcome {
+    OpOutcome::Failed(Failure {
+        class,
+        details: "index changed".into(),
+    })
+}
+
+fn file_request(action: FileAction, based_on: IndexId) -> Event {
+    Event::FileRequested(FileRequest {
+        path: RepoPath("a.rs".into()),
+        action,
+        based_on,
+    })
+}
+
+fn runs_git(commands: &[Command]) -> Option<OpId> {
+    commands.iter().find_map(|command| match command {
+        Command::RunGit { op, .. } => Some(*op),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_whole_file_stage_that_collides_runs_once_more_without_a_notice() {
+    let state = ready(disk(index('b'), LockState::Free));
+    let (state, commands) = step(state, file_request(FileAction::Stage, index('b')));
+    let first = runs_git(&commands).expect("runs");
+    let (state, commands) = step(
+        state,
+        Event::OpFinished(first, failed(ErrorClass::PreconditionChanged)),
+    );
+    assert_eq!(state.notice, None, "a collision is not reported yet");
+    assert!(state.ops.running.is_none());
+    let retry = state.ops.retry.expect("queued again");
+    // The editor's refresh moved the index: the retry still runs on it.
+    let (state, commands) = land_read(state, &commands, index('c'));
+    assert_eq!(runs_git(&commands), Some(retry));
+    let (state, _) = step(
+        state,
+        Event::OpFinished(retry, failed(ErrorClass::PreconditionChanged)),
+    );
+    // Only once: the second collision is the user's to see.
+    assert!(matches!(
+        state.notice,
+        Some(Notice::OpEnded { op, outcome: OpOutcome::Failed(_) }) if op == retry
+    ));
+    assert!(state.ops.queued.is_empty() && state.ops.retry.is_none());
+}
+
+#[test]
+fn patches_and_other_failures_are_not_run_again() {
+    // A hunk patch was built from one index: it is never retried.
+    let state = ready(disk(index('b'), LockState::Free));
+    let (state, _) = step(state, Event::StageRequested(request("a", index('b'))));
+    let op = state.ops.running.as_ref().unwrap().id;
+    let (state, _) = step(
+        state,
+        Event::OpFinished(op, failed(ErrorClass::PreconditionChanged)),
+    );
+    assert!(state.ops.queued.is_empty() && state.ops.retry.is_none());
+    assert!(state.notice.is_some());
+
+    // Another kind of failure is reported at once.
+    let state = ready(disk(index('b'), LockState::Free));
+    let (state, commands) = step(state, file_request(FileAction::Unstage, index('b')));
+    let op = runs_git(&commands).unwrap();
+    let (state, _) = step(state, Event::OpFinished(op, failed(ErrorClass::Bug)));
+    assert!(state.ops.queued.is_empty() && state.ops.retry.is_none());
+    assert!(state.notice.is_some());
+}
+
+fn error_class() -> impl Strategy<Value = ErrorClass> {
+    prop_oneof![
+        Just(ErrorClass::Expected),
+        Just(ErrorClass::PreconditionChanged),
+        Just(ErrorClass::Environment),
+        Just(ErrorClass::Bug),
+    ]
+}
+
+proptest! {
+    // However often a whole-file stage or unstage collides, git runs it at
+    // most twice, and every failure is reported except one first collision.
+    #[test]
+    fn a_collision_is_retried_at_most_once(
+        stage: bool,
+        classes in vec(error_class(), 1..5),
+        moved in vec(any::<bool>(), 5),
+    ) {
+        let action = if stage { FileAction::Stage } else { FileAction::Unstage };
+        let state = ready(disk(index('b'), LockState::Free));
+        let (mut state, mut commands) = step(state, file_request(action, index('b')));
+        let mut runs = 0;
+        for (at, class) in classes.iter().enumerate() {
+            let Some(op) = runs_git(&commands) else { break };
+            runs += 1;
+            let first = runs == 1;
+            let collided = *class == ErrorClass::PreconditionChanged;
+            let (next, asked) = step(state, Event::OpFinished(op, failed(*class)));
+            prop_assert_eq!(next.notice.is_none(), first && collided);
+            prop_assert_eq!(next.ops.retry.is_some(), first && collided);
+            let on_disk = if moved[at] { index('c') } else { index('b') };
+            (state, commands) = land_read(next, &asked, on_disk);
+        }
+        prop_assert!(runs <= 2, "ran {} times", runs);
+        prop_assert!(state.ops.queued.is_empty());
+    }
+}

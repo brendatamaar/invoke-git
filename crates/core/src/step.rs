@@ -11,11 +11,11 @@ use crate::event::{
 };
 use crate::ids::{BranchName, Oid, OpId, ReadId, RefName, RepoId, TagName};
 use crate::message::CommitMessage;
-use crate::ops::FileAction;
 use crate::ops::{
     ErrorClass, Failure, GitArgs, Lease, OpOutcome, PullMode, RemoteBranch, StageRequest,
     WriteRequest,
 };
+use crate::ops::{FileAction, FileRequest};
 use crate::rebase::{
     RebaseControl, RebaseFinish, RebaseIntent, RebaseOrigin, RebaseRun, RebaseState, RebaseUndo,
 };
@@ -390,6 +390,20 @@ pub fn step(mut state: RepoState, event: Event) -> (RepoState, Vec<Command>) {
                 } else {
                     finish_undo(&mut state, op, &running.request, succeeded, &mut commands);
                 }
+                let was_retry = state.ops.retry.take_if(|retry| *retry == op).is_some();
+                // Whole-file staging means "make the index entry match the
+                // worktree (or HEAD)", whatever the index held: when another
+                // process touched the index in between, it is safe to run
+                // once more on the next fresh read instead of failing.
+                if !was_retry
+                    && !matches!(state.rebase, RebaseState::Running { .. })
+                    && retries_after_collision(&running.request, &outcome)
+                {
+                    state.ops.retry = Some(enqueue_front(&mut state, running.request));
+                    request_read(&mut state, ReadScope::full(), &mut commands);
+                    dispatch(&mut state, &mut commands);
+                    return (state, commands);
+                }
                 state.notice = Some(match (&running.request, outcome) {
                     // A rejected push is a state change, not an error.
                     (
@@ -458,13 +472,33 @@ fn enqueue(state: &mut RepoState, request: WriteRequest) {
     }
 }
 
-fn enqueue_front(state: &mut RepoState, request: WriteRequest) {
+fn enqueue_front(state: &mut RepoState, request: WriteRequest) -> OpId {
     let id = state.ops.next;
     state.ops.next = OpId(id.0.saturating_add(1));
     state.ops.queued.push_front(QueuedOp { id, request });
     if matches!(state.notice, Some(Notice::Refused { .. })) {
         state.notice = None;
     }
+    id
+}
+
+/// A whole-file stage or unstage that the shell refused because the index
+/// or its lock changed under it. Patches (hunks, lines) are built from one
+/// index and discards rewrite files, so those are never run again blindly.
+fn retries_after_collision(request: &WriteRequest, outcome: &OpOutcome) -> bool {
+    matches!(
+        request,
+        WriteRequest::File(FileRequest {
+            action: FileAction::Stage | FileAction::Unstage,
+            ..
+        })
+    ) && matches!(
+        outcome,
+        OpOutcome::Failed(Failure {
+            class: ErrorClass::PreconditionChanged,
+            ..
+        })
+    )
 }
 
 fn running_mut(state: &mut RepoState, op: OpId) -> Option<&mut RunningOp> {
@@ -917,7 +951,8 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                     refuse_because(state, action, Refusal::RepoBusy);
                     continue;
                 }
-                if file.based_on != expect.index {
+                // A retry runs on the index it finds (see `OpQueue::retry`).
+                if file.based_on != expect.index && state.ops.retry != Some(id) {
                     refuse_because(state, action, Refusal::StaleDiff);
                     continue;
                 }
