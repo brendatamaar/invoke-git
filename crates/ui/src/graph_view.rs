@@ -18,10 +18,11 @@ use std::fmt::Display;
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, BorderStyle, Bounds, Context, Corners, Div, Edges, ElementId, EventEmitter,
+    AnyElement, BorderStyle, Bounds, Context, Corners, Div, Edges, ElementId, Entity, EventEmitter,
     FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, PathBuilder,
     Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, canvas, div, fill, point, px, quad, size, uniform_list,
+    UniformListScrollHandle, Window, anchored, canvas, deferred, div, fill, point, px, quad, size,
+    uniform_list,
 };
 use graph::{Edge, Layout, Row};
 use tokens::{
@@ -29,6 +30,7 @@ use tokens::{
     TEXT_CODE_SMALL, TEXT_SMALL,
 };
 
+use crate::components::{Icon, IconName};
 use crate::convert::hsla;
 use crate::focus;
 use crate::ref_labels::{LabelKind, RefLabel};
@@ -42,16 +44,25 @@ pub const MAX_LANES: u16 = 16;
 const GRAPH_PAD: f32 = SPACE_2;
 const STROKE: f32 = 2.0;
 const DOT_R: f32 = 4.5;
-const AUTHOR_W: f32 = 124.0;
 const DATE_W: f32 = 82.0;
-const HASH_W: f32 = 58.0;
+/// The narrowest the graph column gets, so its title fits.
+const GRAPH_MIN_W: f32 = LANE * 4.0;
+/// The Branch / Tag column on the left of the graph.
+const LABELS_W: f32 = tokens::SIDEBAR * 0.75;
+/// A commit's avatar: the dot grown to hold the author's initials. It stays
+/// narrower than two lanes, so it never covers a neighbouring lane's line.
+const AVATAR: f32 = ROW_DIFF + 2.0;
+// The lines of the lanes either side run at lane_x(c ± 1): out of reach.
+const _: () = assert!(AVATAR / 2.0 < LANE);
 const REMOTE_PILL_MAX_W: f32 = 124.0;
 /// Rows whose metadata is requested together.
 const CHUNK: usize = 128;
 /// How far beyond the visible rows metadata is requested.
 const AHEAD: usize = 512;
-/// At most this many labels before a subject; the rest show as `+n`.
-const MAX_LABELS: usize = 3;
+/// Labels shown in a row's Branch / Tag column; the rest show as a `+N`
+/// chip and expand on hover. The same on every row, selected or not: the
+/// selected row is usually `HEAD`, the one with the most refs.
+const ROW_LABELS: usize = 1;
 
 /// Room for the `+N` marker after a capped graph column.
 const MARKER_W: f32 = 40.0;
@@ -68,34 +79,108 @@ pub fn lane_x(column: u16) -> f32 {
     GRAPH_PAD + f32::from(column) * LANE + LANE / 2.0
 }
 
-/// Collapses a redundant `origin/<branch>` remote pill when `<branch>` is on
-/// the same commit, returning `(label, synced_with_origin)` pairs for compact
-/// row display. The commit inspector still displays the full list.
-pub fn compact_row_labels(labels: &[RefLabel]) -> Vec<(RefLabel, bool)> {
-    let mut synced_locals: Vec<&str> = Vec::new();
-    for label in labels {
-        if matches!(label.kind, LabelKind::Current | LabelKind::Local)
-            && labels.iter().any(|other| {
-                other.kind == LabelKind::Remote
-                    && other.name.strip_prefix("origin/") == Some(label.name.as_str())
-            })
-        {
-            synced_locals.push(label.name.as_str());
-        }
+/// Which way the `HEAD` row is when it is off screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offscreen {
+    Above,
+    Below,
+}
+
+/// Where `HEAD` is relative to the rows on screen, from the list's scroll
+/// position (`top` px down from the first row, `height` px tall). `head_row`
+/// is its list row; `None` when it is not loaded yet, which is below. A
+/// viewport not laid out yet (no height) shows nothing.
+pub fn head_offscreen(head_row: Option<usize>, top: f32, height: f32) -> Option<Offscreen> {
+    if height <= 0.0 {
+        return None;
     }
+    let Some(row) = head_row else {
+        return Some(Offscreen::Below);
+    };
+    let (row_top, row_bottom) = (row as f32 * ROW_GRAPH, (row + 1) as f32 * ROW_GRAPH);
+    // Half a row showing counts as visible: the user can see where it is.
+    if row_bottom - ROW_GRAPH / 2.0 <= top {
+        Some(Offscreen::Above)
+    } else if row_top + ROW_GRAPH / 2.0 >= top + height {
+        Some(Offscreen::Below)
+    } else {
+        None
+    }
+}
+
+/// One pill: a name, and icons for where the branch lives (this clone, the
+/// remote, or both). A tag lives in neither sense and has no icon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowLabel {
+    /// `Remote` only for a remote branch with no local twin on the commit.
+    pub kind: LabelKind,
+    /// The branch name; `origin/` is dropped, since the cloud says it.
+    pub name: String,
+    pub local: bool,
+    pub remote: bool,
+    /// The remote branch by its short name (`origin/x`) when the branch is
+    /// on a remote: what checking it out starts from.
+    pub remote_ref: Option<String>,
+}
+
+/// Folds `origin/<branch>` into `<branch>` when both are on the commit, so
+/// a branch in step with origin is one pill with two icons instead of two
+/// pills. A branch only on origin is named without the `origin/`; a branch
+/// on another remote keeps that remote's name, as the cloud alone would
+/// not tell which remote it is.
+pub fn compact_row_labels(labels: &[RefLabel]) -> Vec<RowLabel> {
+    let is_local = |label: &RefLabel| matches!(label.kind, LabelKind::Current | LabelKind::Local);
+    let on_origin = |branch: &str| {
+        labels
+            .iter()
+            .find(|other| {
+                other.kind == LabelKind::Remote
+                    && other.name.strip_prefix("origin/") == Some(branch)
+            })
+            .map(|other| other.name.clone())
+    };
+    let has_local = |branch: &str| {
+        labels
+            .iter()
+            .any(|other| is_local(other) && other.name == branch)
+    };
     labels
         .iter()
-        .filter(|label| {
-            !(label.kind == LabelKind::Remote
-                && label
-                    .name
-                    .strip_prefix("origin/")
-                    .is_some_and(|branch| synced_locals.contains(&branch)))
-        })
-        .map(|label| {
-            let synced = matches!(label.kind, LabelKind::Current | LabelKind::Local)
-                && synced_locals.contains(&label.name.as_str());
-            (label.clone(), synced)
+        .filter_map(|label| match label.kind {
+            LabelKind::Current | LabelKind::Local => {
+                let remote_ref = on_origin(&label.name);
+                Some(RowLabel {
+                    kind: label.kind,
+                    name: label.name.clone(),
+                    local: true,
+                    remote: remote_ref.is_some(),
+                    remote_ref,
+                })
+            }
+            LabelKind::Remote => match label.name.strip_prefix("origin/") {
+                Some(branch) if has_local(branch) => None,
+                Some(branch) => Some(RowLabel {
+                    kind: LabelKind::Remote,
+                    name: branch.to_owned(),
+                    local: false,
+                    remote: true,
+                    remote_ref: Some(label.name.clone()),
+                }),
+                None => Some(RowLabel {
+                    kind: LabelKind::Remote,
+                    name: label.name.clone(),
+                    local: false,
+                    remote: true,
+                    remote_ref: Some(label.name.clone()),
+                }),
+            },
+            LabelKind::Tag => Some(RowLabel {
+                kind: LabelKind::Tag,
+                name: label.name.clone(),
+                local: false,
+                remote: false,
+                remote_ref: None,
+            }),
         })
         .collect()
 }
@@ -104,8 +189,24 @@ pub fn compact_row_labels(labels: &[RefLabel]) -> Vec<(RefLabel, bool)> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowMeta {
     pub subject: SharedString,
+    /// Shown as the initials in the commit's avatar, and named on hover.
     pub author: SharedString,
+    /// Named on hover beside the author.
+    pub co_authors: Vec<SharedString>,
     pub date: SharedString,
+}
+
+/// What hovering a commit's avatar says: its author, then who it credits.
+pub fn avatar_tooltip(author: &str, co_authors: &[SharedString]) -> String {
+    if co_authors.is_empty() {
+        return author.to_owned();
+    }
+    let names = co_authors
+        .iter()
+        .map(|name| name.as_ref())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{author}\nCo-authored by {names}")
 }
 
 pub enum GraphEvent {
@@ -115,6 +216,12 @@ pub enum GraphEvent {
     Selected(usize),
     /// The user clicked the dashed "Working tree" node at the top of the graph.
     OpenWorkingChanges,
+    /// The user picked a branch in a row's expanded labels: check it out
+    /// (the listener decides what that means for its kind).
+    CheckoutLabel {
+        row: usize,
+        label: RowLabel,
+    },
     RowMenu {
         row: usize,
         position: Point<Pixels>,
@@ -141,6 +248,8 @@ pub struct GraphView<I> {
     selected: Option<(usize, I)>,
     pending_selection: Option<I>,
     hover: Option<usize>,
+    /// The row whose labels are expanded over the rows below it (hovered).
+    labels_open: Option<usize>,
     /// A refresh walk is running: the old graph stays until its first page.
     refreshing: bool,
     status: Status,
@@ -170,6 +279,7 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
             selected: None,
             pending_selection: None,
             hover: None,
+            labels_open: None,
             refreshing: false,
             status: Status::Loading,
             max_width: 0,
@@ -338,7 +448,20 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
             self.hover
         };
         if next != self.hover {
+            // Moving onto another row folds the expanded labels away. (While
+            // the pointer is on them they hide every row, so no row is
+            // hovered then; that is not a reason to fold them.)
+            if next.is_some() && next != self.labels_open {
+                self.labels_open = None;
+            }
             self.hover = next;
+            cx.notify();
+        }
+    }
+
+    fn set_labels_open(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
+        if self.labels_open != row {
+            self.labels_open = row;
             cx.notify();
         }
     }
@@ -430,6 +553,7 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
             .on_click(move |_, _, cx| {
                 this.update(cx, |_, cx| cx.emit(GraphEvent::OpenWorkingChanges));
             })
+            .child(labels_cell(None))
             .child(
                 div().flex_none().relative().w(px(graph_w)).h_full().child(
                     canvas(
@@ -524,21 +648,51 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
                     accent: hsla(p.accent),
                     warning,
                 };
+                let meta = self.meta[index].clone();
+                // A commit with its author read shows an avatar in place of
+                // its dot; a merge keeps the small hollow dot.
+                let avatar = meta
+                    .as_ref()
+                    .filter(|_| !row.merge && row.column < MAX_LANES)
+                    .map(|meta| {
+                        let ring = if is_head || is_selected {
+                            palette.accent
+                        } else {
+                            palette.panel
+                        };
+                        commit_avatar(
+                            index,
+                            row.column,
+                            meta,
+                            lane_color(&palette, hover_color, row.color),
+                            ring,
+                            is_head || is_selected,
+                            cx,
+                        )
+                    });
                 let dot = Dot {
                     row,
                     head: is_head,
                     selected: is_selected,
                     dirty_above: has_working && is_head,
                     dim: hover_color,
+                    avatar: avatar.is_some(),
                 };
                 let edges_in: Vec<Edge> = self.layout.edges_in(&row).to_vec();
                 let edges_out: Vec<Edge> = self.layout.edges_out(&row).to_vec();
                 let passing = self.layout.passing(index).unwrap_or_default();
                 let key = id.to_string();
                 let labels = self.labels.get(&key).cloned().unwrap_or_default();
-                let meta = self.meta[index].clone();
                 let (select, hover) = (this.clone(), this.clone());
                 let menu = this.clone();
+                let strip = labels_strip(
+                    index,
+                    &labels,
+                    self.labels_open == Some(index),
+                    this.clone(),
+                    p,
+                    cx,
+                );
                 let row_id = ElementId::from(("graph-row", index));
                 let handle = focus::handle(&row_id, window, cx);
                 let mut line = div()
@@ -587,46 +741,24 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
                 } else {
                     p.ink
                 };
-                let hash_ink = if is_selected || is_hovered {
+                let date_ink = if is_selected || is_hovered {
                     p.ink_muted
                 } else {
                     p.ink_faint
                 };
-                line.child(graph_cell(
-                    graph_w, palette, dot, edges_in, edges_out, passing, row.width, cx,
-                ))
-                .child(subject_cell(
-                    &labels,
-                    meta.as_ref(),
-                    merge_ink,
-                    is_selected,
-                    p,
-                    cx,
-                ))
-                .child(text_cell(
-                    AUTHOR_W,
-                    meta.as_ref().map(|m| m.author.clone()),
-                    p.ink_muted,
-                    false,
-                    cx,
-                ))
-                .child(text_cell(
-                    DATE_W,
-                    meta.as_ref().map(|m| m.date.clone()),
-                    p.ink_faint,
-                    true,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(HASH_W))
-                        .text_right()
-                        .text_style(&TEXT_CODE_SMALL, cx)
-                        .text_color(hsla(hash_ink))
-                        .child(key[..key.len().min(7)].to_owned()),
-                )
-                .into_any_element()
+                line.child(labels_cell(strip))
+                    .child(graph_cell(
+                        graph_w, palette, dot, edges_in, edges_out, passing, row.width, avatar, cx,
+                    ))
+                    .child(subject_cell(meta.as_ref(), merge_ink, is_selected, cx))
+                    .child(text_cell(
+                        DATE_W,
+                        meta.as_ref().map(|m| m.date.clone()),
+                        date_ink,
+                        true,
+                        cx,
+                    ))
+                    .into_any_element()
             })
             .collect()
     }
@@ -650,6 +782,63 @@ struct Dot {
     dirty_above: bool,
     /// When a row is hovered, lanes of other colours fade.
     dim: Option<u8>,
+    /// An avatar is laid over the dot's place, so no dot is painted.
+    avatar: bool,
+}
+
+/// The Branch / Tag cell at the start of a row.
+fn labels_cell(strip: Option<AnyElement>) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .w(px(LABELS_W))
+        .pr(px(SPACE_2))
+        .children(strip)
+}
+
+/// A commit's dot grown into a circle with its author's initials, in the
+/// lane's colour, centred where the dot would be. `ring` outlines it: the
+/// accent for HEAD and the selected commit, else the row's background so
+/// the lane's line stops cleanly at its edge. Hovering it names the author
+/// and the co-authors.
+fn commit_avatar(
+    row: usize,
+    column: u16,
+    meta: &RowMeta,
+    fill_color: Hsla,
+    ring: Hsla,
+    emphasized: bool,
+    cx: &gpui::App,
+) -> AnyElement {
+    let p = cx.palette();
+    let tip = avatar_tooltip(&meta.author, &meta.co_authors);
+    let avatar = div()
+        .id(ElementId::from(("graph-avatar", row)))
+        .absolute()
+        .left(px(lane_x(column) - AVATAR / 2.0))
+        .top(px((ROW_GRAPH - AVATAR) / 2.0))
+        .size(px(AVATAR))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full();
+    // HEAD and the selected commit get the thick accent ring; the rest a
+    // hairline, which leaves the initials the most room.
+    let avatar = if emphasized {
+        avatar.border_2()
+    } else {
+        avatar.border_1()
+    };
+    avatar
+        .border_color(ring)
+        .bg(fill_color)
+        .text_style(&tokens::TEXT_LABEL, cx)
+        .font_weight(FontWeight(700.0))
+        .text_color(hsla(p.on_accent))
+        .tooltip(move |_, cx| crate::components::text_tooltip(tip.clone().into(), cx))
+        .child(crate::commit_detail::author_initials(&meta.author))
+        .into_any_element()
 }
 
 fn paint_dashed_vline(window: &mut Window, x: Pixels, from: Pixels, to: Pixels, color: Hsla) {
@@ -701,6 +890,7 @@ fn graph_cell(
     edges_out: Vec<Edge>,
     passing: Vec<(u16, u8)>,
     row_width: u16,
+    avatar: Option<AnyElement>,
     cx: &gpui::App,
 ) -> Div {
     let p = cx.palette();
@@ -728,7 +918,7 @@ fn graph_cell(
                 .child(format!("+{}", row_width - MAX_LANES)),
         );
     }
-    cell
+    cell.children(avatar)
 }
 
 fn lane_color(paint: &Paint, dim: Option<u8>, color: u8) -> Hsla {
@@ -825,6 +1015,9 @@ fn paint_lanes(
             colour(row.color).opacity(0.35),
         ));
     }
+    if dot.avatar {
+        return;
+    }
     let bounds = Bounds::new(
         point(x(row.column) - px(DOT_R), mid - px(DOT_R)),
         size(px(DOT_R * 2.0), px(DOT_R * 2.0)),
@@ -871,9 +1064,8 @@ fn text_cell(
     cell.child(text.unwrap_or_default())
 }
 
-pub(crate) fn ref_label_pill(
-    label: &RefLabel,
-    synced: bool,
+pub fn ref_label_pill(
+    label: &RowLabel,
     cap_remote: bool,
     p: &tokens::Palette,
     cx: &gpui::App,
@@ -917,47 +1109,205 @@ pub(crate) fn ref_label_pill(
             .border_color(hsla(p.line_control)),
     };
     pill = pill.child(div().min_w(px(0.)).truncate().child(label.name.clone()));
-    if synced {
-        pill = pill.child(div().flex_none().size(px(4.5)).rounded_full().bg(hsla(
-            if label.kind == LabelKind::Current {
-                p.accent
-            } else {
-                p.ink_muted
-            },
-        )));
+    let icon_color = if label.kind == LabelKind::Current {
+        p.accent
+    } else {
+        p.ink_muted
+    };
+    if label.local {
+        pill = pill.child(Icon::new(IconName::Laptop).small().color(icon_color));
+    }
+    if label.remote {
+        pill = pill.child(Icon::new(IconName::Cloud).small().color(icon_color));
     }
     pill
 }
 
-fn subject_cell(
+/// The labels a row shows in full, and the ones folded into its `+N` chip.
+/// Labels come most important first (current branch, local, remote, tag),
+/// so the one kept is the one that matters most.
+pub fn split_row_labels(labels: Vec<RowLabel>) -> (Vec<RowLabel>, Vec<RowLabel>) {
+    let mut shown = labels;
+    let hidden = shown.split_off(ROW_LABELS.min(shown.len()));
+    (shown, hidden)
+}
+
+/// A row's labels before its subject: the first one and a `+N` chip.
+/// Hovering them (when there is more than one) expands every label as a
+/// stack of pills over the rows below, at the same spot, as long as the
+/// pointer stays on it; clicking one there checks it out. `None` for a row
+/// without labels.
+fn labels_strip<I: Copy + Eq + Display + 'static>(
+    row: usize,
     labels: &[RefLabel],
-    meta: Option<&RowMeta>,
-    ink: tokens::Rgba,
-    selected: bool,
+    open: bool,
+    view: Entity<GraphView<I>>,
     p: &tokens::Palette,
     cx: &gpui::App,
-) -> Div {
-    let compact = compact_row_labels(labels);
-    let mut cell = div()
+) -> Option<AnyElement> {
+    let all = compact_row_labels(labels);
+    let (shown, hidden) = split_row_labels(all.clone());
+    if shown.is_empty() {
+        return None;
+    }
+    let expandable = all.len() > 1;
+    let opener = view.clone();
+    let mut strip = div()
+        .id(ElementId::from(("graph-labels", row)))
+        .relative()
+        .flex()
+        .flex_shrink(1.)
+        .min_w(px(0.))
+        .max_w_full()
+        .items_center()
+        .gap(px(SPACE_1))
+        .overflow_hidden()
+        // Leaving the strip does not fold the stack: the stack covers the
+        // strip as soon as it opens, so the stack's own hover decides.
+        .on_hover(move |hovered: &bool, _, cx| {
+            if *hovered && expandable {
+                opener.update(cx, |view, cx| view.set_labels_open(Some(row), cx));
+            }
+        });
+    for label in &shown {
+        // A long name truncates inside its pill instead of pushing
+        // the subject out.
+        strip = strip.child(
+            ref_label_pill(label, true, p, cx)
+                .flex_shrink(1.)
+                .min_w(px(0.)),
+        );
+    }
+    if !hidden.is_empty() {
+        strip = strip.child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(ROW_DIFF - 2.0))
+                .px(px(SPACE_1))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(hsla(p.line))
+                .text_style(&TEXT_SMALL, cx)
+                .font_weight(FontWeight(500.0))
+                .text_color(hsla(p.ink_muted))
+                .child(format!("+{}", hidden.len())),
+        );
+    }
+    if open && expandable {
+        strip = strip.child(labels_stack(row, &all, view, p, cx));
+    }
+    Some(strip.into_any_element())
+}
+
+/// Every label of a row as a column of pills, laid over the row's strip so
+/// the first pill sits where it was. Only the pills: no title, no buttons.
+fn labels_stack<I: Copy + Eq + Display + 'static>(
+    row: usize,
+    labels: &[RowLabel],
+    view: Entity<GraphView<I>>,
+    p: &tokens::Palette,
+    cx: &gpui::App,
+) -> AnyElement {
+    // The stack's padding plus its border, so its first pill lands on the
+    // strip's.
+    let inset = SPACE_1 / 2.0 + 1.0;
+    let (leave, outside) = (view.clone(), view.clone());
+    let pills = labels.iter().cloned().enumerate().map(|(ix, label)| {
+        let pick = view.clone();
+        let pill = ref_label_pill(&label, false, p, cx);
+        div()
+            .id(ElementId::from(("graph-labels-pick", ix)))
+            .flex()
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.85))
+            .on_click(move |_, _, cx| {
+                pick.update(cx, |view, cx| {
+                    view.set_labels_open(None, cx);
+                    cx.emit(GraphEvent::CheckoutLabel {
+                        row,
+                        label: label.clone(),
+                    });
+                });
+            })
+            .child(pill)
+    });
+    div()
+        .absolute()
+        .top(px(-inset))
+        .left(px(-inset))
+        .child(
+            deferred(
+                anchored().snap_to_window().child(
+                    div()
+                        .id(ElementId::from(("graph-labels-stack", row)))
+                        .occlude()
+                        .flex()
+                        .flex_col()
+                        .gap(px(SPACE_1 / 2.0))
+                        .p(px(SPACE_1 / 2.0))
+                        .rounded(px(RADIUS_SM + 2.0))
+                        .border_1()
+                        .border_color(hsla(p.line))
+                        .bg(hsla(p.bg_panel))
+                        .shadow(crate::convert::shadows(p.shadow_overlay))
+                        .on_hover(move |hovered: &bool, _, cx| {
+                            if !*hovered {
+                                leave.update(cx, |view, cx| view.set_labels_open(None, cx));
+                            }
+                        })
+                        .on_mouse_down_out(move |_, _, cx| {
+                            outside.update(cx, |view, cx| view.set_labels_open(None, cx));
+                        })
+                        .children(pills),
+                ),
+            )
+            .with_priority(1),
+        )
+        .into_any_element()
+}
+
+/// The titles over the columns, lined up with the cells of a row (which
+/// sit beside the scrollbar, hence its width on the right).
+fn column_header(graph_w: f32, cx: &gpui::App) -> Div {
+    let p = cx.palette();
+    let title = |text: &'static str| {
+        div()
+            .truncate()
+            .text_style(&tokens::TEXT_LABEL, cx)
+            .text_color(hsla(p.ink_faint))
+            .child(text)
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(ROW_DIFF + SPACE_2))
+        .pl(px(SPACE_2))
+        .pr(px(SPACE_3 + crate::scrollbar::WIDTH))
+        .border_b_1()
+        .border_color(hsla(p.line))
+        .child(title("BRANCH / TAG").flex_none().w(px(LABELS_W)))
+        .child(title("GRAPH").flex_none().w(px(graph_w)))
+        .child(title("COMMIT MESSAGE").flex_1().min_w(px(0.)))
+        .child(
+            title("DATE")
+                .flex_none()
+                .w(px(DATE_W))
+                .pl(px(SPACE_2))
+                .text_right(),
+        )
+}
+
+fn subject_cell(meta: Option<&RowMeta>, ink: tokens::Rgba, selected: bool, cx: &gpui::App) -> Div {
+    let cell = div()
         .flex()
         .flex_1()
         .min_w(px(0.))
         .items_center()
-        .gap(px(SPACE_1 + 1.0))
         .overflow_hidden()
         .text_style(&TEXT_BODY, cx);
-    for (label, synced) in compact.iter().take(MAX_LABELS) {
-        cell = cell.child(ref_label_pill(label, *synced, true, p, cx));
-    }
-    if compact.len() > MAX_LABELS {
-        cell = cell.child(
-            div()
-                .flex_none()
-                .text_style(&TEXT_SMALL, cx)
-                .text_color(hsla(p.ink_muted))
-                .child(format!("+{}", compact.len() - MAX_LABELS)),
-        );
-    }
     let mut subject = div()
         .flex_1()
         .min_w(px(0.))
@@ -972,7 +1322,8 @@ fn subject_cell(
 impl<I: Copy + Eq + Display + 'static> Render for GraphView<I> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let graph_w = graph_width(self.max_width.max(1));
+        // Wide enough for its column title even when the history is one lane.
+        let graph_w = graph_width(self.max_width.max(1)).max(GRAPH_MIN_W);
         let total_rows = self.ids.len() + self.working_offset();
         let body: AnyElement = match &self.status {
             Status::Loading => message("Reading the history…", cx),
@@ -991,25 +1342,108 @@ impl<I: Copy + Eq + Display + 'static> Render for GraphView<I> {
                 .h_full();
                 div()
                     .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h(px(0.))
-                    .pt(px(SPACE_1))
-                    .child(list)
-                    .child(Scrollbar::new(
-                        "graph-scrollbar",
-                        self.scroll.clone(),
-                        total_rows,
-                        ROW_GRAPH,
-                    ))
+                    .child(column_header(graph_w, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .pt(px(SPACE_1))
+                            .child(list)
+                            .child(Scrollbar::new(
+                                "graph-scrollbar",
+                                self.scroll.clone(),
+                                total_rows,
+                                ROW_GRAPH,
+                            )),
+                    )
                     .into_any_element()
             }
         };
+        let chip = self.head_chip(cx);
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(hsla(p.bg_panel))
             .child(body)
+            .children(chip)
+    }
+}
+
+impl<I: Copy + Eq + Display + 'static> GraphView<I> {
+    /// A chip at the bottom of the list while the `HEAD` row is scrolled out
+    /// of sight; clicking it brings `HEAD` back and selects it.
+    fn head_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !matches!(self.status, Status::Ready) {
+            return None;
+        }
+        let head = self.head?;
+        let (top, height) = {
+            let handle = self.scroll.0.borrow();
+            (
+                -f32::from(handle.base_handle.offset().y),
+                f32::from(handle.base_handle.bounds().size.height),
+            )
+        };
+        let head_row = self
+            .ids
+            .iter()
+            .position(|id| *id == head)
+            .map(|row| row + self.working_offset());
+        let direction = head_offscreen(head_row, top, height)?;
+        let name = self
+            .labels
+            .get(&head.to_string())
+            .and_then(|labels| labels.iter().find(|l| l.kind == LabelKind::Current))
+            .map_or_else(|| "HEAD".to_owned(), |label| label.name.clone());
+        let p = cx.palette();
+        let ring = focus::ring_color(cx);
+        let hover_bg = hsla(p.bg_hover);
+        let arrow = match direction {
+            Offscreen::Above => "↑",
+            Offscreen::Below => "↓",
+        };
+        Some(
+            div()
+                .absolute()
+                .bottom(px(SPACE_3))
+                .left(px(0.))
+                .right(px(0.))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("graph-jump-to-head")
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("Jump to {name}"))
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_1 + 2.0))
+                        .h(px(ROW_DIFF + SPACE_1))
+                        .px(px(SPACE_2 + 2.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(hsla(p.line_control))
+                        .bg(hsla(p.bg_raised))
+                        .shadow(crate::convert::shadows(p.shadow_overlay))
+                        .text_style(&TEXT_SMALL, cx)
+                        .font_weight(FontWeight(500.0))
+                        .text_color(hsla(p.ink))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover_bg))
+                        .focus_visible(move |style| focus::inset_ring(style, ring))
+                        .on_click(cx.listener(move |graph, _, _, cx| graph.reveal(head, cx)))
+                        .child(Icon::new(IconName::Head).small().color(p.accent))
+                        .child(div().max_w(px(REMOTE_PILL_MAX_W)).truncate().child(name))
+                        .child(div().text_color(hsla(p.ink_muted)).child(arrow)),
+                )
+                .into_any_element(),
+        )
     }
 }
 
@@ -1068,16 +1502,109 @@ mod tests {
             },
         ];
         let compact = compact_row_labels(&labels);
-        assert_eq!(compact.len(), 3);
-        assert_eq!(compact[0].0.name, "main");
-        assert!(compact[0].1);
-        assert_eq!(compact[1].0.name, "origin/other");
-        assert!(!compact[1].1);
-        assert_eq!(compact[2].0.name, "v1.0");
-        assert!(!compact[2].1);
+        let shown: Vec<_> = compact
+            .iter()
+            .map(|l| (l.name.as_str(), l.local, l.remote))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("main", true, true),
+                ("other", false, true),
+                ("v1.0", false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_avatar_names_the_author_then_the_co_authors() {
+        assert_eq!(avatar_tooltip("Ada", &[]), "Ada");
+        assert_eq!(
+            avatar_tooltip("Ada", &["Bo".into(), "Cy".into()]),
+            "Ada\nCo-authored by Bo, Cy"
+        );
+    }
+
+    #[test]
+    fn head_is_offscreen_only_when_less_than_half_of_it_shows() {
+        let height = ROW_GRAPH * 10.0;
+        // On screen, at the top and at the bottom edge.
+        assert_eq!(head_offscreen(Some(0), 0.0, height), None);
+        assert_eq!(head_offscreen(Some(9), 0.0, height), None);
+        // Scrolled past it, or it is further down.
+        assert_eq!(
+            head_offscreen(Some(0), ROW_GRAPH, height),
+            Some(Offscreen::Above)
+        );
+        assert_eq!(
+            head_offscreen(Some(10), 0.0, height),
+            Some(Offscreen::Below)
+        );
+        // Half of it still shows: visible.
+        assert_eq!(head_offscreen(Some(0), ROW_GRAPH / 2.0 - 1.0, height), None);
+        // Not loaded yet: below. Not laid out yet: nothing to say.
+        assert_eq!(head_offscreen(None, 0.0, height), Some(Offscreen::Below));
+        assert_eq!(head_offscreen(Some(50), 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_branch_on_another_remote_keeps_the_remote_name() {
+        let labels = vec![
+            RefLabel {
+                name: "main".into(),
+                kind: LabelKind::Local,
+            },
+            RefLabel {
+                name: "upstream/main".into(),
+                kind: LabelKind::Remote,
+            },
+        ];
+        let compact = compact_row_labels(&labels);
+        assert_eq!(compact.len(), 2);
+        assert_eq!((compact[0].local, compact[0].remote), (true, false));
+        assert_eq!(compact[1].name, "upstream/main");
+    }
+
+    #[test]
+    fn a_row_at_rest_keeps_the_current_branch_and_folds_the_rest() {
+        let label = |name: &str, kind| RowLabel {
+            kind,
+            name: name.into(),
+            local: true,
+            remote: false,
+            remote_ref: None,
+        };
+        let labels = vec![
+            label("development", LabelKind::Current),
+            label("dev-brenda", LabelKind::Local),
+        ];
+        let (shown, hidden) = split_row_labels(labels.clone());
+        assert_eq!(shown, vec![labels[0].clone()]);
+        assert_eq!(hidden, vec![labels[1].clone()]);
     }
 
     proptest! {
+        #[test]
+        fn row_labels_are_split_without_loss_or_reorder(
+            names in prop::collection::vec("[a-z]{1,8}", 0..6),
+        ) {
+            let labels: Vec<RowLabel> = names
+                .iter()
+                .map(|name| RowLabel {
+                    kind: LabelKind::Local,
+                    name: name.clone(),
+                    local: true,
+                    remote: false,
+                    remote_ref: None,
+                })
+                .collect();
+            let (shown, hidden) = split_row_labels(labels.clone());
+            let mut joined = shown.clone();
+            joined.extend(hidden);
+            prop_assert_eq!(joined, labels.clone());
+            prop_assert_eq!(shown.len(), labels.len().min(ROW_LABELS));
+        }
+
         #[test]
         fn compact_labels_never_grows_and_preserves_every_local_and_tag(
             locals in prop::collection::vec("[a-z]{1,8}", 0..4),
@@ -1107,11 +1634,21 @@ mod tests {
             prop_assert!(compact.len() <= labels.len());
             let kept_locals = compact
                 .iter()
-                .filter(|(l, _)| matches!(l.kind, LabelKind::Current | LabelKind::Local))
+                .filter(|l| matches!(l.kind, LabelKind::Current | LabelKind::Local))
                 .count();
-            let kept_tags = compact.iter().filter(|(l, _)| l.kind == LabelKind::Tag).count();
+            let kept_tags = compact.iter().filter(|l| l.kind == LabelKind::Tag).count();
             prop_assert_eq!(kept_locals, locals.len());
             prop_assert_eq!(kept_tags, tags.len());
+            // Every remote branch is still shown: by its own pill, or by the
+            // cloud on its local twin's.
+            for name in &remotes {
+                prop_assert!(compact.iter().any(|l| l.remote && &l.name == name));
+            }
+            // Only a branch names where it lives.
+            for l in &compact {
+                prop_assert_eq!(l.local, matches!(l.kind, LabelKind::Current | LabelKind::Local));
+                prop_assert!(l.kind != LabelKind::Tag || !l.remote);
+            }
         }
     }
 }

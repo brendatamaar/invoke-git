@@ -14,7 +14,7 @@ use gpui::{
     ParentElement, Pixels, Point, Render, Styled, Subscription, Task, Window, anchored, deferred,
     div, px,
 };
-use invoke_core::{Head, Oid, RefsSnapshot, Snapshot};
+use invoke_core::{BranchName, Event, Head, Oid, RefName, RefsSnapshot, Snapshot};
 use shell::history::{CommitId, CommitMeta, HistoryEvent, HistoryScope, read_meta, walk_scoped};
 use tokens::{SPACE_1, SPACE_2, SPACE_3};
 use ui::convert::hsla;
@@ -24,6 +24,10 @@ use ui::{
     ResizeHandle, RowMeta, Segmented, ThemeExt, menu_label, menu_surface, ref_labels::ref_labels,
 };
 
+use ui::graph_view::RowLabel;
+use ui::ref_labels::LabelKind;
+
+use crate::branch_panel::{checkout_remote, local_name_of};
 use crate::commit_pane::{
     CommitPane, InspectFile, OpenCommit, StartRebase, ToggleExpand, rebase_menu_item,
     replay_menu_items,
@@ -54,6 +58,7 @@ pub struct HistoryPane {
     detail_w: f32,
     scope: HistoryScope,
     expanded: bool,
+    more_menu_open: bool,
     _walk: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -67,6 +72,7 @@ pub fn row_meta(meta: &CommitMeta, now: i64) -> RowMeta {
     RowMeta {
         subject: meta.subject.clone().into(),
         author: meta.author.clone().into(),
+        co_authors: meta.co_authors.iter().cloned().map(Into::into).collect(),
         date: relative(now, meta.seconds).into(),
     }
 }
@@ -113,6 +119,18 @@ impl HistoryPane {
                     this.row_menu = None;
                     cx.emit(HistoryUiEvent::Changes);
                 }
+                GraphEvent::CheckoutLabel { label, .. } => {
+                    this.row_menu = None;
+                    let event = this
+                        .last_refs
+                        .as_ref()
+                        .and_then(|(_, refs)| label_action(label, refs).1);
+                    if let Some(event) = event {
+                        this.session
+                            .update(cx, |session, cx| session.deliver(event, cx));
+                    }
+                    cx.notify();
+                }
                 GraphEvent::RowMenu { row, position } => {
                     this.row_menu = graph
                         .read(cx)
@@ -123,6 +141,8 @@ impl HistoryPane {
                 }
             }),
             cx.observe(&session, |this, _, cx| this.session_changed(cx)),
+            // The Find field is drawn in this pane's header.
+            cx.observe(&search, |_, _, cx| cx.notify()),
         ];
         Self {
             session,
@@ -136,6 +156,7 @@ impl HistoryPane {
             detail_w: DETAIL_W,
             scope: HistoryScope::AllRefs,
             expanded: false,
+            more_menu_open: false,
             _walk: None,
             _subscriptions: subscriptions,
         }
@@ -182,12 +203,23 @@ impl HistoryPane {
         }
     }
 
-    pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Ctrl+F: puts the cursor in the Find field in the header.
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.expanded {
             self.set_expanded(false, cx);
         }
-        self.search
-            .update(cx, |search, cx| search.toggle(window, cx));
+        self.search.update(cx, |search, cx| search.open(window, cx));
+        cx.notify();
+    }
+
+    /// Scrolls to the commit `HEAD` is on and opens it in the inspector.
+    pub fn jump_to_head(&mut self, cx: &mut Context<Self>) {
+        if self.expanded {
+            self.set_expanded(false, cx);
+        }
+        if let Some(id) = self.head_id(cx) {
+            self.open_commit(id, cx);
+        }
         cx.notify();
     }
 
@@ -371,6 +403,34 @@ impl HistoryPane {
     }
 }
 
+/// What a label in the labels menu says it does, and the event it sends.
+/// The current branch and tags do nothing (a tag would detach `HEAD`).
+pub fn label_action(label: &RowLabel, refs: &RefsSnapshot) -> (String, Option<Event>) {
+    match label.kind {
+        LabelKind::Current => ("Checked out".into(), None),
+        LabelKind::Local => (
+            "Check out".into(),
+            Some(Event::BranchSwitchRequested(BranchName(label.name.clone()))),
+        ),
+        LabelKind::Remote => {
+            let Some(remote) = label.remote_ref.as_deref() else {
+                return ("Remote branch".into(), None);
+            };
+            let local = local_name_of(remote);
+            let words = if refs
+                .refs
+                .contains_key(&RefName(format!("refs/heads/{local}")))
+            {
+                format!("Check out local {local}")
+            } else {
+                format!("Check out as new local {local}")
+            };
+            (words, checkout_remote(remote, refs))
+        }
+        LabelKind::Tag => ("Tag".into(), None),
+    }
+}
+
 impl Drop for HistoryPane {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -444,7 +504,47 @@ impl Render for HistoryPane {
             )
         });
 
-        let search_open = self.search.read(cx).is_open();
+        let find = self.search.update(cx, |search, cx| search.input(cx));
+        let has_head = self.head_id(cx).is_some();
+        let more_menu = self.more_menu_open.then(|| {
+            let close = cx.entity();
+            let head = cx.entity();
+            let recovery = cx.entity();
+            deferred(
+                menu_surface("history-more-menu", tokens::SIDEBAR, cx)
+                    .absolute()
+                    .top(px(PANE_BAR_H - SPACE_1))
+                    .right(px(SPACE_2))
+                    .on_mouse_down_out(move |_, _, cx| {
+                        close.update(cx, |pane, cx| {
+                            pane.more_menu_open = false;
+                            cx.notify();
+                        })
+                    })
+                    .child(
+                        MenuItem::new("history-jump-head", IconName::Target, "Jump to HEAD")
+                            .shortcut("Ctrl+H")
+                            .disabled(!has_head)
+                            .on_click(move |_, _, cx| {
+                                head.update(cx, |pane, cx| {
+                                    pane.more_menu_open = false;
+                                    pane.jump_to_head(cx);
+                                })
+                            }),
+                    )
+                    .child(
+                        MenuItem::new("history-recovery", IconName::Undo, "Recovery (reflog)…")
+                            .description("Find commits and branches lost to a reset or rebase")
+                            .on_click(move |_, _, cx| {
+                                recovery.update(cx, |pane, cx| {
+                                    pane.more_menu_open = false;
+                                    cx.emit(HistoryUiEvent::Recovery);
+                                    cx.notify();
+                                })
+                            }),
+                    ),
+            )
+        });
         let scope_changed = cx.entity();
         let scope = Segmented::new(
             "history-scope",
@@ -462,6 +562,7 @@ impl Render for HistoryPane {
 
         // Aligned 36px pane sub-header for the Graph pane (matches CommitDetail's 36px top bar).
         let graph_bar = div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -474,40 +575,20 @@ impl Render for HistoryPane {
             .border_color(hsla(p.line))
             .child(scope)
             .child(div().flex_1().min_w(px(0.)))
+            .child(find)
             .child(
-                Button::new("history-search", "Find")
-                    .icon(IconName::Search)
-                    .shortcut("Ctrl+F")
-                    .tooltip(if search_open {
-                        "Close commit search"
-                    } else {
-                        "Find commit (Ctrl+F)"
-                    })
+                Button::new("history-more", "")
+                    .icon(IconName::More)
+                    .tooltip("More history actions")
                     .ghost()
                     .compact()
-                    .on_click(cx.listener(|pane, _, window, cx| pane.toggle_search(window, cx))),
-            )
-            .child(
-                Button::new("history-head", "HEAD")
-                    .icon(IconName::Target)
-                    .tooltip("Jump to HEAD")
-                    .ghost()
-                    .compact()
-                    .disabled(self.head_id(cx).is_none())
+                    .square()
                     .on_click(cx.listener(|pane, _, _, cx| {
-                        if let Some(id) = pane.head_id(cx) {
-                            pane.open_commit(id, cx);
-                        }
+                        pane.more_menu_open = !pane.more_menu_open;
+                        cx.notify();
                     })),
             )
-            .child(
-                Button::new("history-recovery", "Recovery")
-                    .icon(IconName::Undo)
-                    .tooltip("Open Reflog recovery")
-                    .ghost()
-                    .compact()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryUiEvent::Recovery))),
-            );
+            .children(more_menu);
 
         let graph_col = div()
             .flex()
@@ -560,13 +641,59 @@ mod tests {
         let meta = CommitMeta {
             subject: "Fix it".into(),
             author: "Ada".into(),
+            co_authors: vec!["Bo".into()],
             seconds: 1_000_000_000 - 12 * 60,
             offset: 0,
         };
         let row = row_meta(&meta, 1_000_000_000);
         assert_eq!(row.subject.as_ref(), "Fix it");
         assert_eq!(row.author.as_ref(), "Ada");
+        assert_eq!(row.co_authors, ["Bo"]);
         assert_eq!(row.date.as_ref(), "12m ago");
+    }
+
+    #[test]
+    fn each_label_offers_the_checkout_that_fits_it() {
+        let oid = Oid::from_hex(&"a".repeat(40)).unwrap();
+        let mut refs = RefsSnapshot::default();
+        for name in [
+            "refs/heads/main",
+            "refs/remotes/origin/feat",
+            "refs/tags/v1",
+        ] {
+            refs.refs.insert(RefName(name.into()), oid.clone());
+        }
+        let label = |kind, name: &str, remote_ref: Option<&str>| RowLabel {
+            kind,
+            name: name.into(),
+            local: matches!(kind, LabelKind::Current | LabelKind::Local),
+            remote: remote_ref.is_some(),
+            remote_ref: remote_ref.map(Into::into),
+        };
+        // Checked out already, and a tag: nothing to run.
+        assert_eq!(
+            label_action(&label(LabelKind::Current, "main", None), &refs).1,
+            None
+        );
+        assert_eq!(
+            label_action(&label(LabelKind::Tag, "v1", None), &refs).1,
+            None
+        );
+        // Another local branch: switch to it.
+        assert_eq!(
+            label_action(&label(LabelKind::Local, "dev", None), &refs).1,
+            Some(Event::BranchSwitchRequested(BranchName("dev".into())))
+        );
+        // Only on origin: a new local branch at its commit.
+        let (words, event) = label_action(
+            &label(LabelKind::Remote, "feat", Some("origin/feat")),
+            &refs,
+        );
+        assert_eq!(words, "Check out as new local feat");
+        assert!(matches!(
+            event,
+            Some(Event::BranchCreateRequested { ref name, switch: true, .. }) if name == "feat"
+        ));
     }
 
     #[test]

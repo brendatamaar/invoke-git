@@ -29,6 +29,7 @@ pub enum PaletteAction {
     ShowPullRequests,
     ShowReflog,
     ToggleSearch,
+    JumpToHead,
     SwitchBranch(String),
     NewBranch,
     StashChanges,

@@ -310,6 +310,8 @@ pub struct CommitMeta {
     /// The first line of the message.
     pub subject: String,
     pub author: String,
+    /// The names in the message's `Co-authored-by:` trailers.
+    pub co_authors: Vec<String>,
     /// Author time: Unix seconds, and the author's UTC offset in seconds.
     pub seconds: i64,
     pub offset: i32,
@@ -334,6 +336,7 @@ pub fn read_meta(paths: &RepoPaths, ids: &[CommitId]) -> Result<Vec<Option<Commi
             Some(CommitMeta {
                 subject,
                 author: String::from_utf8_lossy(author.name).into_owned(),
+                co_authors: invoke_core::message::co_authors(&String::from_utf8_lossy(message)),
                 seconds: time.seconds,
                 offset: time.offset,
             })

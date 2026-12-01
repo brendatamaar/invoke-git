@@ -261,7 +261,17 @@ impl RepoView {
             self.show(Page::History, cx);
         }
         self.history
-            .update(cx, |history, cx| history.toggle_search(window, cx));
+            .update(cx, |history, cx| history.focus_search(window, cx));
+        cx.notify();
+    }
+
+    /// Ctrl+H or the branch in the header: History, scrolled to `HEAD`.
+    pub fn jump_to_head(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::History {
+            self.show(Page::History, cx);
+        }
+        self.history
+            .update(cx, |history, cx| history.jump_to_head(cx));
         cx.notify();
     }
 
@@ -326,6 +336,13 @@ impl RepoView {
                 shortcut: Some("Ctrl+F".into()),
                 icon: IconName::Search,
                 action: PaletteAction::ToggleSearch,
+            },
+            PaletteItem {
+                title: "Jump to HEAD".into(),
+                subtitle: Some("History".into()),
+                shortcut: Some("Ctrl+H".into()),
+                icon: IconName::Target,
+                action: PaletteAction::JumpToHead,
             },
             PaletteItem {
                 title: "Pull requests".into(),
@@ -1195,6 +1212,7 @@ impl Render for RepoView {
         let open_conflicts = cx.entity();
         let open_rebase = cx.entity();
         let back_reflog = cx.entity();
+        let jump_head = cx.entity();
         let view_header = div()
             .flex()
             .flex_wrap()
@@ -1247,7 +1265,23 @@ impl Render for RepoView {
                     .gap(px(SPACE_2))
                     .overflow_hidden()
                     .child(Icon::new(IconName::Branch).small().color(p.accent))
-                    .child(Pill::new(head_label).compact().max_w(SIDEBAR))
+                    // The branch is where HEAD is: clicking it goes there.
+                    .child(
+                        div()
+                            .id("header-jump-to-head")
+                            .role(gpui::Role::Button)
+                            .aria_label("Jump to HEAD")
+                            .rounded(px(RADIUS_SM))
+                            .cursor_pointer()
+                            .hover(|style| style.opacity(0.85))
+                            .tooltip(|_, cx| {
+                                ui::components::text_tooltip("Jump to HEAD (Ctrl+H)".into(), cx)
+                            })
+                            .on_click(move |_, _, cx| {
+                                jump_head.update(cx, |view, cx| view.jump_to_head(cx));
+                            })
+                            .child(Pill::new(head_label).compact().max_w(SIDEBAR)),
+                    )
                     .children(compact_tracking.map(|tracking| {
                         div()
                             .min_w(px(0.))

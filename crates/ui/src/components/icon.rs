@@ -55,6 +55,8 @@ pub enum IconName {
     Lines,
     Head,
     Cloud,
+    /// A branch that exists in this clone (beside `Cloud` for the remote).
+    Laptop,
     Cube,
     Lock,
     Switch,
@@ -63,7 +65,7 @@ pub enum IconName {
 
 impl IconName {
     #[cfg(test)]
-    pub const ALL: [IconName; 41] = [
+    pub const ALL: [IconName; 42] = [
         IconName::Branch,
         IconName::Tag,
         IconName::Stash,
@@ -101,6 +103,7 @@ impl IconName {
         IconName::Lines,
         IconName::Head,
         IconName::Cloud,
+        IconName::Laptop,
         IconName::Cube,
         IconName::Lock,
         IconName::Switch,
@@ -562,6 +565,17 @@ pub fn icon_polylines(name: IconName) -> &'static [&'static [(f32, f32)]] {
             (0.75, 0.78),
             (0.28, 0.78),
         ]],
+        IconName::Laptop => &[
+            // Screen, then the base it sits on.
+            &[
+                (0.24, 0.24),
+                (0.76, 0.24),
+                (0.76, 0.62),
+                (0.24, 0.62),
+                (0.24, 0.24),
+            ],
+            &[(0.24, 0.62), (0.12, 0.78), (0.88, 0.78), (0.76, 0.62)],
+        ],
         IconName::Cube => &[
             &[
                 (0.50, 0.11),

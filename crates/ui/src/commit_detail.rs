@@ -21,7 +21,7 @@ use crate::changes::letter;
 use crate::components::{Button, Icon, IconName, MenuItem, menu_label, menu_surface, text_tooltip};
 use crate::convert::hsla;
 use crate::focus;
-use crate::graph_view::ref_label_pill;
+use crate::graph_view::{compact_row_labels, ref_label_pill};
 use crate::ref_labels::RefLabel;
 use crate::resize::{ResizeEdge, ResizeHandle};
 use crate::scrollbar::Scrollbar;
@@ -317,8 +317,8 @@ impl RenderOnce for CommitDetail {
             .gap(px(SPACE_1))
             .min_w(px(0.))
             .overflow_hidden();
-        for label in info.refs.iter().take(3) {
-            refs_strip = refs_strip.child(ref_label_pill(label, false, false, p, cx));
+        for label in compact_row_labels(&info.refs).iter().take(3) {
+            refs_strip = refs_strip.child(ref_label_pill(label, false, p, cx));
         }
 
         let actions_trigger = self.on_toggle_actions.map(|on_toggle| {

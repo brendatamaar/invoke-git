@@ -40,8 +40,8 @@ use gpui::{
 };
 
 use workspace::{
-    CloseTab, FocusNext, FocusPrev, InitRepository, NewTab, NextTab, OpenPalette, OpenRepository,
-    PreviousTab, Refresh, ToggleSearch, ToggleSidebar, UndoLast, Workspace,
+    CloseTab, FocusNext, FocusPrev, InitRepository, JumpToHead, NewTab, NextTab, OpenPalette,
+    OpenRepository, PreviousTab, Refresh, ToggleSearch, ToggleSidebar, UndoLast, Workspace,
 };
 
 fn main() {
@@ -59,6 +59,7 @@ fn main() {
             KeyBinding::new("ctrl-k", OpenPalette, None),
             KeyBinding::new("ctrl-f", ToggleSearch, None),
             KeyBinding::new("ctrl-b", ToggleSidebar, None),
+            KeyBinding::new("ctrl-h", JumpToHead, None),
             KeyBinding::new("f5", Refresh, None),
             // Text fields bind ctrl-z in their own context, which wins while
             // one is focused, so this only undoes the last Git operation.

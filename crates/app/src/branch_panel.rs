@@ -13,8 +13,9 @@ use gpui::{
     Subscription, Window, anchored, deferred, div, point, px,
 };
 use invoke_core::{
-    BranchName, BranchStart, CommitMessage, Event, NameProblem, Oid, RefName, RepoPath, Snapshot,
-    SubmoduleOp, TagName, WorktreeEntry, WorktreeSpec, same_worktree_path, validate_worktree_path,
+    BranchName, BranchStart, CommitMessage, Event, NameProblem, Oid, RefName, RefsSnapshot,
+    RepoPath, Snapshot, SubmoduleOp, TagName, WorktreeEntry, WorktreeSpec, same_worktree_path,
+    validate_worktree_path,
 };
 use tokens::{
     DIALOG, RADIUS_LG, RADIUS_SM, ROW_LIST, Rgba, SIDEBAR, SPACE_1, SPACE_2, SPACE_4, SPACE_6,
@@ -100,6 +101,27 @@ pub fn local_name_of(remote_branch: &str) -> &str {
     remote_branch
         .split_once('/')
         .map_or(remote_branch, |(_, name)| name)
+}
+
+/// Checking out `origin/x` (a remote branch, by its short name): switch to
+/// the local `x` if there is one, else create `x` at the remote's commit
+/// and switch to it. `None` when the remote branch is not in the refs.
+pub fn checkout_remote(remote_branch: &str, refs: &RefsSnapshot) -> Option<Event> {
+    let local = local_name_of(remote_branch).to_owned();
+    if refs
+        .refs
+        .contains_key(&RefName(format!("refs/heads/{local}")))
+    {
+        return Some(Event::BranchSwitchRequested(BranchName(local)));
+    }
+    let at = refs
+        .refs
+        .get(&RefName(format!("refs/remotes/{remote_branch}")))?;
+    Some(Event::BranchCreateRequested {
+        name: local,
+        at: BranchStart::Commit(at.clone()),
+        switch: true,
+    })
 }
 
 /// `refs/heads/main` → `main`, `refs/remotes/origin/x` → `origin/x`,
@@ -288,19 +310,12 @@ impl BranchPanel {
                 cx,
             ),
             SideAction::CheckOutRemote(remote_branch) => {
-                let local = local_name_of(&remote_branch).to_owned();
-                let exists = self.oid_of(&format!("refs/heads/{local}"), cx).is_some();
-                if exists {
-                    self.deliver(Event::BranchSwitchRequested(BranchName(local)), cx);
-                } else if let Some(at) = self.oid_of(&format!("refs/remotes/{remote_branch}"), cx) {
-                    self.deliver(
-                        Event::BranchCreateRequested {
-                            name: local,
-                            at: BranchStart::Commit(at),
-                            switch: true,
-                        },
-                        cx,
-                    );
+                let event = match &self.session.read(cx).state.snapshot {
+                    Snapshot::Read { disk, .. } => checkout_remote(&remote_branch, &disk.refs),
+                    Snapshot::NotRead => None,
+                };
+                if let Some(event) = event {
+                    self.deliver(event, cx);
                 }
             }
             SideAction::StashApply(index) => self.stash(index, StashOp::Apply, cx),
@@ -1370,6 +1385,29 @@ fn remove_worktree_form(wt: &WorktreeEntry) -> Form {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checking_out_a_remote_branch_switches_or_creates_its_local_twin() {
+        let oid = Oid::from_hex(&"a".repeat(40)).unwrap();
+        let mut refs = RefsSnapshot::default();
+        refs.refs
+            .insert(RefName("refs/remotes/origin/feat".into()), oid.clone());
+        let Some(Event::BranchCreateRequested { name, at, switch }) =
+            checkout_remote("origin/feat", &refs)
+        else {
+            panic!("create expected");
+        };
+        assert_eq!(name, "feat");
+        assert!(switch && at == BranchStart::Commit(oid.clone()));
+
+        refs.refs
+            .insert(RefName("refs/heads/feat".into()), oid.clone());
+        assert_eq!(
+            checkout_remote("origin/feat", &refs),
+            Some(Event::BranchSwitchRequested(BranchName("feat".into())))
+        );
+        assert_eq!(checkout_remote("origin/missing", &refs), None);
+    }
 
     #[test]
     fn remove_worktree_form_always_defaults_force_to_false() {

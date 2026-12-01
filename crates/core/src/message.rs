@@ -176,3 +176,66 @@ pub fn strip_comment_lines(template: &str) -> String {
         .collect();
     normalize(&kept.join("\n"))
 }
+
+/// The people a commit message credits besides its author: the names in its
+/// `Co-authored-by: Name <email>` trailers (any case, as GitHub writes and
+/// reads them), in order, each once. A trailer with no name gives its
+/// address; the subject line is never a trailer.
+pub fn co_authors(message: &str) -> Vec<String> {
+    const KEY: &str = "co-authored-by:";
+    let mut names: Vec<String> = Vec::new();
+    for line in message.lines().skip(1) {
+        let line = line.trim();
+        let Some(head) = line.get(..KEY.len()) else {
+            continue;
+        };
+        if !head.eq_ignore_ascii_case(KEY) {
+            continue;
+        }
+        let value = line[KEY.len()..].trim();
+        let name = match value.split_once('<') {
+            Some((name, _)) if !name.trim().is_empty() => name.trim(),
+            Some((_, address)) => address.trim_end_matches('>').trim(),
+            None => value,
+        };
+        if !name.is_empty() && !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+#[cfg(test)]
+mod co_author_tests {
+    use proptest::prelude::*;
+
+    use super::co_authors;
+
+    #[test]
+    fn trailers_name_the_co_authors_once_each() {
+        let message = "Fix it\n\nBecause.\n\nCo-authored-by: Ana Lee <ana@x.io>\n\
+                       co-authored-by: Bo <bo@x.io>\nCo-Authored-By: Ana Lee <ana@x.io>\n";
+        assert_eq!(co_authors(message), ["Ana Lee", "Bo"]);
+    }
+
+    #[test]
+    fn the_subject_and_other_lines_are_not_trailers() {
+        assert!(co_authors("Co-authored-by: Not <a@b>\n\nbody\n").is_empty());
+        assert!(co_authors("S\n\nSigned-off-by: X <x@y>\n").is_empty());
+        assert_eq!(
+            co_authors("S\n\nCo-authored-by: <only@mail>\n"),
+            ["only@mail"]
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn never_panics_and_never_repeats(text in "\\PC{0,200}") {
+            let names = co_authors(&text);
+            for (i, name) in names.iter().enumerate() {
+                prop_assert!(!name.is_empty());
+                prop_assert!(!names[i + 1..].contains(name));
+            }
+        }
+    }
+}

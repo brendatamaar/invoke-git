@@ -21,7 +21,7 @@ use tokens::{RADIUS_SM, ROW_DIFF, ROW_LIST, SPACE_1, SPACE_2, SPACE_3, TEXT_SMAL
 use ui::blame_view::{CommitList, CommitListRow};
 use ui::convert::hsla;
 use ui::time::relative;
-use ui::{Button, EditorEvent, Icon, IconName, TextEditor, TextStyleExt, ThemeExt};
+use ui::{Button, EditorEvent, IconName, TextEditor, TextStyleExt, ThemeExt};
 
 const FIELDS: [(SearchField, &str); 4] = [
     (SearchField::Message, "Message"),
@@ -63,12 +63,19 @@ impl EventEmitter<CommitSelected> for CommitSearch {}
 impl CommitSearch {
     pub fn new(paths: RepoPaths, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| {
-            TextEditor::new("Filter commits…", 1, cx)
+            TextEditor::new("Find commits", 1, cx)
                 .single_line()
+                .leading_icon(IconName::Search)
                 .subtle()
         });
-        cx.subscribe(&editor, |this, _, _: &EditorEvent, cx| this.refresh(cx))
-            .detach();
+        cx.subscribe(&editor, |this, editor, _: &EditorEvent, cx| {
+            // Typing in the field opens the results under the header.
+            if !editor.read(cx).is_empty() {
+                this.open = true;
+            }
+            this.refresh(cx)
+        })
+        .detach();
         Self {
             paths,
             editor,
@@ -82,10 +89,6 @@ impl CommitSearch {
             cancel: Arc::default(),
             task: None,
         }
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -107,12 +110,42 @@ impl CommitSearch {
         cx.notify();
     }
 
-    pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
-            self.close(cx);
-        } else {
-            self.open(window, cx);
-        }
+    /// The field that lives in the History header; the results open below it.
+    /// Esc clears it and closes the results.
+    pub fn input(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = cx.palette();
+        let escape = cx.entity();
+        div()
+            .relative()
+            .flex_none()
+            .w(px(tokens::SIDEBAR))
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    escape.update(cx, |this, cx| this.close(cx));
+                }
+            })
+            .child(self.editor.clone())
+            .children(self.editor.read(cx).is_empty().then(|| {
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .right(px(SPACE_2))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .px(px(SPACE_1))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(hsla(p.line))
+                            .text_style(&TEXT_SMALL, cx)
+                            .text_color(hsla(p.ink_faint))
+                            .child("Ctrl F"),
+                    )
+            }))
+            .into_any_element()
     }
 
     fn stop(&mut self) {
@@ -352,16 +385,11 @@ impl Render for CommitSearch {
                     .flex()
                     .items_center()
                     .px(px(SPACE_3))
-                    .pt(px(SPACE_2))
-                    .pb(px(SPACE_1))
+                    .py(px(SPACE_2))
                     .gap(px(SPACE_2))
-                    .child(Icon::new(IconName::Search).small().color(p.ink_faint))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(ROW_LIST * 4.))
-                            .child(self.editor.clone()),
-                    )
+                    .child(field_pills)
+                    .child(div().flex_1().min_w(px(0.)))
+                    .children(summary_right)
                     .child(
                         Button::new("commit-search-close", "")
                             .tooltip("Close commit search (Esc)")
@@ -372,17 +400,6 @@ impl Render for CommitSearch {
                                 close_btn.update(cx, |this, cx| this.close(cx));
                             }),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .px(px(SPACE_3))
-                    .pb(px(SPACE_2))
-                    .gap(px(SPACE_2))
-                    .child(field_pills)
-                    .child(div().flex_1().min_w(px(0.)))
-                    .children(summary_right),
             )
             .children((rows > 0).then(|| {
                 div()

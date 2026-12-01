@@ -147,7 +147,7 @@ impl Button {
     }
 }
 
-pub(crate) fn text_tooltip(text: SharedString, cx: &mut App) -> gpui::AnyView {
+pub fn text_tooltip(text: SharedString, cx: &mut App) -> gpui::AnyView {
     cx.new(|_| ButtonTooltip(text)).into()
 }
 

@@ -45,7 +45,8 @@ actions!(
         OpenPalette,
         ToggleSearch,
         ToggleSidebar,
-        UndoLast
+        UndoLast,
+        JumpToHead
     ]
 );
 
@@ -930,6 +931,11 @@ impl Workspace {
                 self.pending_search = true;
                 cx.notify();
             }
+            PaletteAction::JumpToHead => {
+                if let Some(repo) = active {
+                    repo.update(cx, |view, cx| view.jump_to_head(cx));
+                }
+            }
             PaletteAction::SwitchBranch(name) => {
                 if let Some(repo) = active {
                     repo.update(cx, |view, cx| view.switch_branch(name, cx));
@@ -1060,6 +1066,11 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ToggleSearch, window, cx| {
                 this.toggle_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &JumpToHead, _, cx| {
+                if let Some(repo) = this.tabs.active_item().cloned() {
+                    repo.update(cx, |view, cx| view.jump_to_head(cx));
+                }
             }))
             .relative()
             .size_full()
