@@ -222,7 +222,10 @@ impl RemoteBranch {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PullMode {
+    /// Fast-forward when possible, else a merge commit.
     Merge,
+    /// Fast-forward or nothing: refuses when the branch has diverged.
+    FastForwardOnly,
     Rebase,
 }
 

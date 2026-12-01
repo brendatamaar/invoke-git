@@ -39,6 +39,14 @@ pub enum ButtonSize {
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+/// The chevron end of a split button: opens the choices for the main action.
+struct MenuSegment {
+    id: ElementId,
+    tooltip: SharedString,
+    disabled: bool,
+    on_click: ClickHandler,
+}
+
 /// A button with a text label (28px by default, 20px when `.compact()`).
 #[derive(IntoElement)]
 pub struct Button {
@@ -53,6 +61,7 @@ pub struct Button {
     square: bool,
     disabled: bool,
     on_click: Option<ClickHandler>,
+    menu: Option<MenuSegment>,
 }
 
 impl Button {
@@ -69,7 +78,28 @@ impl Button {
             square: false,
             disabled: false,
             on_click: None,
+            menu: None,
         }
+    }
+
+    /// Makes this a split button: a chevron joined to its right end opens
+    /// the choices, while the rest of the button runs the main action. The
+    /// chevron has its own `disabled`, so the choices stay reachable when
+    /// the action itself is not.
+    pub fn menu(
+        mut self,
+        id: impl Into<ElementId>,
+        tooltip: impl Into<SharedString>,
+        disabled: bool,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.menu = Some(MenuSegment {
+            id: id.into(),
+            tooltip: tooltip.into(),
+            disabled,
+            on_click: Box::new(handler),
+        });
+        self
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
@@ -147,6 +177,7 @@ impl Button {
     }
 }
 
+/// A plain text tooltip, for any element with an id.
 pub fn text_tooltip(text: SharedString, cx: &mut App) -> gpui::AnyView {
     cx.new(|_| ButtonTooltip(text)).into()
 }
@@ -172,7 +203,6 @@ impl Render for ButtonTooltip {
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.palette();
-        let ring = focus::ring_color(cx);
         let handle = focus::handle_with_tab_stop(&self.id, !self.disabled, window, cx);
         let (height, pad_x, radius) = match self.size {
             ButtonSize::Default => (ROW_LIST, SPACE_3, RADIUS_MD),
@@ -256,38 +286,121 @@ impl RenderOnce for Button {
         if let Some(text) = self.tooltip {
             button = button.tooltip(move |_, cx| text_tooltip(text.clone(), cx));
         }
-        if self.disabled {
-            return button.opacity(0.4).cursor(CursorStyle::OperationNotAllowed);
-        }
-        let hover_bg = hsla(p.bg_hover);
-        let hover_border = hsla(p.line_control);
-        let hover_ink = hsla(p.ink);
-        let hover_danger = hsla(p.danger);
         let compact = self.size == ButtonSize::Compact;
-        button = button.cursor_pointer().focus_visible(move |style| {
-            if compact {
-                focus::inset_ring(style, ring)
-            } else {
-                focus::ring(style, ring)
-            }
-        });
-        button = match self.kind {
-            ButtonKind::Primary | ButtonKind::Danger => button
-                .hover(|style| style.opacity(0.9))
-                .active(|style| style.opacity(0.8)),
-            ButtonKind::Secondary => button
-                .hover(move |style| style.bg(hover_bg).border_color(hover_border))
-                .active(|style| style.opacity(0.85)),
-            ButtonKind::Ghost => button
-                .hover(move |style| style.bg(hover_bg).text_color(hover_ink))
-                .active(|style| style.opacity(0.8)),
-            ButtonKind::DangerGhost => button
-                .hover(move |style| style.bg(hover_bg).text_color(hover_danger))
-                .active(|style| style.opacity(0.8)),
+        let kind = self.kind;
+        let Some(menu) = self.menu else {
+            return interactive(button, kind, compact, self.disabled, self.on_click, cx);
         };
-        match self.on_click {
-            Some(handler) => button.on_click(move |event, window, cx| handler(event, window, cx)),
-            None => button,
+
+        // Split: the main part loses its right corners, and the chevron
+        // carries them, so the two read as one button with a hairline seam.
+        button = button.rounded_tr(px(0.)).rounded_br(px(0.));
+        let main = interactive(button, kind, compact, self.disabled, self.on_click, cx);
+        let menu_focus = focus::handle_with_tab_stop(&menu.id, !menu.disabled, window, cx);
+        let tooltip = menu.tooltip.clone();
+        let mut chevron = div()
+            .id(menu.id)
+            .role(Role::Button)
+            .aria_label(menu.tooltip)
+            .track_focus(&menu_focus)
+            .tab_stop(!menu.disabled)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .h(px(height))
+            .px(px(SPACE_1))
+            .rounded_tr(px(radius))
+            .rounded_br(px(radius))
+            .child(Icon::new(IconName::ChevronDown).small().color(icon_color))
+            .tooltip(move |_, cx| text_tooltip(tooltip.clone(), cx));
+        chevron = match kind {
+            ButtonKind::Primary => chevron
+                .bg(hsla(p.accent))
+                .border_l_1()
+                .border_color(hsla(seam(p.on_accent))),
+            ButtonKind::Danger => chevron
+                .bg(hsla(p.danger))
+                .border_l_1()
+                .border_color(hsla(seam(p.on_danger))),
+            // The main part's right border is the seam.
+            ButtonKind::Secondary => chevron
+                .bg(hsla(p.bg_raised))
+                .border_t_1()
+                .border_r_1()
+                .border_b_1()
+                .border_color(hsla(p.line)),
+            ButtonKind::Ghost | ButtonKind::DangerGhost => chevron,
+        };
+        let chevron = interactive(
+            chevron,
+            kind,
+            compact,
+            menu.disabled,
+            Some(menu.on_click),
+            cx,
+        );
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .child(main)
+            .child(chevron)
+            .into_any_element()
+    }
+}
+
+/// The on-accent ink, faint enough to separate two parts of one button.
+fn seam(ink: tokens::Rgba) -> tokens::Rgba {
+    tokens::Rgba { a: 0.35, ..ink }
+}
+
+/// Hover, press, focus and click for one clickable part of a button.
+fn interactive(
+    part: gpui::Stateful<gpui::Div>,
+    kind: ButtonKind,
+    compact: bool,
+    disabled: bool,
+    on_click: Option<ClickHandler>,
+    cx: &App,
+) -> gpui::AnyElement {
+    if disabled {
+        return part
+            .opacity(0.4)
+            .cursor(CursorStyle::OperationNotAllowed)
+            .into_any_element();
+    }
+    let p = cx.palette();
+    let ring = focus::ring_color(cx);
+    let hover_bg = hsla(p.bg_hover);
+    let hover_border = hsla(p.line_control);
+    let hover_ink = hsla(p.ink);
+    let hover_danger = hsla(p.danger);
+    let mut part = part.cursor_pointer().focus_visible(move |style| {
+        if compact {
+            focus::inset_ring(style, ring)
+        } else {
+            focus::ring(style, ring)
         }
+    });
+    part = match kind {
+        ButtonKind::Primary | ButtonKind::Danger => part
+            .hover(|style| style.opacity(0.9))
+            .active(|style| style.opacity(0.8)),
+        ButtonKind::Secondary => part
+            .hover(move |style| style.bg(hover_bg).border_color(hover_border))
+            .active(|style| style.opacity(0.85)),
+        ButtonKind::Ghost => part
+            .hover(move |style| style.bg(hover_bg).text_color(hover_ink))
+            .active(|style| style.opacity(0.8)),
+        ButtonKind::DangerGhost => part
+            .hover(move |style| style.bg(hover_bg).text_color(hover_danger))
+            .active(|style| style.opacity(0.8)),
+    };
+    match on_click {
+        Some(handler) => part
+            .on_click(move |event, window, cx| handler(event, window, cx))
+            .into_any_element(),
+        None => part.into_any_element(),
     }
 }

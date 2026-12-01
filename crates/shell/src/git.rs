@@ -307,9 +307,13 @@ pub fn invocation(args: &GitArgs) -> Invocation {
             argv.extend(
                 match mode {
                     // `--no-edit`: never open an editor for the merge message.
-                    PullMode::Merge => ["--no-rebase", "--no-edit"],
-                    PullMode::Rebase => ["--rebase", "--no-autostash"],
+                    // `--ff`: a `pull.ff=only` config must not turn this into
+                    // the fast-forward-only mode the user did not pick.
+                    PullMode::Merge => &["--no-rebase", "--ff", "--no-edit"][..],
+                    PullMode::FastForwardOnly => &["--no-rebase", "--ff-only"][..],
+                    PullMode::Rebase => &["--rebase", "--no-autostash"][..],
                 }
+                .iter()
                 .map(OsString::from),
             );
             argv.push("--".into());
@@ -852,7 +856,24 @@ mod tests {
                 "pull",
                 "--progress",
                 "--no-rebase",
+                "--ff",
                 "--no-edit",
+                "--",
+                "origin",
+                "refs/heads/main"
+            ]
+        );
+        let ff_only = invocation(&GitArgs::Pull {
+            from: remote_branch("origin", "main"),
+            mode: PullMode::FastForwardOnly,
+        });
+        assert_eq!(
+            after_globals(&ff_only),
+            [
+                "pull",
+                "--progress",
+                "--no-rebase",
+                "--ff-only",
                 "--",
                 "origin",
                 "refs/heads/main"
@@ -939,12 +960,12 @@ mod tests {
         }));
         prop_oneof![
             arb_name().prop_map(|remote| GitArgs::Fetch { remote }),
-            (arb_remote_branch(), any::<bool>()).prop_map(|(from, rebase)| GitArgs::Pull {
+            (arb_remote_branch(), 0u8..3).prop_map(|(from, mode)| GitArgs::Pull {
                 from,
-                mode: if rebase {
-                    PullMode::Rebase
-                } else {
-                    PullMode::Merge
+                mode: match mode {
+                    0 => PullMode::Merge,
+                    1 => PullMode::FastForwardOnly,
+                    _ => PullMode::Rebase,
                 },
             }),
             (arb_name(), arb_remote_branch(), lease, any::<bool>()).prop_map(

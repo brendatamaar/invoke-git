@@ -13,8 +13,8 @@ use gpui::{
     Window, div, px,
 };
 use invoke_core::{
-    BranchName, Event, FileChange, Notice, OpId, Phase, PullMode, ReadId, RebasePause, RebaseState,
-    RepoPath, Snapshot, StatusSnapshot,
+    BranchName, Event, FileChange, Notice, OpId, Phase, ReadId, RebasePause, RebaseState, RepoPath,
+    Snapshot, StatusSnapshot,
 };
 use tokens::{
     DIALOG, RADIUS_LG, RADIUS_MD, RADIUS_SM, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
@@ -302,9 +302,11 @@ impl RepoView {
     }
 
     pub fn trigger_pull(&mut self, cx: &mut Context<Self>) {
-        if let Some(event) =
-            sync::plan(&self.session.read(cx).state).and_then(|p| p.pull(PullMode::Merge))
-        {
+        let mode = crate::persist::pull_mode();
+        let events = sync::plan(&self.session.read(cx).state)
+            .map(|plan| plan.pull(mode))
+            .unwrap_or_default();
+        for event in events {
             self.deliver(event, cx);
         }
     }

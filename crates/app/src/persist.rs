@@ -323,6 +323,59 @@ pub fn save(saved: &Saved) {
     let _ = std::fs::write(file, encode(saved));
 }
 
+const PULL_HEADER: &str = "invoke-git pull v1";
+
+/// The pull the Pull button runs, chosen in its menu; one for the whole app.
+pub fn encode_pull_mode(mode: invoke_core::PullMode) -> String {
+    let word = match mode {
+        invoke_core::PullMode::Merge => "merge",
+        invoke_core::PullMode::FastForwardOnly => "ff-only",
+        invoke_core::PullMode::Rebase => "rebase",
+    };
+    format!("{PULL_HEADER}\n{word}\n")
+}
+
+/// Anything unreadable gives the default, fast-forward when possible.
+pub fn decode_pull_mode(text: &str) -> invoke_core::PullMode {
+    let mut lines = text.lines();
+    if lines.next() != Some(PULL_HEADER) {
+        return invoke_core::PullMode::Merge;
+    }
+    match lines.next().map(str::trim) {
+        Some("ff-only") => invoke_core::PullMode::FastForwardOnly,
+        Some("rebase") => invoke_core::PullMode::Rebase,
+        _ => invoke_core::PullMode::Merge,
+    }
+}
+
+fn pull_mode_cell() -> &'static std::sync::Mutex<Option<invoke_core::PullMode>> {
+    static MODE: std::sync::Mutex<Option<invoke_core::PullMode>> = std::sync::Mutex::new(None);
+    &MODE
+}
+
+/// Read from disk once, then kept, so every tab shows the same choice.
+pub fn pull_mode() -> invoke_core::PullMode {
+    let Ok(mut cell) = pull_mode_cell().lock() else {
+        return invoke_core::PullMode::Merge;
+    };
+    *cell.get_or_insert_with(|| {
+        data_dir()
+            .and_then(|dir| std::fs::read_to_string(dir.join("pull.txt")).ok())
+            .map(|text| decode_pull_mode(&text))
+            .unwrap_or(invoke_core::PullMode::Merge)
+    })
+}
+
+/// Best effort, like the tabs: the choice holds for this run regardless.
+pub fn set_pull_mode(mode: invoke_core::PullMode) {
+    if let Ok(mut cell) = pull_mode_cell().lock() {
+        *cell = Some(mode);
+    }
+    let Some(dir) = data_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("pull.txt"), encode_pull_mode(mode));
+}
+
 /// A worktree's layout and draft live in the app data folder.
 pub use shell::store::WorktreeUi;
 
@@ -391,6 +444,16 @@ mod tests {
             active: Some(1),
         };
         assert_eq!(decode(&encode(&saved)), saved);
+    }
+
+    #[test]
+    fn an_unreadable_pull_choice_falls_back_to_fast_forward_if_possible() {
+        assert_eq!(decode_pull_mode(""), invoke_core::PullMode::Merge);
+        assert_eq!(
+            decode_pull_mode(&format!("{PULL_HEADER}\nsquash\n")),
+            invoke_core::PullMode::Merge
+        );
+        assert_eq!(decode_pull_mode("rebase\n"), invoke_core::PullMode::Merge);
     }
 
     #[test]
@@ -548,6 +611,17 @@ mod tests {
         fn decode_never_panics(text in ".{0,200}") {
             let _ = decode(&text);
             let _ = decode_recent(&text);
+            let _ = decode_pull_mode(&text);
+        }
+
+        #[test]
+        fn pull_mode_round_trips(mode in 0u8..3) {
+            let mode = match mode {
+                0 => invoke_core::PullMode::Merge,
+                1 => invoke_core::PullMode::FastForwardOnly,
+                _ => invoke_core::PullMode::Rebase,
+            };
+            prop_assert_eq!(decode_pull_mode(&encode_pull_mode(mode)), mode);
         }
     }
 }

@@ -5,7 +5,9 @@
 //! The remote branch comes from the branch's upstream. A branch without one
 //! is published to the remote it would most likely belong to (`origin`, else
 //! the remote already in use), under its own name, and the push sets the
-//! upstream so the next one needs no question.
+//! upstream so the next one needs no question. A branch without one whose
+//! name already exists on that remote (a branch created locally, then
+//! fetched) pulls from there, and the pull sets the upstream first.
 
 use invoke_core::{
     BranchName, Event, Head, LockState, Phase, Progress, PullMode, RefName, RefsSnapshot,
@@ -21,6 +23,9 @@ pub struct Plan {
     pub remote: String,
     pub upstream: Option<RemoteBranch>,
     pub tracking: Option<Tracking>,
+    /// No upstream is configured, but the remote has a branch of the same
+    /// name: the one a pull adopts as the upstream.
+    pub adoptable: Option<RemoteBranch>,
     clean: bool,
     allows_local_writes: bool,
 }
@@ -76,11 +81,22 @@ pub fn plan(state: &RepoState) -> Option<Plan> {
         .as_ref()
         .map(|upstream| upstream.remote.clone())
         .unwrap_or_else(|| default_remote(&disk.refs));
+    // Only when nothing is configured: an upstream the user set (even one we
+    // cannot read as a remote branch) is never replaced behind their back.
+    let adoptable = match (configured, &local) {
+        (None, Some(local)) => Some(RemoteBranch {
+            remote: remote.clone(),
+            branch: local.clone(),
+        })
+        .filter(|candidate| disk.refs.refs.contains_key(&candidate.tracking_ref())),
+        _ => None,
+    };
     Some(Plan {
         local,
         remote,
         upstream,
         tracking: configured.map(|upstream| upstream.tracking),
+        adoptable,
         clean: matches!(disk.phase, Phase::Clean),
         allows_local_writes: disk.phase.allows_local_writes(),
     })
@@ -111,29 +127,39 @@ impl Plan {
         })
     }
 
-    /// Only with an upstream that exists and with nothing in progress that
-    /// a pull would run into (the core refuses it too).
-    pub fn can_pull(&self) -> bool {
-        self.clean
-            && self.local.is_some()
-            && self.upstream.is_some()
-            && !matches!(self.tracking, Some(Tracking::Gone) | None)
-    }
-
-    pub fn pull(&self, mode: PullMode) -> Option<Event> {
-        if !self.can_pull() {
-            return None;
+    /// Where a pull comes from: the upstream while it still exists, else the
+    /// same-named remote branch the pull will adopt.
+    pub fn pull_source(&self) -> Option<&RemoteBranch> {
+        match self.tracking {
+            Some(Tracking::Apart { .. }) => self.upstream.as_ref(),
+            Some(Tracking::Gone) => None,
+            None => self.adoptable.as_ref(),
         }
-        Some(Event::PullRequested {
-            from: self.upstream.clone()?,
-            mode,
-        })
     }
 
-    /// Both a merge and a rebase make sense only when the two sides have
-    /// commits the other lacks.
-    pub fn diverged(&self) -> bool {
-        self.ahead() > 0 && self.behind() > 0
+    /// Only with a remote branch to pull from and with nothing in progress
+    /// that a pull would run into (the core refuses it too).
+    pub fn can_pull(&self) -> bool {
+        self.clean && self.local.is_some() && self.pull_source().is_some()
+    }
+
+    /// The pull, preceded by setting the upstream when it adopts one, so the
+    /// branch tracks it from then on. Empty when a pull is not possible.
+    pub fn pull(&self, mode: PullMode) -> Vec<Event> {
+        let Some(from) = self.pull_source().filter(|_| self.can_pull()) else {
+            return Vec::new();
+        };
+        let mut events = Vec::with_capacity(2);
+        if self.upstream.is_none() {
+            events.push(Event::SetUpstreamRequested {
+                upstream: from.clone(),
+            });
+        }
+        events.push(Event::PullRequested {
+            from: from.clone(),
+            mode,
+        });
+        events
     }
 
     /// A branch without an upstream is published; one that has commits the
@@ -199,6 +225,9 @@ pub fn what(request: &WriteRequest) -> Option<String> {
         WriteRequest::Fetch { remote } => Some(format!("Fetching {remote}")),
         WriteRequest::Pull { from, mode, .. } => Some(match mode {
             PullMode::Merge => format!("Pulling {}", remote_text(from)),
+            PullMode::FastForwardOnly => {
+                format!("Pulling {} (fast-forward only)", remote_text(from))
+            }
             PullMode::Rebase => format!("Pulling {} with rebase", remote_text(from)),
         }),
         WriteRequest::Push { to, lease, .. } => Some(if lease.is_some() {
@@ -338,7 +367,7 @@ mod tests {
             Phase::Clean,
         );
         assert_eq!(plan.remote, "upstream");
-        assert!(plan.diverged());
+        assert_eq!((plan.ahead(), plan.behind()), (2, 1));
         let Some(Event::PushRequested {
             to,
             force_with_lease,
@@ -349,11 +378,48 @@ mod tests {
         };
         assert_eq!(remote_text(&to), "upstream/main");
         assert!(!force_with_lease && !set_upstream);
-        let Some(Event::PullRequested { from, mode }) = plan.pull(PullMode::Rebase) else {
-            panic!("pull expected");
+        let pull = plan.pull(PullMode::Rebase);
+        let [Event::PullRequested { from, mode }] = pull.as_slice() else {
+            panic!("pull alone expected");
         };
-        assert_eq!(remote_text(&from), "upstream/main");
-        assert_eq!(mode, PullMode::Rebase);
+        assert_eq!(remote_text(from), "upstream/main");
+        assert_eq!(*mode, PullMode::Rebase);
+    }
+
+    #[test]
+    fn a_branch_without_an_upstream_pulls_its_namesake_and_adopts_it() {
+        let plan = plan_with(
+            Some("development"),
+            None,
+            &["refs/remotes/origin/development"],
+            Phase::Clean,
+        );
+        assert!(plan.can_pull());
+        let pull = plan.pull(PullMode::FastForwardOnly);
+        let [
+            Event::SetUpstreamRequested { upstream },
+            Event::PullRequested { from, mode },
+        ] = pull.as_slice()
+        else {
+            panic!("set upstream then pull expected");
+        };
+        assert_eq!(remote_text(upstream), "origin/development");
+        assert_eq!(from, upstream);
+        assert_eq!(*mode, PullMode::FastForwardOnly);
+    }
+
+    #[test]
+    fn a_configured_upstream_is_never_adopted_over() {
+        // A configured upstream that is gone stays the user's choice: no
+        // namesake is adopted in its place, so nothing is pulled.
+        let gone = plan_with(
+            Some("main"),
+            Some(("refs/remotes/origin/main", Tracking::Gone)),
+            &["refs/remotes/origin/main"],
+            Phase::Clean,
+        );
+        assert_eq!(gone.adoptable, None);
+        assert!(gone.pull(PullMode::Merge).is_empty());
     }
 
     #[test]
@@ -373,7 +439,8 @@ mod tests {
         };
         assert_eq!(remote_text(&to), "origin/topic");
         assert!(set_upstream);
-        assert!(plan.pull(PullMode::Merge).is_none());
+        // origin has no `topic` yet: nothing to pull from.
+        assert!(!plan.can_pull() && plan.pull(PullMode::Merge).is_empty());
     }
 
     #[test]
@@ -419,7 +486,7 @@ mod tests {
     fn a_detached_head_can_only_fetch() {
         let plan = plan_with(None, None, &[], Phase::Clean);
         assert!(!plan.can_push() && !plan.can_pull());
-        assert!(plan.push(false).is_none() && plan.pull(PullMode::Merge).is_none());
+        assert!(plan.push(false).is_none() && plan.pull(PullMode::Merge).is_empty());
         assert!(matches!(plan.fetch(), Some(Event::FetchRequested { .. })));
     }
 
@@ -432,7 +499,7 @@ mod tests {
             Phase::Bisecting,
         );
         assert!(plan.fetch().is_some() && plan.push(false).is_some());
-        assert!(plan.pull(PullMode::Merge).is_none());
+        assert!(plan.pull(PullMode::Merge).is_empty());
     }
 
     #[test]
@@ -448,7 +515,7 @@ mod tests {
             },
         );
         assert!(plan.fetch().is_none() && plan.push(false).is_none());
-        assert!(plan.pull(PullMode::Merge).is_none());
+        assert!(plan.pull(PullMode::Merge).is_empty());
     }
 
     #[test]
@@ -534,23 +601,39 @@ mod tests {
         #[test]
         fn requests_always_name_a_remote_branch(
             ahead in 0u32..5, behind in 0u32..5, gone: bool, clean: bool, has_upstream: bool,
+            namesake_on_remote: bool,
         ) {
             let tracking = if gone { Tracking::Gone } else { apart(ahead, behind) };
+            let refs: &[&str] = if namesake_on_remote { &["refs/remotes/origin/main"] } else { &[] };
             let plan = plan_with(
                 Some("main"),
                 has_upstream.then_some(("refs/remotes/origin/main", tracking)),
-                &[],
+                refs,
                 if clean { Phase::Clean } else { Phase::Bisecting },
             );
             if let Some(Event::PushRequested { to, set_upstream, .. }) = plan.push(true) {
                 prop_assert!(!to.remote.is_empty() && !to.branch.0.is_empty());
                 prop_assert_eq!(set_upstream, !has_upstream);
             }
-            if let Some(Event::PullRequested { from, .. }) = plan.pull(PullMode::Merge) {
-                prop_assert!(has_upstream && clean && !gone);
+            let pull = plan.pull(PullMode::Merge);
+            if let Some(Event::PullRequested { from, .. }) = pull.last() {
+                prop_assert!(clean && !(has_upstream && gone));
+                prop_assert!(has_upstream || namesake_on_remote);
                 prop_assert!(!from.remote.is_empty());
+                // The upstream is set first exactly when the pull adopts it,
+                // and it is the branch the pull comes from.
+                match pull.as_slice() {
+                    [Event::SetUpstreamRequested { upstream }, _] => {
+                        prop_assert!(!has_upstream);
+                        prop_assert_eq!(upstream, from);
+                    }
+                    [_] => prop_assert!(has_upstream),
+                    _ => prop_assert!(false, "unexpected pull events: {pull:?}"),
+                }
+            } else {
+                prop_assert!(pull.is_empty());
             }
-            prop_assert_eq!(plan.can_pull(), plan.pull(PullMode::Rebase).is_some());
+            prop_assert_eq!(plan.can_pull(), !plan.pull(PullMode::Rebase).is_empty());
             prop_assert_eq!(plan.can_push(), plan.push(false).is_some());
         }
     }

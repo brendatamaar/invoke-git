@@ -24,6 +24,36 @@ fn deliver(session: &Entity<RepoSession>, event: Event, cx: &mut gpui::App) {
     session.update(cx, |session, cx| session.deliver(event, cx));
 }
 
+/// The choices in the Pull menu, in the order shown.
+const PULL_MODES: [(PullMode, &str, IconName, &str); 3] = [
+    (
+        PullMode::Merge,
+        "sync-pull-merge",
+        IconName::Pull,
+        "Merge when the branches have diverged",
+    ),
+    (
+        PullMode::FastForwardOnly,
+        "sync-pull-ff-only",
+        IconName::Pull,
+        "Stop when the branches have diverged",
+    ),
+    (
+        PullMode::Rebase,
+        "sync-pull-rebase",
+        IconName::Rebase,
+        "Replay local commits on top",
+    ),
+];
+
+fn mode_title(mode: PullMode) -> &'static str {
+    match mode {
+        PullMode::Merge => "Fast-forward if possible",
+        PullMode::FastForwardOnly => "Fast-forward only",
+        PullMode::Rebase => "Rebase",
+    }
+}
+
 /// What the buttons ask the tab to do besides running git.
 pub enum SyncEvent {
     /// Open the pre-push review (task 21); the review has the Push button.
@@ -75,10 +105,11 @@ impl Render for SyncButtons {
                 .into_any_element();
         }
         let ready = plan.is_some() && !busy;
-        let (can_pull, can_push, diverged) = plan
+        let (can_pull, can_push) = plan
             .as_ref()
-            .map(|plan| (plan.can_pull(), plan.can_push(), plan.diverged()))
+            .map(|plan| (plan.can_pull(), plan.can_push()))
             .unwrap_or_default();
+        let pull_mode = crate::persist::pull_mode();
         let behind = plan.as_ref().map_or(0, Plan::behind);
         let ahead = plan.as_ref().map_or(0, Plan::ahead);
         let publishes = plan.as_ref().is_some_and(Plan::publishes);
@@ -94,111 +125,98 @@ impl Render for SyncButtons {
         } else {
             "Review & push".to_owned()
         };
-        let run = |plan: &Option<Plan>, make: fn(&Plan) -> Option<Event>| {
-            let plan = plan.clone();
-            move |session: &Entity<RepoSession>, cx: &mut gpui::App| {
-                if let Some(event) = plan.as_ref().and_then(make) {
-                    deliver(session, event, cx);
-                }
-            }
+        let fetch_event = plan.as_ref().and_then(Plan::fetch);
+        let pull_events = plan
+            .as_ref()
+            .map(|plan| plan.pull(pull_mode))
+            .unwrap_or_default();
+        let pull_tooltip = match plan.as_ref() {
+            Some(plan) => match (plan.pull_source(), plan.upstream.is_none()) {
+                (Some(from), true) => format!(
+                    "Track {0} and pull ({1})",
+                    sync::remote_text(from),
+                    mode_title(pull_mode).to_lowercase()
+                ),
+                (Some(from), false) => format!(
+                    "Pull {0} ({1})",
+                    sync::remote_text(from),
+                    mode_title(pull_mode).to_lowercase()
+                ),
+                (None, _) => match &plan.local {
+                    Some(local) => format!("{}/{} does not exist", plan.remote, local.0),
+                    None => "Check out a branch to pull".to_owned(),
+                },
+            },
+            None => String::new(),
         };
-        let (fetch, pull, pull_merge, rebase) = (
-            run(&plan, Plan::fetch),
-            run(&plan, |plan| plan.pull(PullMode::Merge)),
-            run(&plan, |plan| plan.pull(PullMode::Merge)),
-            run(&plan, |plan| plan.pull(PullMode::Rebase)),
-        );
-        let (s1, s2, s3, s4) = (
-            self.session.clone(),
-            self.session.clone(),
-            self.session.clone(),
-            self.session.clone(),
-        );
+        let (s1, s2) = (self.session.clone(), self.session.clone());
         let review = cx.entity();
         let push_is_primary =
             !self.suppress_primary && ready && can_push && (ahead > 0 || publishes);
         let pull_is_primary =
             !self.suppress_primary && ready && can_pull && behind > 0 && !push_is_primary;
 
+        let toggle = cx.entity();
         let mut pull_btn = Button::new("sync-pull", pull_label)
             .icon(IconName::Pull)
+            .tooltip(pull_tooltip)
             .disabled(!ready || !can_pull)
-            .on_click(move |_, _, cx| pull(&s2, cx));
+            .on_click(move |_, _, cx| {
+                for event in pull_events.iter().cloned() {
+                    deliver(&s2, event, cx);
+                }
+            })
+            .menu(
+                "sync-pull-more",
+                "Choose what Pull does",
+                !ready,
+                move |_, _, cx| {
+                    toggle.update(cx, |this, cx| {
+                        this.pull_menu_open = !this.pull_menu_open;
+                        cx.notify();
+                    })
+                },
+            );
         if pull_is_primary {
             pull_btn = pull_btn.primary();
         }
 
-        let mut pull_group = div()
+        let close_out = cx.entity();
+        let menu_items = PULL_MODES.map(|(mode, id, icon, description)| {
+            let close = cx.entity();
+            ui::MenuItem::new(id, icon, mode_title(mode))
+                .description(description)
+                .active(mode == pull_mode)
+                .on_click(move |_, _, cx| {
+                    crate::persist::set_pull_mode(mode);
+                    close.update(cx, |this, cx| {
+                        this.pull_menu_open = false;
+                        cx.notify();
+                    });
+                })
+        });
+        let pull_group = div()
             .relative()
             .flex()
             .items_center()
-            .gap(px(SPACE_1 / 2.0))
-            .child(pull_btn);
-        if diverged {
-            let toggle = cx.entity();
-            let close_out = cx.entity();
-            let close_merge = cx.entity();
-            let close_rebase = cx.entity();
-            pull_group = pull_group
-                .child(
-                    Button::new("sync-pull-more", "")
-                        .tooltip("Pull options")
-                        .icon(IconName::ChevronDown)
-                        .disabled(!ready || !can_pull)
-                        .on_click(move |_, _, cx| {
-                            toggle.update(cx, |this, cx| {
-                                this.pull_menu_open = !this.pull_menu_open;
+            .child(pull_btn)
+            .children((self.pull_menu_open && ready).then(|| {
+                deferred(
+                    ui::menu_surface("sync-pull-popover", SIDEBAR, cx)
+                        .absolute()
+                        .top(px(ROW_LIST + SPACE_1))
+                        .right(px(0.))
+                        .on_mouse_down_out(move |_, _, cx| {
+                            cx.stop_propagation();
+                            close_out.update(cx, |this, cx| {
+                                this.pull_menu_open = false;
                                 cx.notify();
-                            })
-                        }),
+                            });
+                        })
+                        .child(ui::menu_label("PULL BUTTON RUNS", cx))
+                        .children(menu_items),
                 )
-                .children((self.pull_menu_open && ready && can_pull).then(|| {
-                    deferred(
-                        ui::menu_surface("sync-pull-popover", SIDEBAR, cx)
-                            .absolute()
-                            .top(px(ROW_LIST + SPACE_1))
-                            .right(px(0.))
-                            .on_mouse_down_out(move |_, _, cx| {
-                                cx.stop_propagation();
-                                close_out.update(cx, |this, cx| {
-                                    this.pull_menu_open = false;
-                                    cx.notify();
-                                });
-                            })
-                            .child(ui::menu_label("PULL STRATEGY", cx))
-                            .child(
-                                ui::MenuItem::new(
-                                    "sync-pull-merge",
-                                    IconName::Pull,
-                                    "Pull (merge)",
-                                )
-                                .description("Merge upstream commits into branch")
-                                .on_click(move |_, _, cx| {
-                                    close_merge.update(cx, |this, cx| {
-                                        this.pull_menu_open = false;
-                                        cx.notify();
-                                    });
-                                    pull_merge(&s3, cx);
-                                }),
-                            )
-                            .child(
-                                ui::MenuItem::new(
-                                    "sync-rebase",
-                                    IconName::Rebase,
-                                    "Pull with rebase",
-                                )
-                                .description("Replay local commits on top")
-                                .on_click(move |_, _, cx| {
-                                    close_rebase.update(cx, |this, cx| {
-                                        this.pull_menu_open = false;
-                                        cx.notify();
-                                    });
-                                    rebase(&s4, cx);
-                                }),
-                            ),
-                    )
-                }));
-        }
+            }));
 
         let mut push_btn = Button::new("sync-push", push_label)
             .icon(IconName::Push)
@@ -217,7 +235,11 @@ impl Render for SyncButtons {
                     .icon(IconName::Fetch)
                     .ghost()
                     .disabled(!ready)
-                    .on_click(move |_, _, cx| fetch(&s1, cx)),
+                    .on_click(move |_, _, cx| {
+                        if let Some(event) = fetch_event.clone() {
+                            deliver(&s1, event, cx);
+                        }
+                    }),
             )
             .child(pull_group)
             .child(push_btn)
@@ -430,8 +452,11 @@ impl Render for SyncStrip {
                 let (fetch, rebase, force, dismiss) =
                     (cx.entity(), cx.entity(), cx.entity(), cx.entity());
                 let fetch_event = plan.as_ref().and_then(Plan::fetch);
-                let rebase_event = plan.as_ref().and_then(|plan| plan.pull(PullMode::Rebase));
-                let can_rebase = rebase_event.is_some();
+                let rebase_events = plan
+                    .as_ref()
+                    .map(|plan| plan.pull(PullMode::Rebase))
+                    .unwrap_or_default();
+                let can_rebase = !rebase_events.is_empty();
                 let target_name = target
                     .as_ref()
                     .map(sync::remote_text)
@@ -452,7 +477,11 @@ impl Render for SyncStrip {
                         Button::new("rejected-rebase", "Pull with rebase")
                             .disabled(!can_rebase)
                             .on_click(move |_, _, cx| {
-                                rebase.update(cx, |this, cx| this.send(rebase_event.clone(), cx))
+                                rebase.update(cx, |this, cx| {
+                                    for event in rebase_events.iter().cloned() {
+                                        this.send(Some(event), cx);
+                                    }
+                                })
                             }),
                     )
                     .action(
