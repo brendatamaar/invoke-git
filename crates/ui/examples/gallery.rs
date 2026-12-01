@@ -62,7 +62,15 @@ impl Render for Gallery {
             .child(Button::new("secondary", "Fetch"))
             .child(Button::new("danger", "Discard lines").danger())
             .child(Button::new("ghost", "Copy hash").ghost())
-            .child(Button::new("disabled", "Push").disabled(true));
+            .child(Button::new("disabled", "Push").disabled(true))
+            .child(
+                Button::new("loading", "Pulling…")
+                    .loading(true)
+                    .tooltip("Pulling origin/main: Receiving objects 42%")
+                    .progress(Some(0.42))
+                    .on_cancel(|_, _, _| {}),
+            )
+            .child(Button::new("cancelling", "Cancelling…").loading(true));
 
         let checks = div()
             .flex()

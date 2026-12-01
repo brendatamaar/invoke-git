@@ -1,14 +1,14 @@
 use gpui::{
     App, AppContext, ClickEvent, Context, CursorStyle, ElementId, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    Styled, Window, div, px, relative,
 };
 use tokens::{
     RADIUS_MD, RADIUS_SM, ROW_DIFF, ROW_LIST, SPACE_1, SPACE_2, SPACE_3, TEXT_BODY_MEDIUM,
     TEXT_SMALL,
 };
 
-use crate::components::{Icon, IconName};
+use crate::components::{Icon, IconName, Spinner, clamp_fraction};
 use crate::convert::hsla;
 use crate::focus;
 use crate::text::TextStyleExt;
@@ -62,7 +62,13 @@ pub struct Button {
     disabled: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuSegment>,
+    loading: bool,
+    progress: Option<f32>,
+    on_cancel: Option<ClickHandler>,
 }
+
+/// Hover group of a loading button that can be cancelled.
+const BUSY_GROUP: &str = "button-busy";
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
@@ -79,7 +85,35 @@ impl Button {
             disabled: false,
             on_click: None,
             menu: None,
+            loading: false,
+            progress: None,
+            on_cancel: None,
         }
+    }
+
+    /// The action is under way: a spinner takes the icon's place and the
+    /// button stops taking clicks, without fading like a disabled one. The
+    /// label should say what is happening ("Pulling…").
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    /// While loading, how far along it is, drawn as a hairline along the
+    /// bottom edge. Only for a percentage git reported.
+    pub fn progress(mut self, fraction: Option<f32>) -> Self {
+        self.progress = fraction;
+        self
+    }
+
+    /// While loading, hovering shows "Cancel" in the label's place and a
+    /// click runs `handler`.
+    pub fn on_cancel(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_cancel = Some(Box::new(handler));
+        self
     }
 
     /// Makes this a split button: a chevron joined to its right end opens
@@ -203,7 +237,15 @@ impl Render for ButtonTooltip {
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.palette();
-        let handle = focus::handle_with_tab_stop(&self.id, !self.disabled, window, cx);
+        // A loading button only acts when it can be cancelled; until then it
+        // neither fades nor takes clicks.
+        let cancel = self.on_cancel.filter(|_| self.loading);
+        let (disabled, on_click) = if self.loading {
+            (cancel.is_none(), cancel)
+        } else {
+            (self.disabled, self.on_click)
+        };
+        let handle = focus::handle_with_tab_stop(&self.id, !disabled, window, cx);
         let (height, pad_x, radius) = match self.size {
             ButtonSize::Default => (ROW_LIST, SPACE_3, RADIUS_MD),
             ButtonSize::Compact => (ROW_DIFF, SPACE_2, RADIUS_SM),
@@ -217,7 +259,7 @@ impl RenderOnce for Button {
                 self.label.clone()
             })
             .track_focus(&handle)
-            .tab_stop(!self.disabled)
+            .tab_stop(!disabled)
             .flex()
             .items_center()
             .justify_center()
@@ -255,21 +297,83 @@ impl RenderOnce for Button {
             ButtonKind::Danger => button.bg(hsla(p.danger)).text_color(hsla(p.on_danger)),
             ButtonKind::Ghost | ButtonKind::DangerGhost => button.text_color(hsla(p.ink_muted)),
         };
-        if let Some(icon) = self.icon {
+        let mut content: Vec<gpui::AnyElement> = Vec::new();
+        if self.loading {
+            let spinner = Spinner::new("button-spinner").color(icon_color);
+            content.push(if self.size == ButtonSize::Compact {
+                spinner.small().into_any_element()
+            } else {
+                spinner.into_any_element()
+            });
+        } else if let Some(icon) = self.icon {
             let icon_el = if self.size == ButtonSize::Compact {
                 Icon::new(icon).small().color(icon_color)
             } else {
                 Icon::new(icon).color(icon_color)
             };
-            button = button.child(icon_el);
+            content.push(icon_el.into_any_element());
         }
         if !self.label.is_empty() {
             if let Some(description) = self.tooltip.as_ref().filter(|text| **text != self.label) {
                 button = button.aria_description(description.clone());
             }
-            button = button.child(self.label);
+            content.push(self.label.into_any_element());
         }
-        if let Some(shortcut) = self.shortcut {
+        button = if self.loading && !disabled {
+            // "Cancel" fades in over the label on hover; the label keeps the
+            // width, so the button does not jump.
+            button
+                .group(BUSY_GROUP)
+                .relative()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_1))
+                        .group_hover(BUSY_GROUP, |style| style.opacity(0.))
+                        .children(content),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(0.)
+                        .group_hover(BUSY_GROUP, |style| style.opacity(1.))
+                        .child("Cancel"),
+                )
+        } else {
+            button.children(content)
+        };
+        if let Some(fraction) = self.progress.filter(|_| self.loading) {
+            let fill = match self.kind {
+                ButtonKind::Primary => p.on_accent,
+                ButtonKind::Danger => p.on_danger,
+                _ => p.accent,
+            };
+            // Inset by the corner radius so the square ends stay inside the
+            // rounded outline.
+            button = button.relative().child(
+                div()
+                    .absolute()
+                    .left(px(radius))
+                    .right(px(radius))
+                    .bottom(px(1.))
+                    .h(px(SPACE_1 / 2.0))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(clamp_fraction(fraction)))
+                            .rounded(px(RADIUS_SM))
+                            .bg(hsla(fill)),
+                    ),
+            );
+        }
+        if let Some(shortcut) = self.shortcut.filter(|_| !self.loading) {
             button = button.child(
                 div()
                     .flex_none()
@@ -288,14 +392,23 @@ impl RenderOnce for Button {
         }
         let compact = self.size == ButtonSize::Compact;
         let kind = self.kind;
+        let loading = self.loading;
+        let main_part = move |button, cx: &App| {
+            if loading && disabled {
+                // Busy and not cancellable: no hover, no click, no fade.
+                gpui::IntoElement::into_any_element(button)
+            } else {
+                interactive(button, kind, compact, disabled, on_click, cx)
+            }
+        };
         let Some(menu) = self.menu else {
-            return interactive(button, kind, compact, self.disabled, self.on_click, cx);
+            return main_part(button, cx);
         };
 
         // Split: the main part loses its right corners, and the chevron
         // carries them, so the two read as one button with a hairline seam.
         button = button.rounded_tr(px(0.)).rounded_br(px(0.));
-        let main = interactive(button, kind, compact, self.disabled, self.on_click, cx);
+        let main = main_part(button, cx);
         let menu_focus = focus::handle_with_tab_stop(&menu.id, !menu.disabled, window, cx);
         let tooltip = menu.tooltip.clone();
         let mut chevron = div()

@@ -11,6 +11,7 @@ mod pill;
 mod progress;
 mod section_label;
 mod segmented;
+mod spinner;
 
 pub use banner::{Banner, BannerKind};
 pub use button::{Button, ButtonKind, ButtonSize};
@@ -23,5 +24,6 @@ pub use pill::{Pill, PillTone};
 pub use progress::{ProgressBar, clamp_fraction};
 pub use section_label::SectionLabel;
 pub use segmented::Segmented;
+pub use spinner::Spinner;
 
 pub use button::text_tooltip;

@@ -43,7 +43,7 @@ pub use commit_detail::{
 pub use components::{
     Banner, BannerKind, Button, ButtonKind, ButtonSize, CheckState, Checkbox, Divider, Icon,
     IconName, MenuItem, NavTab, NavTabs, Pill, PillTone, ProgressBar, SectionLabel, Segmented,
-    menu_label, menu_surface,
+    Spinner, menu_label, menu_surface,
 };
 pub use diff_view::{
     Around, Content as DiffContent, DiffData, DiffEvent, DiffView, InputsMeta, LfsDiffInfo,
