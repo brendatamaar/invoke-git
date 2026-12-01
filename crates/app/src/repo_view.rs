@@ -79,6 +79,20 @@ fn stays_until_dismissed(notice: &Notice) -> bool {
     ) && notice::message(notice).is_some()
 }
 
+/// How a diff load shows its result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Load {
+    /// A file just chosen: shown from the top as soon as it is read, with
+    /// the syntax colours following.
+    Chosen,
+    /// The same file read again after a change on disk: the diff on screen
+    /// stays, scroll included, until the new one is ready with its colours.
+    Refresh,
+    /// The selected file moved between staged and unstaged: like `Refresh`,
+    /// but the new diff starts from the top.
+    Moved,
+}
+
 /// Destinations within a repository tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
@@ -881,7 +895,7 @@ impl RepoView {
         match self.selected.clone() {
             // Still changed where it was: show the new content, keep the place.
             Some((section, path)) if has(&status, section, &path) => {
-                self.load(section, path, true, cx)
+                self.load(section, path, Load::Refresh, cx)
             }
             // Moved to the other half (staged or unstaged away).
             Some((section, path)) => {
@@ -890,7 +904,11 @@ impl RepoView {
                     Section::Unstaged => Section::Staged,
                 };
                 if has(&status, other, &path) {
-                    self.select(other, path, cx);
+                    // Same file, other half: no "Reading the diff…" in
+                    // between, the old diff stays until the new one is ready.
+                    self.confirm.clear();
+                    self.selected = Some((other, path.clone()));
+                    self.load(other, path, Load::Moved, cx);
                 } else {
                     self.clear(cx);
                 }
@@ -927,25 +945,39 @@ impl RepoView {
         self.selected = Some((section, path.clone()));
         self.diff
             .update(cx, |diff, cx| diff.set_content(DiffContent::Loading, cx));
-        self.load(section, path, false, cx);
+        self.load(section, path, Load::Chosen, cx);
         cx.notify();
     }
 
-    /// Reads and diffs the file on a background thread, then shows it; the
-    /// syntax colours follow when the parse is done. `keep_place` leaves the
-    /// scroll position alone (a refresh of the same file).
-    fn load(&mut self, section: Section, path: RepoPath, keep_place: bool, cx: &mut Context<Self>) {
+    /// Reads and diffs the file on a background thread, then shows it as
+    /// `how` says.
+    fn load(&mut self, section: Section, path: RepoPath, how: Load, cx: &mut Context<Self>) {
         self.request += 1;
         let request = self.request;
         let paths = self.session.read(cx).discovered.paths.clone();
+        let keep_place = how == Load::Refresh;
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
                 .spawn({
                     let path = path.clone();
-                    async move { diff_load::load(&paths, &path, section) }
+                    async move {
+                        let mut loaded = diff_load::load(&paths, &path, section);
+                        // A diff replacing one on screen comes with its
+                        // colours, so the text never shows plain in between.
+                        if how != Load::Chosen
+                            && let Loaded::Diff(data) = &mut loaded
+                        {
+                            let (old, new) =
+                                diff_view::highlight_sides(&path.0, &data.diff.old, &data.diff.new);
+                            data.old_spans = old;
+                            data.new_spans = new;
+                        }
+                        loaded
+                    }
                 })
                 .await;
+            let coloured = how != Load::Chosen;
             let name = path.0.clone();
             let texts = this
                 .update(cx, |this, cx| {
@@ -973,7 +1005,9 @@ impl RepoView {
                             None
                         }
                         Loaded::Diff(data) => {
-                            let texts = (data.diff.old.clone(), data.diff.new.clone());
+                            // Already coloured: nothing to add after.
+                            let texts =
+                                (!coloured).then(|| (data.diff.old.clone(), data.diff.new.clone()));
                             this.diff.update(cx, |diff, cx| {
                                 let content = DiffContent::Text(data);
                                 if keep_place {
@@ -982,7 +1016,7 @@ impl RepoView {
                                     diff.set_content(content, cx)
                                 }
                             });
-                            Some(texts)
+                            texts
                         }
                     }
                 })
