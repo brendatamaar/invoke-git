@@ -136,7 +136,7 @@ impl UndoRunner {
             fs::copy(&real, &copy)
                 .map_err(|error| fail(ErrorClass::Environment, format!("copy index: {error}")))?;
         }
-        let written = self.run(
+        let written = self.run_plumbing(
             &["write-tree"],
             &[("GIT_INDEX_FILE", copy.as_os_str())],
             None,
@@ -179,9 +179,10 @@ impl UndoRunner {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(format!("read index: {error}")),
         };
-        let hash_blob = |bytes: &[u8]| self.save_blob(bytes);
-        let index = hash_blob(&bytes)?;
-        let mut entries = format!("100644 blob {}\tindex\n", index.trim());
+        let hash = precondition::open(&self.paths)?.object_hash();
+        // The blobs the saved tree holds, by name: the index, its timestamp,
+        // and the shared index a split index points at.
+        let mut blobs: Vec<(String, Vec<u8>)> = Vec::with_capacity(3);
         if !bytes.is_empty() {
             let modified = real
                 .metadata()
@@ -192,31 +193,45 @@ impl UndoRunner {
                 Err(error) => (error.duration(), -1),
             };
             let timestamp = (sign * duration.as_nanos() as i128).to_le_bytes();
-            let blob = hash_blob(&timestamp)?;
-            entries.push_str(&format!("100644 blob {}\tindex-time\n", blob.trim()));
+            blobs.push(("index-time".into(), timestamp.to_vec()));
         }
-        let repo = precondition::open(&self.paths)?;
-        if let Some(name) = shared_index_name(&bytes, repo.object_hash())? {
+        if let Some(name) = shared_index_name(&bytes, hash)? {
             let shared = fs::read(self.paths.git_dir.join(&name))
                 .map_err(|error| format!("read {name}: {error}"))?;
-            let blob = hash_blob(&shared)?;
-            entries.push_str(&format!("100644 blob {}\t{name}\n", blob.trim()));
+            blobs.push((name, shared));
         }
+        blobs.insert(0, ("index".into(), bytes));
         // Git's GC cannot see the staged object ids inside a raw index blob.
         // Keep the index tree reachable alongside it.
         let scratch = precondition::ScratchDir::for_index(&self.paths)
             .map_err(|error| format!("prepare index snapshot: {error}"))?;
         let copy = scratch.0.join("index");
-        if !bytes.is_empty() {
-            fs::write(&copy, &bytes).map_err(|error| format!("copy index: {error}"))?;
+        let index_bytes = &blobs[0].1;
+        if !index_bytes.is_empty() {
+            fs::write(&copy, index_bytes).map_err(|error| format!("copy index: {error}"))?;
         }
-        let staged = self.run(
-            &["write-tree"],
-            &[("GIT_INDEX_FILE", copy.as_os_str())],
-            None,
-        )?;
+        // One `hash-object` for every blob, beside `write-tree`: they read
+        // different files and only add content-addressed objects, so neither
+        // can see the other's work. Each spawn costs ~20 ms on Windows.
+        let (ids, staged) = std::thread::scope(|scope| {
+            let saved = scope.spawn(|| self.save_blobs(&scratch.0, &blobs, hash));
+            let staged = self.run_plumbing(
+                &["write-tree"],
+                &[("GIT_INDEX_FILE", copy.as_os_str())],
+                None,
+            );
+            let saved = saved
+                .join()
+                .unwrap_or_else(|_| Err("saving the index blobs panicked".into()));
+            (saved, staged)
+        });
+        let (ids, staged) = (ids?, staged?);
+        let mut entries = String::new();
+        for ((name, _), id) in blobs.iter().zip(&ids) {
+            entries.push_str(&format!("100644 blob {id}\t{name}\n"));
+        }
         entries.push_str(&format!("040000 tree {}\tstaged\n", staged.trim()));
-        let tree = self.run(&["mktree"], &[], Some(entries.as_bytes()))?;
+        let tree = self.run_plumbing(&["mktree"], &[], Some(entries.as_bytes()))?;
         let id = Oid::from_hex(tree.trim()).map_err(|error| format!("save index: {error:?}"))?;
         self.run(&["update-ref", &undo_ref(op), id.as_hex()], &[], None)?;
         Ok(id)
@@ -458,6 +473,48 @@ impl UndoRunner {
         checked_blob(&found, bytes, hash)
     }
 
+    /// Saves `blobs` with one `hash-object`, from files written in `dir`, and
+    /// checks each id git printed (in order) against its bytes. A path that
+    /// is not UTF-8 cannot be an argument: then one run per blob, from stdin.
+    fn save_blobs(
+        &self,
+        dir: &std::path::Path,
+        blobs: &[(String, Vec<u8>)],
+        hash: gix::hash::Kind,
+    ) -> Result<Vec<String>, String> {
+        let mut files = Vec::with_capacity(blobs.len());
+        for (at, (_, bytes)) in blobs.iter().enumerate() {
+            let file = dir.join(format!("blob-{at}"));
+            fs::write(&file, bytes).map_err(|error| format!("write blob: {error}"))?;
+            files.push(file);
+        }
+        let Some(names) = files
+            .iter()
+            .map(|file| file.to_str())
+            .collect::<Option<Vec<&str>>>()
+        else {
+            return blobs
+                .iter()
+                .map(|(_, bytes)| self.save_blob(bytes))
+                .collect();
+        };
+        let mut args = vec!["hash-object", "-w", "--no-filters", "--"];
+        args.extend(names);
+        let printed = self.run_plumbing(&args, &[], None)?;
+        let ids: Vec<&str> = printed.lines().collect();
+        if ids.len() != blobs.len() {
+            return Err(format!(
+                "hash-object printed {} ids for {} blobs",
+                ids.len(),
+                blobs.len()
+            ));
+        }
+        ids.iter()
+            .zip(blobs)
+            .map(|(id, (_, bytes))| checked_blob(id, bytes, hash))
+            .collect()
+    }
+
     /// Runs git and returns stdout, or stderr (with the command) on failure.
     pub(crate) fn run(
         &self,
@@ -465,7 +522,31 @@ impl UndoRunner {
         extra_env: &[(&str, &std::ffi::OsStr)],
         stdin: Option<&[u8]>,
     ) -> Result<String, String> {
+        self.run_with(args, extra_env, stdin, false)
+    }
+
+    /// [`run`](Self::run) for plumbing that starts no program of its own,
+    /// without a console (see [`crate::git::detach_console`]).
+    fn run_plumbing(
+        &self,
+        args: &[&str],
+        extra_env: &[(&str, &std::ffi::OsStr)],
+        stdin: Option<&[u8]>,
+    ) -> Result<String, String> {
+        self.run_with(args, extra_env, stdin, true)
+    }
+
+    fn run_with(
+        &self,
+        args: &[&str],
+        extra_env: &[(&str, &std::ffi::OsStr)],
+        stdin: Option<&[u8]>,
+        plumbing: bool,
+    ) -> Result<String, String> {
         let mut command: Command = self.git.command(&self.paths.workdir);
+        if plumbing {
+            crate::git::detach_console(&mut command);
+        }
         command
             .args(GLOBAL_ARGS)
             .args(args)

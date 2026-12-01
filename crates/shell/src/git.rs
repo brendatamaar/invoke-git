@@ -612,6 +612,22 @@ fn hide_console(command: &mut Command) {
 #[cfg(not(windows))]
 fn hide_console(_: &mut Command) {}
 
+/// For plumbing that never starts a program of its own (`hash-object
+/// --no-filters`, `write-tree`, `mktree`): no console at all, instead of a
+/// hidden one. Windows builds a hidden console (`conhost`) for every
+/// `CREATE_NO_WINDOW` child, about 11 ms a spawn. Never for a command that may
+/// run a hook, a filter, ssh or a credential helper: a console program started
+/// from a detached one gets a visible window of its own.
+#[cfg(windows)]
+pub(crate) fn detach_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    command.creation_flags(DETACHED_PROCESS);
+}
+
+#[cfg(not(windows))]
+pub(crate) fn detach_console(_: &mut Command) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
