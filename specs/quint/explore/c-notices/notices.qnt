@@ -19,7 +19,7 @@
 //   crates/app/src/sync.rs: lock_to_offer, what, done;
 //   crates/app/src/branch_panel.rs: BranchPanel::deliver (NoticeDismissed
 //     then the event, in one update).
-// sync: 2c212fac4553d7efa27a893f60d82b07cbe0f4bd (read, not run, for crates/app)
+// sync: unconfirmed (written against 2c212fac4553d7efa27a893f60d82b07cbe0f4bd; read, not run, for crates/app)
 //
 // Exploratory model for F1 area C: notices and banners. Not a CI model.
 //

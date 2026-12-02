@@ -5,7 +5,7 @@ Model that ran this area: Claude Opus 5.5 (`claude-opus-5-5`). Tools: Bend 2.0.4
 ## Files
 
 - `decisions.bend`: the reference. The write guard (`precondition.rs` `index_id`, `check`, `check_values`, `IndexLock::acquire`), the whole-file stage path (`step.rs` dispatch `based_on` plus retry, then `runner.rs` and `staging.rs`), the undo decision (`undo.rs` `top`, `plan`, `head_restore`, `current_value`), and what the shell puts back (`shell/src/undo.rs` write-tree, read-tree, byte restore). Every def names its Rust file and function. The checks run in the same order as in the code.
-- `LAWS.bend`: 14 laws. `PROOF.bend`: the proofs, plus one `refute_*` fact per disproved law. Each fact is the concrete counterexample, evaluated by the checker.
+- `LAWS.bend`: 13 laws. `PROOF.bend`: the proofs, plus one `refute_*` fact per disproved law. Each fact is the concrete counterexample, evaluated by the checker.
 - Abstractions: ids, paths and blobs are `Nat`. The SHA trailer is collision-free (a checksum id *is* the file's bytes). The index length is its number of entries (in git, restaging a tracked path keeps the size). The shell's check and the acquire that follows see the same disk; the window between them is area A (Quint).
 
 ## Status
@@ -28,7 +28,7 @@ Model that ran this area: Claude Opus 5.5 (`claude-opus-5-5`). Tools: Bend 2.0.4
 
 Totals: 6 proved, 7 disproved, 0 open.
 
-**How each status was checked.** `timeout 600 bend PROOF.bend --verdict` ends in under 1 s. It prints `SOME PROOFS FAIL … 7 TODOs`, and the 7 are exactly the disproved laws, which have no proof def. In a scratch copy with those 7 laws removed, `bend PROOF.bend` prints `ALL PROOFS CHECK` (6 proofs and 7 `refute_*` facts). **Blocked:** the kernel recheck needs Lean v4.34.0 (`lean` is not on this VPS, and installing a toolchain was outside this subtask). So "proved" means accepted by the bend2 checker, not yet by `--verdict`.
+**How each status was checked.** `timeout 600 bend PROOF.bend --verdict` ends in under 1 s. It prints `SOME PROOFS FAIL … 7 TODOs`, and the 7 are exactly the disproved laws, which have no proof def. In a scratch copy with those 7 laws removed, `bend PROOF.bend` prints `ALL PROOFS CHECK` (6 proofs and 7 `refute_*` facts). Initially blocked on Lean v4.34.0; after Lean v4.34.0 was installed on the VPS, the orchestrator re-ran `timeout 600 bend PROOF.bend --verdict` on that scratch copy and confirmed `ALL PROOFS CHECK` via the BendTT kernel.
 
 **Can each check fail?**
 - A wrong counterexample (`cx_g2` with equal blobs) fails `refute_g2`.

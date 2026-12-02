@@ -50,7 +50,7 @@ Across 5 areas and the 3 CI models, F1 proved **19 universal Bend laws** (kernel
 | B-R1 | B | `law9OnlyTargetMoves` / `controlOnSeenStep` | Quint `run`: disproved | **confirmed** | invariant → Bend (`check_operation`) |
 | B-R2 | B | Abort from conflict view aborts paused op | Code reading + replay: disproved | **confirmed** | policy → Quint |
 | B-R3 | B | `law10NoPushWhileRebasing` (Law 10) | Quint `run`: disproved (11–14 steps) | model-only (A1 window) | drop (covered by A1) |
-| C1 | C | `readBannerClearsOnRecovery` | Quint `run` + `verify` (6): disproved | **confirmed** (core run; app read) | policy → Quint (+ optional Bend step) |
+| C1 | C | `readBannerClearsOnRecovery` | Quint `run` + `verify` (6): disproved | **confirmed** (core run; app read) | policy → Quint |
 | C2 | C | `errorStaysUntilDismissed` | Quint `run`: disproved (26 steps) | confirmed by reading (`crates/app`) | policy → Quint |
 | C3 | C | `readBannerShownWhileFailing` | Quint `run` + `verify` (5): disproved | confirmed by reading (`crates/app`) | policy → Quint |
 | C4 | C | `successStaysWhileHovered` | Quint witness: disproved (12 steps) | confirmed by reading (`crates/app`) | drop or low-priority policy → Quint |
@@ -240,7 +240,7 @@ Source details & ITF traces: `specs/quint/explore/c-notices/FINDINGS.md`, `notic
 - **Rust:** `crates/core/src/step.rs:374`–`:381`, `:603`–`:623`; `crates/app/src/repo_view.rs:835`–`:842`, `:1365`–`:1380`; `crates/app/src/linger.rs:28`–`:54`.
 - **Replay:** core half **confirmed by run** (`read_failed_notice_outlives_a_good_read`: `freshness == Fresh` while `notice == Some(ReadFailed)`); app half confirmed by reading.
 - **User impact:** A brief transient read failure still flashes a permanent error banner after recovery, defeating the 2 s `Linger` grace period.
-- **Proposed classification:** policy → Quint (optional Bend step invariant: a successful newest read clears `Notice::ReadFailed`).
+- **Proposed classification:** policy → Quint (notice lifecycle belongs to Quint per `specs/BRIEF.md`; avoid duplicating in Bend).
 
 #### C2. Dismissing the success banner also removes an error the user has not dismissed
 - **Law / invariant:** `errorStaysUntilDismissed` — errors/refusals/cancels stay until dismissed; later success does not remove them (`DECISIONS 2026-12-01`).
@@ -433,7 +433,7 @@ None of the three CI models had its `sync:` advanced because none matches the co
   - **Area D (6 proved):** `G1` guard accepts only when lock free + HEAD & index id match; `G2c` / `U2c` default-checksum guard and undo never accept over real index changes; `G4` `IndexLock::acquire` decides identically to `check`; `W1n` first-attempt whole-file stage never overwrites another process's change; `U3b` `restore_index_bytes` is exact.
   - **Area E (13 proved):** `E-D1b` Law 2 holds within `max_work`; `E-P1` patch header lengths match body counts; `E-P2` `-`-before-`+` run sort preserves semantics; `E-P5` selection → patch is exact for all directions when no `Removed` line has `Eol::None`; `E-P6` `widen` keeps single-change EOF hunks well-formed; `E-P7` `header_start` and multi-hunk delta track emitted lines; `E-G1`, `E-G2`, `E-G3b`, `E-G4`, `E-G5`, `E-G6`, `E-G7` all core graph lane invariants, checkpoint replay equivalence, and paging associativity hold universally.
 - **Quint (held within explored bounds):**
-  - **Area A:** `noWriteUnderForeignLock` (Law 12, except via A7's foreign-lock rename), `retryAtMostOnce`, `runningMatches` (20 000 × 30 sim; 5-step verify).
+  - **Area A:** `noWriteUnderForeignLock` (Law 12, except via A7's foreign-lock rename) and `retryAtMostOnce` (20 000 × 30 sim; 5-step verify); `runningMatches` (10 000 × 30 sim; 5-step verify).
   - **Area B:** `nothingRunsAfterOutcome` (`cancel_updated.qnt`, proved within bound 14); `law11PhaseIsDisk`, `pausedOnlyIfDiskPaused`, `runningHasOp`, `readingHasRead`, `queuedHasRequest`, `abortNotLost` (`rebase_flow.qnt`, held across all 4 starts at 2 000 × 30).
   - **Area C:** `dismissedStaysGone` (verified bound 8); `noticeOnlyForUserOps`, `successOnlyForSucceeded`, `firstCollisionQuiet`, `secondCollisionReported`, `retryNotStranded`, `lockBannerFollowsCondition`, `successCanLeave` (10 000 × 30 sim; verified through step 7 before 1500 s timeout in step 8).
 
@@ -461,3 +461,15 @@ Because F1 ran on a headless Linux VPS, the following items require Windows veri
 - **A7:** check whether Windows refuses `remove_index_lock` while `IndexLock` holds an open file handle (open-file sharing / delete-pending semantics differ from Unix unlink).
 - **C2, C3, C4:** verify `RepoView::dismiss`, `ReadFailed` banner shadowing, and GPUI `on_hover` behavior across consecutive success banners and tab switches in the native Windows app.
 - **D3:** confirm coarse-mtime `index.skipHash=true` behavior on FAT32 / exFAT if relevant.
+
+---
+
+## Cross-Review Summary
+
+- **Areas A–D & consolidation (read-only cross-model review by Gemini 4 Neon `medium`, different family from Claude Opus 5.5 author of Areas A–D):**
+  - Verdict: **minor issues only (no blockers)** — all 3 minor items fixed (`C1` narrowed to `policy → Quint` only to keep the Bend ↔ Quint boundary clean; `d-decisions/FINDINGS.md` corrected from "14 laws" to "13 laws" and updated with the completed Lean `4.34.0` `--verdict` recheck; `c-notices/notices.qnt` aligned to `sync: unconfirmed` and `runningMatches` sim count fixed to `10 000 × 30`).
+  - Fidelity spot-checks across `core`, `shell`, and `app` confirmed atomic step splits match code, zero forbidden Bend constructs or weakened laws, and keeping `sync: unconfirmed` on CI Models 1–3 is justified.
+  - Note for F2/F4: `A7`, `B-C1/B-C4`, `B-C2`, and `B-R1` have both a one-step decision (Bend) and an interleaving/policy surface (Quint) and should receive explicit entries in the "Bend ↔ Quint map" (`docs/spec/verification.md`).
+- **Area E & Model 2 audit (authored by Gemini 4 Neon `high` during the Claude 5-hour rate limit):**
+  - Re-verified by the orchestrator: BendTT `--verdict` (`ALL PROOFS CHECK` on all 13 proved laws + 10 `refute_*` facts), zero forbidden constructs, and direct Rust source checks on `lib.rs`, `apply.rs`, `patch.rs`, `layout.rs`, `step.rs`, `sync_view.rs`. Cross-family review by Claude Opus 5.5 was unavailable while Claude quota was exhausted (resets 15:40 Asia/Jakarta); can be run in F1 review if desired.
+
