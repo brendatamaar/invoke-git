@@ -31,7 +31,7 @@
 | P12a | Daily-driver UI and UX overhaul | done | P1b, P3, P4b, P5, P6, P7, P9, P10, P11 | - |
 | P12 | Pre-Release Dogfood & Public Release Gate | todo | P12a | - |
 | F0 | Verification foundation | done | - | - |
-| F1 | Exploratory formalization | in-progress | F0 | P13, P14 |
+| F1 | Exploratory formalization | review | F0 | P13, P14 |
 | F2 | Invariant vs policy classification | todo | F1 | F3 |
 | F3 | Function-level conformance | todo | F1 | F2 |
 | F4 | Decision invariants | todo | F2, F3 | - |
