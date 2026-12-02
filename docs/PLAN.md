@@ -32,7 +32,7 @@
 | P12 | Pre-Release Dogfood & Public Release Gate | todo | P12a | - |
 | F0 | Verification foundation | done | - | - |
 | F1 | Exploratory formalization | done | F0 | P13, P14 |
-| F2 | Invariant vs policy classification | in-progress | F1 | F3 |
+| F2 | Invariant vs policy classification | review | F1 | F3 |
 | F3 | Function-level conformance | todo | F1 | F2 |
 | F4 | Decision invariants | todo | F2, F3 | - |
 | F5 | Trace validation | todo | F4 | - |
