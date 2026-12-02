@@ -972,3 +972,431 @@ def Laws.law7_patch_result_sound(dir, src, hs, ms, ps, r, e, h1, h2, h3):
   +er = Equal.sym(L, r, e, lines_eq_true(r, e, h3))
   %er : {Bool.and(Laws.olds(sh, src), R.lines_eq(_, Laws.splice(sh, src, 0n))) == True{} : Bool}
   Laws.law1_apply_sound(sh, src, e, h2)
+
+# ================================================================ law 3
+
+def guard_inv(-A: Data, c: Bool, +code: Nat, +k: Result<&2, &2, Nat, A>, +x: A, +h: {R.guard(A, c, code, k) == Done{x} : Result<&2, &2, Nat, A>}) -> Both<{c == True{} : Bool}, {k == Done{x} : Result<&2, &2, Nat, A>}>:
+  match c:
+    case False{}:
+      absurd(Both<{False{} == True{} : Bool}, {k == Done{x} : Result<&2, &2, Nat, A>}>, fail_ne_done(Nat, A, code, x, h))
+    case True{}:
+      Both{{==}, h}
+
+def no_is_inv(m: Maybe<&2, Nat>, +want: Nat, +h: {R.no_is(m, want) == True{} : Bool}) -> {m == Some{want} : Maybe<&2, Nat>}:
+  match m:
+    case None{}:
+      absurd({None{} == Some{want} : Maybe<&2, Nat>}, false_ne_true(h))
+    case Some{+v}:
+      +e = nat_eq_true(v, want, h)
+      %e : {Some{v} == Some{_} : Maybe<&2, Nat>}
+      {==}
+
+def no_none_inv(m: Maybe<&2, Nat>, +h: {R.no_none(m) == True{} : Bool}) -> {m == None{} : Maybe<&2, Nat>}:
+  match m:
+    case None{}:
+      {==}
+    case Some{+v}:
+      absurd({Some{v} == None{} : Maybe<&2, Nat>}, false_ne_true(h))
+
+# The head of `xs = drop(a, c)` is `l`: line c+1 of `a` is `l`, and the
+# tail is drop(a, c+1).
+def head_is_inv(xs: List<&2, R.Line>, +l: R.Line, +a: List<&2, R.Line>, +c: Nat, +hx: {xs == List.drop(&2, R.Line, a, c) : List<&2, R.Line>}, +h: {R.head_is(xs, l) == True{} : Bool}) -> Both<{Laws.old_at(Some{1n+c}, l, a) == True{} : Bool}, {List.tail(&2, R.Line, xs) == List.drop(&2, R.Line, a, 1n+c) : List<&2, R.Line>}>:
+  match xs:
+    case Nil{}:
+      absurd(Both<{Laws.old_at(Some{1n+c}, l, a) == True{} : Bool}, {[] == List.drop(&2, R.Line, a, 1n+c) : List<&2, R.Line>}>, false_ne_true(h))
+    case Con{+hd, +tl}:
+      -D1 = {List.drop(&2, R.Line, a, 1n+c) == tl : List<&2, R.Line>}
+      -D2 = {Laws.nth(a, c) == Some{hd} : Maybe<&2, R.Line>}
+      +dr = nth_drop(a, c, hd, tl, hx)
+      +d2 = Equal.sym(Maybe<&2, R.Line>, Laws.nth(a, c), Some{hd}, snd(D1, D2, dr))
+      %d2 : Both<{Laws.at_is(_, l) == True{} : Bool}, {tl == List.drop(&2, R.Line, a, 1n+c) : List<&2, R.Line>}>
+      Both{h, Equal.sym(List<&2, R.Line>, List.drop(&2, R.Line, a, 1n+c), tl, fst(D1, D2, dr))}
+
+def or_true_r(+x: Bool) -> {Bool.or(x, True{}) == True{} : Bool}:
+  match x:
+    case False{}:
+      {==}
+    case True{}:
+      {==}
+
+def or_false_r(+x: Bool) -> {Bool.or(x, False{}) == x : Bool}:
+  match x:
+    case False{}:
+      {==}
+    case True{}:
+      {==}
+
+def nat_eq_sym(+a: Nat, +b: Nat) -> {Nat.is_eq(a, b) == Nat.is_eq(b, a) : Bool}:
+  match a b:
+    case 0n 0n:
+      {==}
+    case 0n 1n+_:
+      {==}
+    case 1n+_ 0n:
+      {==}
+    case 1n+p 1n+q:
+      nat_eq_sym(p, q)
+
+type Three<-P: Data, -Q: Data, -S: Data> is Data:
+  Three{p: P, q: Q, s: S}
+
+def t1(-P: Data, -Q: Data, -S: Data, x: Three<P, Q, S>) -> P:
+  match x:
+    case Three{a, _, _}:
+      a
+
+def t2(-P: Data, -Q: Data, -S: Data, x: Three<P, Q, S>) -> Q:
+  match x:
+    case Three{_, b, _}:
+      b
+
+def t3(-P: Data, -Q: Data, -S: Data, x: Three<P, Q, S>) -> S:
+  match x:
+    case Three{_, _, c}:
+      c
+
+def kst0() -> R.KSt:
+  R.KSt{[], [], 0n, 0n, 0n, 0n, 0n, 0n, False{}}
+
+def cst0() -> R.CSt:
+  R.CSt{[], [], 0n, 0n, 0n, 0n}
+
+def klines_fail(ls: List<&2, R.DLine>, +e: Nat) -> {R.klines(ls, Fail{e}) == Fail{e} : Result<&2, &2, Nat, R.KSt>}:
+  match ls:
+    case Nil{}:
+      {==}
+    case Con{_, t}:
+      klines_fail(t, e)
+
+def khunks_fail(hs: List<&2, R.Hunk>, +e: Nat) -> {R.khunks(hs, Fail{e}) == Fail{e} : Result<&2, &2, Nat, R.CSt>}:
+  match hs:
+    case Nil{}:
+      {==}
+    case Con{_, t}:
+      khunks_fail(t, e)
+
+def done_of_klines(+t: List<&2, R.DLine>, +x: Result<&2, &2, Nat, R.KSt>, +s: R.KSt, +h: {R.klines(t, x) == Done{s} : Result<&2, &2, Nat, R.KSt>}) -> {x == Done{rval(Nat, R.KSt, x, kst0)} : Result<&2, &2, Nat, R.KSt>}:
+  match x:
+    case Fail{+e}:
+      +f = Equal.trans(Result<&2, &2, Nat, R.KSt>, Fail{e}, R.klines(t, Fail{e}), Done{s}, Equal.sym(Result<&2, &2, Nat, R.KSt>, R.klines(t, Fail{e}), Fail{e}, klines_fail(t, e)), h)
+      absurd({Fail{e} == Done{kst0} : Result<&2, &2, Nat, R.KSt>}, fail_ne_done(Nat, R.KSt, e, s, f))
+    case Done{_}:
+      {==}
+
+def done_of_khunks(+t: List<&2, R.Hunk>, +x: Result<&2, &2, Nat, R.CSt>, +ad: Nat, +rm: Nat, +h: {R.kend(R.khunks(t, x), ad, rm) == Done{Unit{}} : Result<&2, &2, Nat, Unit>}) -> {x == Done{rval(Nat, R.CSt, x, cst0)} : Result<&2, &2, Nat, R.CSt>}:
+  match x:
+    case Fail{+e}:
+      +c = Equal.cong(Result<&2, &2, Nat, R.CSt>, Result<&2, &2, Nat, Unit>, z => R.kend(z, ad, rm), R.khunks(t, Fail{e}), Fail{e}, khunks_fail(t, e))
+      +f = Equal.trans(Result<&2, &2, Nat, Unit>, Fail{e}, R.kend(R.khunks(t, Fail{e}), ad, rm), Done{Unit{}}, Equal.sym(Result<&2, &2, Nat, Unit>, R.kend(R.khunks(t, Fail{e}), ad, rm), Fail{e}, c), h)
+      absurd({Fail{e} == Done{cst0} : Result<&2, &2, Nat, R.CSt>}, fail_ne_done(Nat, Unit, e, Unit{}, f))
+    case Done{_}:
+      {==}
+
+def kinv_ctx(+ono: Maybe<&2, Nat>, +nno: Maybe<&2, Nat>, +l: R.Line, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +oc: Nat, +nc: Nat, +ok: Nat, +nk: Nat, +ad: Nat, +rm: Nat, +ch: Bool, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +y: R.KSt, +hra: {ra == List.drop(&2, R.Line, a, oc) : List<&2, R.Line>}, +hrb: {rb == List.drop(&2, R.Line, b, nc) : List<&2, R.Line>}, +h: {R.kline(Done{R.KSt{ra, rb, oc, nc, ok, nk, ad, rm, ch}}, R.DLine{R.Ctx{}, ono, nno, l}) == Done{y} : Result<&2, &2, Nat, R.KSt>}) -> Three<{Laws.old_at(ono, l, a) == True{} : Bool}, {Laws.old_at(nno, l, b) == True{} : Bool}, {y == R.KSt{List.drop(&2, R.Line, a, 1n+oc), List.drop(&2, R.Line, b, 1n+nc), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch} : R.KSt}>:
+  +g1 = guard_inv(R.KSt, R.no_is(ono, 1n+oc), 7n, R.guard(R.KSt, R.no_is(nno, 1n+nc), 8n, R.guard(R.KSt, R.head_is(ra, l), 9n, R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}}))), y, h)
+  +k2 = snd({R.no_is(ono, 1n+oc) == True{} : Bool}, {R.guard(R.KSt, R.no_is(nno, 1n+nc), 8n, R.guard(R.KSt, R.head_is(ra, l), 9n, R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}}))) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g1)
+  +g2 = guard_inv(R.KSt, R.no_is(nno, 1n+nc), 8n, R.guard(R.KSt, R.head_is(ra, l), 9n, R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}})), y, k2)
+  +k3 = snd({R.no_is(nno, 1n+nc) == True{} : Bool}, {R.guard(R.KSt, R.head_is(ra, l), 9n, R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}})) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g2)
+  +g3 = guard_inv(R.KSt, R.head_is(ra, l), 9n, R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}}), y, k3)
+  +k4 = snd({R.head_is(ra, l) == True{} : Bool}, {R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}}) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g3)
+  +g4 = guard_inv(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}}, y, k4)
+  +k5 = snd({R.head_is(rb, l) == True{} : Bool}, {Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}} == Done{y} : Result<&2, &2, Nat, R.KSt>}, g4)
+  +eo = Equal.sym(Maybe<&2, Nat>, ono, Some{1n+oc}, no_is_inv(ono, 1n+oc, fst({R.no_is(ono, 1n+oc) == True{} : Bool}, {R.guard(R.KSt, R.no_is(nno, 1n+nc), 8n, R.guard(R.KSt, R.head_is(ra, l), 9n, R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}}))) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g1)))
+  +en = Equal.sym(Maybe<&2, Nat>, nno, Some{1n+nc}, no_is_inv(nno, 1n+nc, fst({R.no_is(nno, 1n+nc) == True{} : Bool}, {R.guard(R.KSt, R.head_is(ra, l), 9n, R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}})) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g2)))
+  +ha = head_is_inv(ra, l, a, oc, hra, fst({R.head_is(ra, l) == True{} : Bool}, {R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}}) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g3))
+  +hb = head_is_inv(rb, l, b, nc, hrb, fst({R.head_is(rb, l) == True{} : Bool}, {Done{R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}} == Done{y} : Result<&2, &2, Nat, R.KSt>}, g4))
+  -A1 = {Laws.old_at(Some{1n+oc}, l, a) == True{} : Bool}
+  -A2 = {List.tail(&2, R.Line, ra) == List.drop(&2, R.Line, a, 1n+oc) : List<&2, R.Line>}
+  -B1 = {Laws.old_at(Some{1n+nc}, l, b) == True{} : Bool}
+  -B2 = {List.tail(&2, R.Line, rb) == List.drop(&2, R.Line, b, 1n+nc) : List<&2, R.Line>}
+  +ta = snd(A1, A2, ha)
+  +tb = snd(B1, B2, hb)
+  %eo : Three<{Laws.old_at(_, l, a) == True{} : Bool}, {Laws.old_at(nno, l, b) == True{} : Bool}, {y == R.KSt{List.drop(&2, R.Line, a, 1n+oc), List.drop(&2, R.Line, b, 1n+nc), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch} : R.KSt}>
+  %en : Three<{Laws.old_at(Some{1n+oc}, l, a) == True{} : Bool}, {Laws.old_at(_, l, b) == True{} : Bool}, {y == R.KSt{List.drop(&2, R.Line, a, 1n+oc), List.drop(&2, R.Line, b, 1n+nc), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch} : R.KSt}>
+  %ta : Three<A1, B1, {y == R.KSt{_, List.drop(&2, R.Line, b, 1n+nc), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch} : R.KSt}>
+  %tb : Three<A1, B1, {y == R.KSt{List.tail(&2, R.Line, ra), _, 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch} : R.KSt}>
+  Three{fst(A1, A2, ha), fst(B1, B2, hb), Equal.sym(R.KSt, R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}, y, done_inj(Nat, R.KSt, R.KSt{List.tail(&2, R.Line, ra), List.tail(&2, R.Line, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}, y, k5))}
+
+def kinv_rem(+ono: Maybe<&2, Nat>, +nno: Maybe<&2, Nat>, +l: R.Line, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +oc: Nat, +nc: Nat, +ok: Nat, +nk: Nat, +ad: Nat, +rm: Nat, +ch: Bool, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +y: R.KSt, +hra: {ra == List.drop(&2, R.Line, a, oc) : List<&2, R.Line>}, +hrb: {rb == List.drop(&2, R.Line, b, nc) : List<&2, R.Line>}, +h: {R.kline(Done{R.KSt{ra, rb, oc, nc, ok, nk, ad, rm, ch}}, R.DLine{R.Rem{}, ono, nno, l}) == Done{y} : Result<&2, &2, Nat, R.KSt>}) -> Both<{Laws.old_at(ono, l, a) == True{} : Bool}, {y == R.KSt{List.drop(&2, R.Line, a, 1n+oc), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}} : R.KSt}>:
+  +g1 = guard_inv(R.KSt, R.no_is(ono, 1n+oc), 7n, R.guard(R.KSt, R.no_none(nno), 8n, R.guard(R.KSt, R.head_is(ra, l), 9n, Done{R.KSt{List.tail(&2, R.Line, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}})), y, h)
+  +k2 = snd({R.no_is(ono, 1n+oc) == True{} : Bool}, {R.guard(R.KSt, R.no_none(nno), 8n, R.guard(R.KSt, R.head_is(ra, l), 9n, Done{R.KSt{List.tail(&2, R.Line, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}})) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g1)
+  +g2 = guard_inv(R.KSt, R.no_none(nno), 8n, R.guard(R.KSt, R.head_is(ra, l), 9n, Done{R.KSt{List.tail(&2, R.Line, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}}), y, k2)
+  +k3 = snd({R.no_none(nno) == True{} : Bool}, {R.guard(R.KSt, R.head_is(ra, l), 9n, Done{R.KSt{List.tail(&2, R.Line, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}}) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g2)
+  +g3 = guard_inv(R.KSt, R.head_is(ra, l), 9n, Done{R.KSt{List.tail(&2, R.Line, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}}, y, k3)
+  +k4 = snd({R.head_is(ra, l) == True{} : Bool}, {Done{R.KSt{List.tail(&2, R.Line, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}} == Done{y} : Result<&2, &2, Nat, R.KSt>}, g3)
+  +eo = Equal.sym(Maybe<&2, Nat>, ono, Some{1n+oc}, no_is_inv(ono, 1n+oc, fst({R.no_is(ono, 1n+oc) == True{} : Bool}, {R.guard(R.KSt, R.no_none(nno), 8n, R.guard(R.KSt, R.head_is(ra, l), 9n, Done{R.KSt{List.tail(&2, R.Line, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}})) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g1)))
+  +ha = head_is_inv(ra, l, a, oc, hra, fst({R.head_is(ra, l) == True{} : Bool}, {Done{R.KSt{List.tail(&2, R.Line, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}} == Done{y} : Result<&2, &2, Nat, R.KSt>}, g3))
+  -A1 = {Laws.old_at(Some{1n+oc}, l, a) == True{} : Bool}
+  -A2 = {List.tail(&2, R.Line, ra) == List.drop(&2, R.Line, a, 1n+oc) : List<&2, R.Line>}
+  +ta = snd(A1, A2, ha)
+  %eo : Both<{Laws.old_at(_, l, a) == True{} : Bool}, {y == R.KSt{List.drop(&2, R.Line, a, 1n+oc), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}} : R.KSt}>
+  %ta : Both<A1, {y == R.KSt{_, rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}} : R.KSt}>
+  Both{fst(A1, A2, ha), Equal.sym(R.KSt, R.KSt{List.tail(&2, R.Line, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}, y, done_inj(Nat, R.KSt, R.KSt{List.tail(&2, R.Line, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}, y, k4))}
+
+def kinv_add(+ono: Maybe<&2, Nat>, +nno: Maybe<&2, Nat>, +l: R.Line, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +oc: Nat, +nc: Nat, +ok: Nat, +nk: Nat, +ad: Nat, +rm: Nat, +ch: Bool, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +y: R.KSt, +hra: {ra == List.drop(&2, R.Line, a, oc) : List<&2, R.Line>}, +hrb: {rb == List.drop(&2, R.Line, b, nc) : List<&2, R.Line>}, +h: {R.kline(Done{R.KSt{ra, rb, oc, nc, ok, nk, ad, rm, ch}}, R.DLine{R.Add{}, ono, nno, l}) == Done{y} : Result<&2, &2, Nat, R.KSt>}) -> Both<{Laws.old_at(nno, l, b) == True{} : Bool}, {y == R.KSt{ra, List.drop(&2, R.Line, b, 1n+nc), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}} : R.KSt}>:
+  +g1 = guard_inv(R.KSt, R.no_none(ono), 7n, R.guard(R.KSt, R.no_is(nno, 1n+nc), 8n, R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{ra, List.tail(&2, R.Line, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}})), y, h)
+  +k2 = snd({R.no_none(ono) == True{} : Bool}, {R.guard(R.KSt, R.no_is(nno, 1n+nc), 8n, R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{ra, List.tail(&2, R.Line, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}})) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g1)
+  +g2 = guard_inv(R.KSt, R.no_is(nno, 1n+nc), 8n, R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{ra, List.tail(&2, R.Line, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}}), y, k2)
+  +k3 = snd({R.no_is(nno, 1n+nc) == True{} : Bool}, {R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{ra, List.tail(&2, R.Line, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}}) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g2)
+  +g3 = guard_inv(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{ra, List.tail(&2, R.Line, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}}, y, k3)
+  +k4 = snd({R.head_is(rb, l) == True{} : Bool}, {Done{R.KSt{ra, List.tail(&2, R.Line, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}} == Done{y} : Result<&2, &2, Nat, R.KSt>}, g3)
+  +en = Equal.sym(Maybe<&2, Nat>, nno, Some{1n+nc}, no_is_inv(nno, 1n+nc, fst({R.no_is(nno, 1n+nc) == True{} : Bool}, {R.guard(R.KSt, R.head_is(rb, l), 10n, Done{R.KSt{ra, List.tail(&2, R.Line, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}}) == Done{y} : Result<&2, &2, Nat, R.KSt>}, g2)))
+  +hb = head_is_inv(rb, l, b, nc, hrb, fst({R.head_is(rb, l) == True{} : Bool}, {Done{R.KSt{ra, List.tail(&2, R.Line, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}} == Done{y} : Result<&2, &2, Nat, R.KSt>}, g3))
+  -B1 = {Laws.old_at(Some{1n+nc}, l, b) == True{} : Bool}
+  -B2 = {List.tail(&2, R.Line, rb) == List.drop(&2, R.Line, b, 1n+nc) : List<&2, R.Line>}
+  +tb = snd(B1, B2, hb)
+  %en : Both<{Laws.old_at(_, l, b) == True{} : Bool}, {y == R.KSt{ra, List.drop(&2, R.Line, b, 1n+nc), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}} : R.KSt}>
+  %tb : Both<B1, {y == R.KSt{ra, _, oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}} : R.KSt}>
+  Both{fst(B1, B2, hb), Equal.sym(R.KSt, R.KSt{ra, List.tail(&2, R.Line, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}, y, done_inj(Nat, R.KSt, R.KSt{ra, List.tail(&2, R.Line, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}, y, k4))}
+
+def klines_sound(ls: List<&2, R.DLine>, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +oc: Nat, +nc: Nat, +ok: Nat, +nk: Nat, +ad: Nat, +rm: Nat, +ch: Bool, +s: R.KSt, +hra: {ra == List.drop(&2, R.Line, a, oc) : List<&2, R.Line>}, +hrb: {rb == List.drop(&2, R.Line, b, nc) : List<&2, R.Line>}, +h: {R.klines(ls, Done{R.KSt{ra, rb, oc, nc, ok, nk, ad, rm, ch}}) == Done{s} : Result<&2, &2, Nat, R.KSt>}) -> Three<{Laws.olds_lines(ls, a) == True{} : Bool}, {Laws.news_lines(ls, b) == True{} : Bool}, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(R.count_old(ls), oc)), List.drop(&2, R.Line, b, Nat.add(R.count_new(ls), nc)), Nat.add(R.count_old(ls), oc), Nat.add(R.count_new(ls), nc), Nat.add(R.count_old(ls), ok), Nat.add(R.count_new(ls), nk), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm), Bool.or(Laws.has_change(ls), ch)} : R.KSt}>:
+  match ls:
+    case Nil{}:
+      +e = Equal.sym(R.KSt, R.KSt{ra, rb, oc, nc, ok, nk, ad, rm, ch}, s, done_inj(Nat, R.KSt, R.KSt{ra, rb, oc, nc, ok, nk, ad, rm, ch}, s, h))
+      %hra : Three<{True{} == True{} : Bool}, {True{} == True{} : Bool}, {s == R.KSt{_, List.drop(&2, R.Line, b, nc), oc, nc, ok, nk, ad, rm, ch} : R.KSt}>
+      %hrb : Three<{True{} == True{} : Bool}, {True{} == True{} : Bool}, {s == R.KSt{ra, _, oc, nc, ok, nk, ad, rm, ch} : R.KSt}>
+      Three{{==}, {==}, e}
+    case Con{R.DLine{kd, +ono, +nno, +l}, +t}:
+      match kd:
+        case R.Ctx{}:
+          +co = R.count_old(t)
+          +cn = R.count_new(t)
+          +ca = Laws.count_add(t)
+          +cr = Laws.count_rem(t)
+          +hc = Laws.has_change(t)
+          -RS = Result<&2, &2, Nat, R.KSt>
+          -P1 = {Laws.olds_lines(t, a) == True{} : Bool}
+          -P2 = {Laws.news_lines(t, b) == True{} : Bool}
+          -Y = {R.KSt{List.drop(&2, R.Line, a, 1n+oc), List.drop(&2, R.Line, b, 1n+nc), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch} : R.KSt}
+          -A = {Laws.old_at(ono, l, a) == True{} : Bool}
+          -B = {Laws.old_at(nno, l, b) == True{} : Bool}
+          +x = R.kline(Done{R.KSt{ra, rb, oc, nc, ok, nk, ad, rm, ch}}, R.DLine{R.Ctx{}, ono, nno, l})
+          +hx = done_of_klines(t, x, s, h)
+          +y = rval(Nat, R.KSt, x, kst0)
+          +iv = kinv_ctx(ono, nno, l, ra, rb, oc, nc, ok, nk, ad, rm, ch, a, b, y, hra, hrb, hx)
+          +e1 = Equal.trans(RS, x, Done{y}, Done{Y}, hx, Equal.cong(R.KSt, RS, z => Done{z}, y, Y, t3(A, B, {y == Y : R.KSt}, iv)))
+          +h2 = Equal.trans(RS, R.klines(t, Done{Y}), R.klines(t, x), Done{s}, Equal.sym(RS, R.klines(t, x), R.klines(t, Done{Y}), Equal.cong(RS, RS, z => R.klines(t, z), x, Done{Y}, e1)), h)
+          +ih = klines_sound(t, a, b, List.drop(&2, R.Line, a, 1n+oc), List.drop(&2, R.Line, b, 1n+nc), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch, s, {==}, {==}, h2)
+          -P3 = {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, 1n+oc)), List.drop(&2, R.Line, b, Nat.add(cn, 1n+nc)), Nat.add(co, 1n+oc), Nat.add(cn, 1n+nc), Nat.add(co, 1n+ok), Nat.add(cn, 1n+nk), Nat.add(ca, ad), Nat.add(cr, rm), Bool.or(hc, ch)} : R.KSt}
+          +sa = Equal.sym(Bool, Laws.old_at(ono, l, a), True{}, t1(A, B, {y == Y : R.KSt}, iv))
+          +sb = Equal.sym(Bool, Laws.old_at(nno, l, b), True{}, t2(A, B, {y == Y : R.KSt}, iv))
+          +r1 = add_succ_r(co, oc)
+          +r2 = add_succ_r(cn, nc)
+          +r3 = add_succ_r(co, ok)
+          +r4 = add_succ_r(cn, nk)
+          %sa : Three<{Bool.and(_, Laws.olds_lines(t, a)) == True{} : Bool}, {Bool.and(Laws.old_at(nno, l, b), Laws.news_lines(t, b)) == True{} : Bool}, {s == R.KSt{List.drop(&2, R.Line, a, 1n+Nat.add(co, oc)), List.drop(&2, R.Line, b, 1n+Nat.add(cn, nc)), 1n+Nat.add(co, oc), 1n+Nat.add(cn, nc), 1n+Nat.add(co, ok), 1n+Nat.add(cn, nk), Nat.add(ca, ad), Nat.add(cr, rm), Bool.or(hc, ch)} : R.KSt}>
+          %sb : Three<P1, {Bool.and(_, Laws.news_lines(t, b)) == True{} : Bool}, {s == R.KSt{List.drop(&2, R.Line, a, 1n+Nat.add(co, oc)), List.drop(&2, R.Line, b, 1n+Nat.add(cn, nc)), 1n+Nat.add(co, oc), 1n+Nat.add(cn, nc), 1n+Nat.add(co, ok), 1n+Nat.add(cn, nk), Nat.add(ca, ad), Nat.add(cr, rm), Bool.or(hc, ch)} : R.KSt}>
+          %r1 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, _), List.drop(&2, R.Line, b, 1n+Nat.add(cn, nc)), _, 1n+Nat.add(cn, nc), 1n+Nat.add(co, ok), 1n+Nat.add(cn, nk), Nat.add(ca, ad), Nat.add(cr, rm), Bool.or(hc, ch)} : R.KSt}>
+          %r2 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, 1n+oc)), List.drop(&2, R.Line, b, _), Nat.add(co, 1n+oc), _, 1n+Nat.add(co, ok), 1n+Nat.add(cn, nk), Nat.add(ca, ad), Nat.add(cr, rm), Bool.or(hc, ch)} : R.KSt}>
+          %r3 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, 1n+oc)), List.drop(&2, R.Line, b, Nat.add(cn, 1n+nc)), Nat.add(co, 1n+oc), Nat.add(cn, 1n+nc), _, 1n+Nat.add(cn, nk), Nat.add(ca, ad), Nat.add(cr, rm), Bool.or(hc, ch)} : R.KSt}>
+          %r4 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, 1n+oc)), List.drop(&2, R.Line, b, Nat.add(cn, 1n+nc)), Nat.add(co, 1n+oc), Nat.add(cn, 1n+nc), Nat.add(co, 1n+ok), _, Nat.add(ca, ad), Nat.add(cr, rm), Bool.or(hc, ch)} : R.KSt}>
+          ih
+        case R.Rem{}:
+          +co = R.count_old(t)
+          +cn = R.count_new(t)
+          +ca = Laws.count_add(t)
+          +cr = Laws.count_rem(t)
+          +hc = Laws.has_change(t)
+          -RS = Result<&2, &2, Nat, R.KSt>
+          -P1 = {Laws.olds_lines(t, a) == True{} : Bool}
+          -P2 = {Laws.news_lines(t, b) == True{} : Bool}
+          -Y = {R.KSt{List.drop(&2, R.Line, a, 1n+oc), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}} : R.KSt}
+          -A = {Laws.old_at(ono, l, a) == True{} : Bool}
+          +x = R.kline(Done{R.KSt{ra, rb, oc, nc, ok, nk, ad, rm, ch}}, R.DLine{R.Rem{}, ono, nno, l})
+          +hx = done_of_klines(t, x, s, h)
+          +y = rval(Nat, R.KSt, x, kst0)
+          +iv = kinv_rem(ono, nno, l, ra, rb, oc, nc, ok, nk, ad, rm, ch, a, b, y, hra, hrb, hx)
+          +e1 = Equal.trans(RS, x, Done{y}, Done{Y}, hx, Equal.cong(R.KSt, RS, z => Done{z}, y, Y, snd(A, {y == Y : R.KSt}, iv)))
+          +h2 = Equal.trans(RS, R.klines(t, Done{Y}), R.klines(t, x), Done{s}, Equal.sym(RS, R.klines(t, x), R.klines(t, Done{Y}), Equal.cong(RS, RS, z => R.klines(t, z), x, Done{Y}, e1)), h)
+          +ih = klines_sound(t, a, b, List.drop(&2, R.Line, a, 1n+oc), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}, s, {==}, hrb, h2)
+          +sa = Equal.sym(Bool, Laws.old_at(ono, l, a), True{}, fst(A, {y == Y : R.KSt}, iv))
+          +r1 = add_succ_r(co, oc)
+          +r3 = add_succ_r(co, ok)
+          +r5 = add_succ_r(cr, rm)
+          +o1 = or_true_r(hc)
+          %sa : Three<{Bool.and(_, Laws.olds_lines(t, a)) == True{} : Bool}, P2, {s == R.KSt{List.drop(&2, R.Line, a, 1n+Nat.add(co, oc)), List.drop(&2, R.Line, b, Nat.add(cn, nc)), 1n+Nat.add(co, oc), Nat.add(cn, nc), 1n+Nat.add(co, ok), Nat.add(cn, nk), Nat.add(ca, ad), 1n+Nat.add(cr, rm), True{}} : R.KSt}>
+          %r1 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, _), List.drop(&2, R.Line, b, Nat.add(cn, nc)), _, Nat.add(cn, nc), 1n+Nat.add(co, ok), Nat.add(cn, nk), Nat.add(ca, ad), 1n+Nat.add(cr, rm), True{}} : R.KSt}>
+          %r3 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, 1n+oc)), List.drop(&2, R.Line, b, Nat.add(cn, nc)), Nat.add(co, 1n+oc), Nat.add(cn, nc), _, Nat.add(cn, nk), Nat.add(ca, ad), 1n+Nat.add(cr, rm), True{}} : R.KSt}>
+          %r5 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, 1n+oc)), List.drop(&2, R.Line, b, Nat.add(cn, nc)), Nat.add(co, 1n+oc), Nat.add(cn, nc), Nat.add(co, 1n+ok), Nat.add(cn, nk), Nat.add(ca, ad), _, True{}} : R.KSt}>
+          %o1 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, 1n+oc)), List.drop(&2, R.Line, b, Nat.add(cn, nc)), Nat.add(co, 1n+oc), Nat.add(cn, nc), Nat.add(co, 1n+ok), Nat.add(cn, nk), Nat.add(ca, ad), Nat.add(cr, 1n+rm), _} : R.KSt}>
+          ih
+        case R.Add{}:
+          +co = R.count_old(t)
+          +cn = R.count_new(t)
+          +ca = Laws.count_add(t)
+          +cr = Laws.count_rem(t)
+          +hc = Laws.has_change(t)
+          -RS = Result<&2, &2, Nat, R.KSt>
+          -P1 = {Laws.olds_lines(t, a) == True{} : Bool}
+          -P2 = {Laws.news_lines(t, b) == True{} : Bool}
+          -Y = {R.KSt{ra, List.drop(&2, R.Line, b, 1n+nc), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}} : R.KSt}
+          -B = {Laws.old_at(nno, l, b) == True{} : Bool}
+          +x = R.kline(Done{R.KSt{ra, rb, oc, nc, ok, nk, ad, rm, ch}}, R.DLine{R.Add{}, ono, nno, l})
+          +hx = done_of_klines(t, x, s, h)
+          +y = rval(Nat, R.KSt, x, kst0)
+          +iv = kinv_add(ono, nno, l, ra, rb, oc, nc, ok, nk, ad, rm, ch, a, b, y, hra, hrb, hx)
+          +e1 = Equal.trans(RS, x, Done{y}, Done{Y}, hx, Equal.cong(R.KSt, RS, z => Done{z}, y, Y, snd(B, {y == Y : R.KSt}, iv)))
+          +h2 = Equal.trans(RS, R.klines(t, Done{Y}), R.klines(t, x), Done{s}, Equal.sym(RS, R.klines(t, x), R.klines(t, Done{Y}), Equal.cong(RS, RS, z => R.klines(t, z), x, Done{Y}, e1)), h)
+          +ih = klines_sound(t, a, b, ra, List.drop(&2, R.Line, b, 1n+nc), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}, s, hra, {==}, h2)
+          +sb = Equal.sym(Bool, Laws.old_at(nno, l, b), True{}, fst(B, {y == Y : R.KSt}, iv))
+          +r2 = add_succ_r(cn, nc)
+          +r4 = add_succ_r(cn, nk)
+          +r6 = add_succ_r(ca, ad)
+          +o1 = or_true_r(hc)
+          %sb : Three<P1, {Bool.and(_, Laws.news_lines(t, b)) == True{} : Bool}, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, oc)), List.drop(&2, R.Line, b, 1n+Nat.add(cn, nc)), Nat.add(co, oc), 1n+Nat.add(cn, nc), Nat.add(co, ok), 1n+Nat.add(cn, nk), 1n+Nat.add(ca, ad), Nat.add(cr, rm), True{}} : R.KSt}>
+          %r2 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, oc)), List.drop(&2, R.Line, b, _), Nat.add(co, oc), _, Nat.add(co, ok), 1n+Nat.add(cn, nk), 1n+Nat.add(ca, ad), Nat.add(cr, rm), True{}} : R.KSt}>
+          %r4 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, oc)), List.drop(&2, R.Line, b, Nat.add(cn, 1n+nc)), Nat.add(co, oc), Nat.add(cn, 1n+nc), Nat.add(co, ok), _, 1n+Nat.add(ca, ad), Nat.add(cr, rm), True{}} : R.KSt}>
+          %r6 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, oc)), List.drop(&2, R.Line, b, Nat.add(cn, 1n+nc)), Nat.add(co, oc), Nat.add(cn, 1n+nc), Nat.add(co, ok), Nat.add(cn, 1n+nk), _, Nat.add(cr, rm), True{}} : R.KSt}>
+          %o1 : Three<P1, P2, {s == R.KSt{List.drop(&2, R.Line, a, Nat.add(co, oc)), List.drop(&2, R.Line, b, Nat.add(cn, 1n+nc)), Nat.add(co, oc), Nat.add(cn, 1n+nc), Nat.add(co, ok), Nat.add(cn, 1n+nk), Nat.add(ca, 1n+ad), Nat.add(cr, rm), _} : R.KSt}>
+          ih
+
+def not_true_is_false(+b: Bool, +h: {Bool.not(b) == True{} : Bool}) -> {b == False{} : Bool}:
+  match b:
+    case False{}:
+      {==}
+    case True{}:
+      absurd({True{} == False{} : Bool}, false_ne_true(h))
+
+def kh_end(z: Result<&2, &2, Nat, R.KSt>, +ls: List<&2, R.DLine>, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +r1: List<&2, R.Line>, +r2: List<&2, R.Line>, +fo: Nat, +fn: Nat, +ol: Nat, +nl: Nat, +ad: Nat, +rm: Nat, +y: R.CSt, +hr1: {r1 == List.drop(&2, R.Line, a, fo) : List<&2, R.Line>}, +hr2: {r2 == List.drop(&2, R.Line, b, fn) : List<&2, R.Line>}, +hz: {R.klines(ls, Done{R.KSt{r1, r2, fo, fn, 0n, 0n, ad, rm, False{}}}) == z : Result<&2, &2, Nat, R.KSt>}, +hx: {R.khunk_end(z, ol, nl) == Done{y} : Result<&2, &2, Nat, R.CSt>}) -> Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Laws.has_change(ls))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>:
+  match z:
+    case Fail{+e}:
+      absurd(Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Laws.has_change(ls))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>, fail_ne_done(Nat, R.CSt, e, y, hx))
+    case Done{+s}:
+      +co = R.count_old(ls)
+      +cn = R.count_new(ls)
+      +ca = Laws.count_add(ls)
+      +cr = Laws.count_rem(ls)
+      +hc = Laws.has_change(ls)
+      -RC = Result<&2, &2, Nat, R.CSt>
+      -KS = {R.KSt{List.drop(&2, R.Line, a, Nat.add(co, fo)), List.drop(&2, R.Line, b, Nat.add(cn, fn)), Nat.add(co, fo), Nat.add(cn, fn), Nat.add(co, 0n), Nat.add(cn, 0n), Nat.add(ca, ad), Nat.add(cr, rm), Bool.or(hc, False{})} : R.KSt}
+      -P1 = {Laws.olds_lines(ls, a) == True{} : Bool}
+      -P2 = {Laws.news_lines(ls, b) == True{} : Bool}
+      +ks = klines_sound(ls, a, b, r1, r2, fo, fn, 0n, 0n, ad, rm, False{}, s, hr1, hr2, hz)
+      +hx2 = Equal.trans(RC, R.khunk_end(Done{KS}, ol, nl), R.khunk_end(Done{s}, ol, nl), Done{y}, Equal.sym(RC, R.khunk_end(Done{s}, ol, nl), R.khunk_end(Done{KS}, ol, nl), Equal.cong(R.KSt, RC, w => R.khunk_end(Done{w}, ol, nl), s, KS, t3(P1, P2, {s == KS : R.KSt}, ks))), hx)
+      +C = {R.CSt{List.drop(&2, R.Line, a, Nat.add(co, fo)), List.drop(&2, R.Line, b, Nat.add(cn, fn)), Nat.add(co, fo), Nat.add(cn, fn), Nat.add(ca, ad), Nat.add(cr, rm)} : R.CSt}
+      +K2 = {R.guard(R.CSt, Nat.is_eq(Nat.add(cn, 0n), nl), 12n, R.guard(R.CSt, Bool.or(hc, False{}), 13n, Done{C})) : RC}
+      +K3 = {R.guard(R.CSt, Bool.or(hc, False{}), 13n, Done{C}) : RC}
+      +g1 = guard_inv(R.CSt, Nat.is_eq(Nat.add(co, 0n), ol), 11n, K2, y, hx2)
+      +g2 = guard_inv(R.CSt, Nat.is_eq(Nat.add(cn, 0n), nl), 12n, K3, y, snd({Nat.is_eq(Nat.add(co, 0n), ol) == True{} : Bool}, {K2 == Done{y} : RC}, g1))
+      +g3 = guard_inv(R.CSt, Bool.or(hc, False{}), 13n, Done{C}, y, snd({Nat.is_eq(Nat.add(cn, 0n), nl) == True{} : Bool}, {K3 == Done{y} : RC}, g2))
+      +eo = Equal.trans(Nat, co, Nat.add(co, 0n), ol, Equal.sym(Nat, Nat.add(co, 0n), co, add_zero_r(co)), nat_eq_true(Nat.add(co, 0n), ol, fst({Nat.is_eq(Nat.add(co, 0n), ol) == True{} : Bool}, {K2 == Done{y} : RC}, g1)))
+      +en = Equal.trans(Nat, cn, Nat.add(cn, 0n), nl, Equal.sym(Nat, Nat.add(cn, 0n), cn, add_zero_r(cn)), nat_eq_true(Nat.add(cn, 0n), nl, fst({Nat.is_eq(Nat.add(cn, 0n), nl) == True{} : Bool}, {K3 == Done{y} : RC}, g2)))
+      +ehc = Equal.trans(Bool, hc, Bool.or(hc, False{}), True{}, Equal.sym(Bool, Bool.or(hc, False{}), hc, or_false_r(hc)), fst({Bool.or(hc, False{}) == True{} : Bool}, {Done{C} == Done{y} : RC}, g3))
+      +ey = Equal.sym(R.CSt, C, y, done_inj(Nat, R.CSt, C, y, snd({Bool.or(hc, False{}) == True{} : Bool}, {Done{C} == Done{y} : RC}, g3)))
+      +s1 = Equal.sym(Bool, Laws.olds_lines(ls, a), True{}, t1(P1, P2, {s == KS : R.KSt}, ks))
+      +s2 = Equal.sym(Bool, Laws.news_lines(ls, b), True{}, t2(P1, P2, {s == KS : R.KSt}, ks))
+      +s3 = Equal.sym(Bool, hc, True{}, ehc)
+      %s1 : Both<{Bool.and(_, Bool.and(Laws.news_lines(ls, b), hc)) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(ca, ad), Nat.add(cr, rm)} : R.CSt}>
+      %s2 : Both<{Bool.and(_, hc) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(ca, ad), Nat.add(cr, rm)} : R.CSt}>
+      %s3 : Both<{_ == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(ca, ad), Nat.add(cr, rm)} : R.CSt}>
+      %eo : Both<{True{} == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(_, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(_, fo), Nat.add(nl, fn), Nat.add(ca, ad), Nat.add(cr, rm)} : R.CSt}>
+      %en : Both<{True{} == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(co, fo)), List.drop(&2, R.Line, b, Nat.add(_, fn)), Nat.add(co, fo), Nat.add(_, fn), Nat.add(ca, ad), Nat.add(cr, rm)} : R.CSt}>
+      Both{{==}, ey}
+
+def drop_gap(+a: List<&2, R.Line>, +cur: Nat, +f: Nat, +r: List<&2, R.Line>, +hb: {Nat.is_lt(f, cur) == False{} : Bool}, +hr: {r == List.drop(&2, R.Line, a, cur) : List<&2, R.Line>}) -> {List.drop(&2, R.Line, r, Nat.sub(f, cur)) == List.drop(&2, R.Line, a, f) : List<&2, R.Line>}:
+  -L = List<&2, R.Line>
+  +SB = Nat.sub(f, cur)
+  +d1 = Equal.cong(L, L, w => List.drop(&2, R.Line, w, Nat.sub(f, cur)), r, List.drop(&2, R.Line, a, cur), hr)
+  +d2 = drop_drop(R.Line, a, cur, Nat.sub(f, cur))
+  +d3 = Equal.cong(Nat, L, w => List.drop(&2, R.Line, a, w), Nat.add(Nat.sub(f, cur), cur), f, sub_add(f, cur, hb))
+  Equal.trans(L, List.drop(&2, R.Line, r, SB), List.drop(&2, R.Line, List.drop(&2, R.Line, a, cur), SB), List.drop(&2, R.Line, a, f), d1, Equal.trans(L, List.drop(&2, R.Line, List.drop(&2, R.Line, a, cur), SB), List.drop(&2, R.Line, a, Nat.add(SB, cur)), List.drop(&2, R.Line, a, f), d2, d3))
+
+def kh_gap(ga: Maybe<&2, R.LL>, gb: Maybe<&2, R.LL>, +ls: List<&2, R.DLine>, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +oc: Nat, +nc: Nat, +fo: Nat, +fn: Nat, +ol: Nat, +nl: Nat, +ad: Nat, +rm: Nat, +y: R.CSt, +hra: {ra == List.drop(&2, R.Line, a, oc) : List<&2, R.Line>}, +hrb: {rb == List.drop(&2, R.Line, b, nc) : List<&2, R.Line>}, +lt1: {Nat.is_lt(fo, oc) == False{} : Bool}, +lt2: {Nat.is_lt(fn, nc) == False{} : Bool}, +hga: {R.split(Nat.sub(fo, oc), ra) == ga : Maybe<&2, R.LL>}, +hgb: {R.split(Nat.sub(fn, nc), rb) == gb : Maybe<&2, R.LL>}, +hx: {R.kgap(ga, gb, fo, fn, ol, nl, ls, ad, rm) == Done{y} : Result<&2, &2, Nat, R.CSt>}) -> Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(List.take(&2, R.Line, ra, Nat.sub(fo, oc)), List.take(&2, R.Line, rb, Nat.sub(fn, nc))), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>:
+  match ga:
+    case None{}:
+      absurd(Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(List.take(&2, R.Line, ra, Nat.sub(fo, oc)), List.take(&2, R.Line, rb, Nat.sub(fn, nc))), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>, fail_ne_done(Nat, R.CSt, 5n, y, hx))
+    case Some{R.LL{+g1, +r1}}:
+      match gb:
+        case None{}:
+          absurd(Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(List.take(&2, R.Line, ra, Nat.sub(fo, oc)), List.take(&2, R.Line, rb, Nat.sub(fn, nc))), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>, fail_ne_done(Nat, R.CSt, 5n, y, hx))
+        case Some{R.LL{+g2, +r2}}:
+          -L = List<&2, R.Line>
+          -RC = Result<&2, &2, Nat, R.CSt>
+          +K = R.khunk_end(R.klines(ls, Done{R.KSt{r1, r2, fo, fn, 0n, 0n, ad, rm, False{}}}), ol, nl)
+          +gi = guard_inv(R.CSt, R.lines_eq(g1, g2), 6n, K, y, hx)
+          -SA1 = {g1 == List.take(&2, R.Line, ra, Nat.sub(fo, oc)) : L}
+          -SA2 = {r1 == List.drop(&2, R.Line, ra, Nat.sub(fo, oc)) : L}
+          -SB1 = {g2 == List.take(&2, R.Line, rb, Nat.sub(fn, nc)) : L}
+          -SB2 = {r2 == List.drop(&2, R.Line, rb, Nat.sub(fn, nc)) : L}
+          +ssa = split_sound(Nat.sub(fo, oc), ra, g1, r1, hga)
+          +ssb = split_sound(Nat.sub(fn, nc), rb, g2, r2, hgb)
+          +hr1 = Equal.trans(L, r1, List.drop(&2, R.Line, ra, Nat.sub(fo, oc)), List.drop(&2, R.Line, a, fo), snd(SA1, SA2, ssa), drop_gap(a, oc, fo, ra, lt1, hra))
+          +hr2 = Equal.trans(L, r2, List.drop(&2, R.Line, rb, Nat.sub(fn, nc)), List.drop(&2, R.Line, b, fn), snd(SB1, SB2, ssb), drop_gap(b, nc, fn, rb, lt2, hrb))
+          +ke = kh_end(R.klines(ls, Done{R.KSt{r1, r2, fo, fn, 0n, 0n, ad, rm, False{}}}), ls, a, b, r1, r2, fo, fn, ol, nl, ad, rm, y, hr1, hr2, {==}, snd({R.lines_eq(g1, g2) == True{} : Bool}, {K == Done{y} : RC}, gi))
+          +e1 = fst(SA1, SA2, ssa)
+          +e2 = fst(SB1, SB2, ssb)
+          +e3 = Equal.sym(Bool, R.lines_eq(g1, g2), True{}, fst({R.lines_eq(g1, g2) == True{} : Bool}, {K == Done{y} : RC}, gi))
+          %e1 : Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(_, List.take(&2, R.Line, rb, Nat.sub(fn, nc))), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>
+          %e2 : Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(g1, _), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>
+          %e3 : Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(_, Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>
+          ke
+
+def kh_first(mo: Maybe<&2, Nat>, mn: Maybe<&2, Nat>, +os: Nat, +ol: Nat, +ns: Nat, +nl: Nat, +ls: List<&2, R.DLine>, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +oc: Nat, +nc: Nat, +ad: Nat, +rm: Nat, +y: R.CSt, +hmo: {R.side_first(os, ol) == mo : Maybe<&2, Nat>}, +hmn: {R.side_first(ns, nl) == mn : Maybe<&2, Nat>}, +hra: {ra == List.drop(&2, R.Line, a, oc) : List<&2, R.Line>}, +hrb: {rb == List.drop(&2, R.Line, b, nc) : List<&2, R.Line>}, +hx: {R.kfirst(mo, mn, ol, nl, ls, ra, rb, oc, nc, ad, rm) == Done{y} : Result<&2, &2, Nat, R.CSt>}) -> Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(List.take(&2, R.Line, List.drop(&2, R.Line, a, oc), Nat.sub(Laws.first_or0(os, ol), oc)), List.take(&2, R.Line, List.drop(&2, R.Line, b, nc), Nat.sub(Laws.first_or0(ns, nl), nc))), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, Laws.first_or0(os, ol))), List.drop(&2, R.Line, b, Nat.add(nl, Laws.first_or0(ns, nl))), Nat.add(ol, Laws.first_or0(os, ol)), Nat.add(nl, Laws.first_or0(ns, nl)), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>:
+  match mo:
+    case None{}:
+      absurd(Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(List.take(&2, R.Line, List.drop(&2, R.Line, a, oc), Nat.sub(Laws.first_or0(os, ol), oc)), List.take(&2, R.Line, List.drop(&2, R.Line, b, nc), Nat.sub(Laws.first_or0(ns, nl), nc))), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, Laws.first_or0(os, ol))), List.drop(&2, R.Line, b, Nat.add(nl, Laws.first_or0(ns, nl))), Nat.add(ol, Laws.first_or0(os, ol)), Nat.add(nl, Laws.first_or0(ns, nl)), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>, fail_ne_done(Nat, R.CSt, 1n, y, hx))
+    case Some{+fo}:
+      match mn:
+        case None{}:
+          absurd(Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(List.take(&2, R.Line, List.drop(&2, R.Line, a, oc), Nat.sub(Laws.first_or0(os, ol), oc)), List.take(&2, R.Line, List.drop(&2, R.Line, b, nc), Nat.sub(Laws.first_or0(ns, nl), nc))), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, Laws.first_or0(os, ol))), List.drop(&2, R.Line, b, Nat.add(nl, Laws.first_or0(ns, nl))), Nat.add(ol, Laws.first_or0(os, ol)), Nat.add(nl, Laws.first_or0(ns, nl)), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>, fail_ne_done(Nat, R.CSt, 2n, y, hx))
+        case Some{+fn}:
+          -RC = Result<&2, &2, Nat, R.CSt>
+          +C1 = Bool.and(Bool.not(Nat.is_lt(fo, oc)), Bool.not(Nat.is_lt(fn, nc)))
+          +KG = R.kgap(R.split(Nat.sub(fo, oc), ra), R.split(Nat.sub(fn, nc), rb), fo, fn, ol, nl, ls, ad, rm)
+          +K1 = {R.guard(R.CSt, Nat.is_eq(Nat.sub(fo, oc), Nat.sub(fn, nc)), 4n, KG) : RC}
+          +g1 = guard_inv(R.CSt, C1, 3n, K1, y, hx)
+          +c1 = fst({C1 == True{} : Bool}, {K1 == Done{y} : RC}, g1)
+          +g2 = guard_inv(R.CSt, Nat.is_eq(Nat.sub(fo, oc), Nat.sub(fn, nc)), 4n, KG, y, snd({C1 == True{} : Bool}, {K1 == Done{y} : RC}, g1))
+          +lt1 = not_true_is_false(Nat.is_lt(fo, oc), and_l(Bool.not(Nat.is_lt(fo, oc)), Bool.not(Nat.is_lt(fn, nc)), c1))
+          +lt2 = not_true_is_false(Nat.is_lt(fn, nc), and_r(Bool.not(Nat.is_lt(fo, oc)), Bool.not(Nat.is_lt(fn, nc)), c1))
+          +kg = kh_gap(R.split(Nat.sub(fo, oc), ra), R.split(Nat.sub(fn, nc), rb), ls, a, b, ra, rb, oc, nc, fo, fn, ol, nl, ad, rm, y, hra, hrb, lt1, lt2, {==}, {==}, snd({Nat.is_eq(Nat.sub(fo, oc), Nat.sub(fn, nc)) == True{} : Bool}, {KG == Done{y} : RC}, g2))
+          +smo = Equal.sym(Maybe<&2, Nat>, R.side_first(os, ol), Some{fo}, hmo)
+          +smn = Equal.sym(Maybe<&2, Nat>, R.side_first(ns, nl), Some{fn}, hmn)
+          %smo : Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(List.take(&2, R.Line, List.drop(&2, R.Line, a, oc), Nat.sub(Maybe.default(&2, Nat, _, 0n), oc)), List.take(&2, R.Line, List.drop(&2, R.Line, b, nc), Nat.sub(Maybe.default(&2, Nat, R.side_first(ns, nl), 0n), nc))), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, Maybe.default(&2, Nat, _, 0n))), List.drop(&2, R.Line, b, Nat.add(nl, Maybe.default(&2, Nat, R.side_first(ns, nl), 0n))), Nat.add(ol, Maybe.default(&2, Nat, _, 0n)), Nat.add(nl, Maybe.default(&2, Nat, R.side_first(ns, nl), 0n)), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>
+          %smn : Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(List.take(&2, R.Line, List.drop(&2, R.Line, a, oc), Nat.sub(fo, oc)), List.take(&2, R.Line, List.drop(&2, R.Line, b, nc), Nat.sub(Maybe.default(&2, Nat, _, 0n), nc))), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, Maybe.default(&2, Nat, _, 0n))), Nat.add(ol, fo), Nat.add(nl, Maybe.default(&2, Nat, _, 0n)), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>
+          %hra : Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(List.take(&2, R.Line, _, Nat.sub(fo, oc)), List.take(&2, R.Line, List.drop(&2, R.Line, b, nc), Nat.sub(fn, nc))), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>
+          %hrb : Both<{Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(List.take(&2, R.Line, ra, Nat.sub(fo, oc)), List.take(&2, R.Line, _, Nat.sub(fn, nc))), Laws.has_change(ls)))) == True{} : Bool}, {y == R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, fo)), List.drop(&2, R.Line, b, Nat.add(nl, fn)), Nat.add(ol, fo), Nat.add(nl, fn), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}>
+          kg
+
+def check_sound(hs: List<&2, R.Hunk>, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +oc: Nat, +nc: Nat, +ad: Nat, +rm: Nat, +added: Nat, +removed: Nat, +hra: {ra == List.drop(&2, R.Line, a, oc) : List<&2, R.Line>}, +hrb: {rb == List.drop(&2, R.Line, b, nc) : List<&2, R.Line>}, +h: {R.kend(R.khunks(hs, Done{R.CSt{ra, rb, oc, nc, ad, rm}}), added, removed) == Done{Unit{}} : Result<&2, &2, Nat, Unit>}) -> {Bool.and(Laws.olds(hs, a), Bool.and(Laws.news(hs, b), Bool.and(Laws.gaps(hs, a, b, oc, nc), Bool.and(Laws.all_changed(hs), Bool.and(Nat.is_eq(Laws.hunks_add(hs, ad), added), Nat.is_eq(Laws.hunks_rem(hs, rm), removed)))))) == True{} : Bool}:
+  match hs:
+    case Nil{}:
+      -RU = Result<&2, &2, Nat, Unit>
+      +C2 = Bool.and(Nat.is_eq(ad, added), Nat.is_eq(rm, removed))
+      +K = {R.guard(Unit, C2, 15n, Done{Unit{}}) : RU}
+      +g1 = guard_inv(Unit, R.lines_eq(ra, rb), 14n, K, Unit{}, h)
+      +g2 = guard_inv(Unit, C2, 15n, Done{Unit{}}, Unit{}, snd({R.lines_eq(ra, rb) == True{} : Bool}, {K == Done{Unit{}} : RU}, g1))
+      +e = Equal.sym(Bool, R.lines_eq(ra, rb), True{}, fst({R.lines_eq(ra, rb) == True{} : Bool}, {K == Done{Unit{}} : RU}, g1))
+      %hra : {Bool.and(R.lines_eq(_, List.drop(&2, R.Line, b, nc)), C2) == True{} : Bool}
+      %hrb : {Bool.and(R.lines_eq(ra, _), C2) == True{} : Bool}
+      %e : {Bool.and(_, C2) == True{} : Bool}
+      fst({C2 == True{} : Bool}, {Done{Unit{}} == Done{Unit{}} : RU}, g2)
+    case Con{R.Hunk{+os, +ol, +ns, +nl, +ls}, +t}:
+      -RC = Result<&2, &2, Nat, R.CSt>
+      -RU = Result<&2, &2, Nat, Unit>
+      +CS = {R.CSt{List.drop(&2, R.Line, a, Nat.add(ol, Laws.first_or0(os, ol))), List.drop(&2, R.Line, b, Nat.add(nl, Laws.first_or0(ns, nl))), Nat.add(ol, Laws.first_or0(os, ol)), Nat.add(nl, Laws.first_or0(ns, nl)), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm)} : R.CSt}
+      +x = R.kfirst(R.side_first(os, ol), R.side_first(ns, nl), ol, nl, ls, ra, rb, oc, nc, ad, rm)
+      +hx = done_of_khunks(t, x, added, removed, h)
+      +y = rval(Nat, R.CSt, x, cst0)
+      +hi = kh_first(R.side_first(os, ol), R.side_first(ns, nl), os, ol, ns, nl, ls, a, b, ra, rb, oc, nc, ad, rm, y, {==}, {==}, hra, hrb, hx)
+      -FT = {Bool.and(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(R.lines_eq(List.take(&2, R.Line, List.drop(&2, R.Line, a, oc), Nat.sub(Laws.first_or0(os, ol), oc)), List.take(&2, R.Line, List.drop(&2, R.Line, b, nc), Nat.sub(Laws.first_or0(ns, nl), nc))), Laws.has_change(ls)))) == True{} : Bool}
+      +e1 = Equal.trans(RC, x, Done{y}, Done{CS}, hx, Equal.cong(R.CSt, RC, z => Done{z}, y, CS, snd(FT, {y == CS : R.CSt}, hi)))
+      +h2 = Equal.trans(RU, R.kend(R.khunks(t, Done{CS}), added, removed), R.kend(R.khunks(t, x), added, removed), Done{Unit{}}, Equal.sym(RU, R.kend(R.khunks(t, x), added, removed), R.kend(R.khunks(t, Done{CS}), added, removed), Equal.cong(RC, RU, z => R.kend(R.khunks(t, z), added, removed), x, Done{CS}, e1)), h)
+      +ih = check_sound(t, a, b, List.drop(&2, R.Line, a, Nat.add(ol, Laws.first_or0(os, ol))), List.drop(&2, R.Line, b, Nat.add(nl, Laws.first_or0(ns, nl))), Nat.add(ol, Laws.first_or0(os, ol)), Nat.add(nl, Laws.first_or0(ns, nl)), Nat.add(Laws.count_add(ls), ad), Nat.add(Laws.count_rem(ls), rm), added, removed, {==}, {==}, h2)
+      +f = fst(FT, {y == CS : R.CSt}, hi)
+      +GP = R.lines_eq(List.take(&2, R.Line, List.drop(&2, R.Line, a, oc), Nat.sub(Laws.first_or0(os, ol), oc)), List.take(&2, R.Line, List.drop(&2, R.Line, b, nc), Nat.sub(Laws.first_or0(ns, nl), nc)))
+      +q1 = Equal.sym(Bool, Laws.olds_lines(ls, a), True{}, and_l(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(GP, Laws.has_change(ls))), f))
+      +f2 = and_r(Laws.olds_lines(ls, a), Bool.and(Laws.news_lines(ls, b), Bool.and(GP, Laws.has_change(ls))), f)
+      +q2 = Equal.sym(Bool, Laws.news_lines(ls, b), True{}, and_l(Laws.news_lines(ls, b), Bool.and(GP, Laws.has_change(ls)), f2))
+      +f3 = and_r(Laws.news_lines(ls, b), Bool.and(GP, Laws.has_change(ls)), f2)
+      +q3 = Equal.sym(Bool, GP, True{}, and_l(GP, Laws.has_change(ls), f3))
+      +q4 = Equal.sym(Bool, Laws.has_change(ls), True{}, and_r(GP, Laws.has_change(ls), f3))
+      %q1 : {Bool.and(Bool.and(_, Laws.olds(t, a)), Bool.and(Bool.and(Laws.news_lines(ls, b), Laws.news(t, b)), Bool.and(Bool.and(GP, Laws.gaps(t, a, b, Nat.add(ol, Laws.first_or0(os, ol)), Nat.add(nl, Laws.first_or0(ns, nl)))), Bool.and(Bool.and(Laws.has_change(ls), Laws.all_changed(t)), Bool.and(Nat.is_eq(Laws.hunks_add(t, Nat.add(Laws.count_add(ls), ad)), added), Nat.is_eq(Laws.hunks_rem(t, Nat.add(Laws.count_rem(ls), rm)), removed)))))) == True{} : Bool}
+      %q2 : {Bool.and(Bool.and(True{}, Laws.olds(t, a)), Bool.and(Bool.and(_, Laws.news(t, b)), Bool.and(Bool.and(GP, Laws.gaps(t, a, b, Nat.add(ol, Laws.first_or0(os, ol)), Nat.add(nl, Laws.first_or0(ns, nl)))), Bool.and(Bool.and(Laws.has_change(ls), Laws.all_changed(t)), Bool.and(Nat.is_eq(Laws.hunks_add(t, Nat.add(Laws.count_add(ls), ad)), added), Nat.is_eq(Laws.hunks_rem(t, Nat.add(Laws.count_rem(ls), rm)), removed)))))) == True{} : Bool}
+      %q3 : {Bool.and(Bool.and(True{}, Laws.olds(t, a)), Bool.and(Bool.and(True{}, Laws.news(t, b)), Bool.and(Bool.and(_, Laws.gaps(t, a, b, Nat.add(ol, Laws.first_or0(os, ol)), Nat.add(nl, Laws.first_or0(ns, nl)))), Bool.and(Bool.and(Laws.has_change(ls), Laws.all_changed(t)), Bool.and(Nat.is_eq(Laws.hunks_add(t, Nat.add(Laws.count_add(ls), ad)), added), Nat.is_eq(Laws.hunks_rem(t, Nat.add(Laws.count_rem(ls), rm)), removed)))))) == True{} : Bool}
+      %q4 : {Bool.and(Bool.and(True{}, Laws.olds(t, a)), Bool.and(Bool.and(True{}, Laws.news(t, b)), Bool.and(Bool.and(True{}, Laws.gaps(t, a, b, Nat.add(ol, Laws.first_or0(os, ol)), Nat.add(nl, Laws.first_or0(ns, nl)))), Bool.and(Bool.and(_, Laws.all_changed(t)), Bool.and(Nat.is_eq(Laws.hunks_add(t, Nat.add(Laws.count_add(ls), ad)), added), Nat.is_eq(Laws.hunks_rem(t, Nat.add(Laws.count_rem(ls), rm)), removed)))))) == True{} : Bool}
+      ih
+
+def Laws.law3_check_hunks_sound(a, b, hs, added, removed, h):
+  -L = List<&2, R.Line>
+  check_sound(hs, a, b, a, b, 0n, 0n, 0n, 0n, added, removed, Equal.sym(L, List.drop(&2, R.Line, a, 0n), a, drop_zero(R.Line, a)), Equal.sym(L, List.drop(&2, R.Line, b, 0n), b, drop_zero(R.Line, b)), h)

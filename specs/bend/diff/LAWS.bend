@@ -132,6 +132,113 @@ law law1_apply_sound:
   for +h: {R.apply(hs, a) == Done{b} : Result<&2, &2, R.AErr, List<&2, R.Line>>}
   {Bool.and(olds(hs, a), R.lines_eq(b, splice(hs, a, 0n))) == True{} : Bool}
 
+# ---------------------------------------------------------------- law 3
+
+def news_lines(ls: List<&2, R.DLine>, +b: List<&2, R.Line>) -> Bool:
+  match ls:
+    case Nil{}:
+      True{}
+    case Con{R.DLine{k, _, n, +l}, t}:
+      match k:
+        case R.Rem{}:
+          news_lines(t, b)
+        case R.Ctx{}:
+          Bool.and(old_at(n, l, b), news_lines(t, b))
+        case R.Add{}:
+          Bool.and(old_at(n, l, b), news_lines(t, b))
+
+# Every context and added line of every hunk is the line of `b` its new
+# line number names.
+def news(hs: List<&2, R.Hunk>, +b: List<&2, R.Line>) -> Bool:
+  match hs:
+    case Nil{}:
+      True{}
+    case Con{R.Hunk{_, _, _, _, ls}, t}:
+      Bool.and(news_lines(ls, b), news(t, b))
+
+def has_change(ls: List<&2, R.DLine>) -> Bool:
+  match ls:
+    case Nil{}:
+      False{}
+    case Con{R.DLine{k, _, _, _}, t}:
+      match k:
+        case R.Ctx{}:
+          has_change(t)
+        case R.Add{}:
+          True{}
+        case R.Rem{}:
+          True{}
+
+def all_changed(hs: List<&2, R.Hunk>) -> Bool:
+  match hs:
+    case Nil{}:
+      True{}
+    case Con{R.Hunk{_, _, _, _, ls}, t}:
+      Bool.and(has_change(ls), all_changed(t))
+
+def count_add(ls: List<&2, R.DLine>) -> Nat:
+  match ls:
+    case Nil{}:
+      0n
+    case Con{R.DLine{k, _, _, _}, t}:
+      match k:
+        case R.Add{}:
+          1n+count_add(t)
+        case R.Ctx{}:
+          count_add(t)
+        case R.Rem{}:
+          count_add(t)
+
+def count_rem(ls: List<&2, R.DLine>) -> Nat:
+  match ls:
+    case Nil{}:
+      0n
+    case Con{R.DLine{k, _, _, _}, t}:
+      match k:
+        case R.Rem{}:
+          1n+count_rem(t)
+        case R.Ctx{}:
+          count_rem(t)
+        case R.Add{}:
+          count_rem(t)
+
+def hunks_add(hs: List<&2, R.Hunk>, +acc: Nat) -> Nat:
+  match hs:
+    case Nil{}:
+      acc
+    case Con{R.Hunk{_, _, _, _, ls}, t}:
+      hunks_add(t, Nat.add(count_add(ls), acc))
+
+def hunks_rem(hs: List<&2, R.Hunk>, +acc: Nat) -> Nat:
+  match hs:
+    case Nil{}:
+      acc
+    case Con{R.Hunk{_, _, _, _, ls}, t}:
+      hunks_rem(t, Nat.add(count_rem(ls), acc))
+
+# Lines outside every hunk are the same on both sides: each gap before a
+# hunk (from the end of the previous one to the line its header names) and
+# the tail after the last hunk.
+def gaps(hs: List<&2, R.Hunk>, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +oc: Nat, +nc: Nat) -> Bool:
+  match hs:
+    case Nil{}:
+      R.lines_eq(List.drop(&2, R.Line, a, oc), List.drop(&2, R.Line, b, nc))
+    case Con{R.Hunk{+os, +ol, +ns, +nl, _}, t}:
+      Bool.and(R.lines_eq(List.take(&2, R.Line, List.drop(&2, R.Line, a, oc), Nat.sub(first_or0(os, ol), oc)), List.take(&2, R.Line, List.drop(&2, R.Line, b, nc), Nat.sub(first_or0(ns, nl), nc))), gaps(t, a, b, Nat.add(ol, first_or0(os, ol)), Nat.add(nl, first_or0(ns, nl))))
+
+# Law 3, soundness of `check_hunks`: when it accepts, every old number
+# names a line of `a` and every new number a line of `b` with the same
+# bytes and ending, the lines outside hunks are the same on both sides,
+# every hunk has a change, and the stats count the changed lines.
+law law3_check_hunks_sound:
+  for +a: List<&2, R.Line>
+  for +b: List<&2, R.Line>
+  for +hs: List<&2, R.Hunk>
+  for +added: Nat
+  for +removed: Nat
+  for +h: {R.check_hunks(a, b, hs, added, removed) == Done{Unit{}} : Result<&2, &2, Nat, Unit>}
+  {Bool.and(olds(hs, a), Bool.and(news(hs, b), Bool.and(gaps(hs, a, b, 0n, 0n), Bool.and(all_changed(hs), Bool.and(Nat.is_eq(hunks_add(hs, 0n), added), Nat.is_eq(hunks_rem(hs, 0n), removed)))))) == True{} : Bool}
+
 # ---------------------------------------------------------------- law 7, R30
 
 # Law 7 (diff side) and R30, soundness of the patch check: when the text a
