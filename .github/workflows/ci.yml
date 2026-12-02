@@ -26,6 +26,8 @@ env:
   BEND_NO_TELEMETRY: "1"
   BEND_VERSION: "2.0.40"
   BEND_SHA256_LINUX_X64: "c9ff8d67bd903fb6ad9a26b43d8a62c01021de82a44d55ce4a3dcd4732113d6b"
+  ELAN_VERSION: "4.5.0"
+  ELAN_INIT_SHA256: "a620ff1641616222c8d37c54845492004bb84d6877cdbc944dd65c1aa685bf53"
   LEAN_TOOLCHAIN: "leanprover/lean4:v4.34.0"
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
@@ -100,17 +102,7 @@ jobs:
 
       - name: Install Bend (pinned, checksum verified)
         if: runner.os == 'Linux'
-        run: |
-          name="bend-$BEND_VERSION-linux-x64.tar.gz"
-          curl --proto '=https' --tlsv1.2 -fsSL -o "/tmp/$name" \
-            "https://github.com/bendlang/bend/releases/download/v$BEND_VERSION/$name"
-          echo "$BEND_SHA256_LINUX_X64  /tmp/$name" | sha256sum -c -
-          tar -xzf "/tmp/$name" -C /tmp
-          mkdir -p ~/.bend/bin
-          mv /tmp/bend/bend2 /tmp/bend/guide ~/.bend/
-          mv /tmp/bend/bin/bend ~/.bend/bin/bend
-          echo "$HOME/.bend/bin" >> "$GITHUB_PATH"
-          ~/.bend/bin/bend version
+        run: bash .github/scripts/install-bend.sh
 
       # Linux: conformance tests fail when Bend is missing. macOS has no Bend
       # step, so they skip there with a SKIPPED message.
@@ -127,23 +119,14 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Bend (pinned, checksum verified)
-        if: runner.os == 'Linux'
-        run: |
-          name="bend-$BEND_VERSION-linux-x64.tar.gz"
-          curl --proto '=https' --tlsv1.2 -fsSL -o "/tmp/$name" \
-            "https://github.com/bendlang/bend/releases/download/v$BEND_VERSION/$name"
-          echo "$BEND_SHA256_LINUX_X64  /tmp/$name" | sha256sum -c -
-          tar -xzf "/tmp/$name" -C /tmp
-          mkdir -p ~/.bend/bin
-          mv /tmp/bend/bend2 /tmp/bend/guide ~/.bend/
-          mv /tmp/bend/bin/bend ~/.bend/bin/bend
-          echo "$HOME/.bend/bin" >> "$GITHUB_PATH"
-          ~/.bend/bin/bend version
+        run: bash .github/scripts/install-bend.sh
 
-      - name: Install Lean (pinned toolchain, for --verdict)
+      - name: Install Lean (pinned elan + toolchain, for --verdict)
         run: |
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain "$LEAN_TOOLCHAIN"
+          curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/elan-init.sh \
+            "https://raw.githubusercontent.com/leanprover/elan/v${ELAN_VERSION}/elan-init.sh"
+          echo "${ELAN_INIT_SHA256}  /tmp/elan-init.sh" | sha256sum -c -
+          sh /tmp/elan-init.sh -y --default-toolchain "$LEAN_TOOLCHAIN"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       # The BendTT kernel is built with Lean on first use (about 4.5 minutes).
@@ -166,9 +149,13 @@ jobs:
       - name: Proofs (--verdict)
         run: |
           for area in diff graph; do
-            out=$(timeout 600 bend "specs/bend/$area/PROOF.bend" --verdict 2>&1) || true
+            rc=0
+            out=$(timeout 600 bend "specs/bend/$area/PROOF.bend" --verdict 2>&1) || rc=$?
             echo "$out"
-            echo "$out" | grep -q 'ALL PROOFS CHECK' || { echo "$area: proofs failed" >&2; exit 1; }
+            if [ "$rc" -ne 0 ] || ! echo "$out" | grep -q 'ALL PROOFS CHECK'; then
+              echo "$area: proofs failed (exit $rc)" >&2
+              exit 1
+            fi
           done
 
   # Backlog task 25: criterion benchmarks for the diff engine and the graph
