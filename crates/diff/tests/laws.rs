@@ -1,9 +1,12 @@
-//! Owning tests for PRD laws 1, 2 and 3, plus the oracle and word-diff checks.
+//! Oracle, budget-fallback and word-diff property tests.
+//!
+//! Direct proptests for PRD laws 1, 2 and 3 were superseded by the Bend
+//! function-level conformance tests in `crates/diff/tests/conformance.rs` (F3).
 
 mod common;
 
-use common::{algorithm, any_pair, options, text};
-use diff::{Algorithm, DiffOptions, LineKind, TextDiff, Whitespace, diff_text, word_diff};
+use common::{algorithm, any_pair, options};
+use diff::{Algorithm, DiffOptions, LineKind, TextDiff, diff_text, word_diff};
 use proptest::prelude::*;
 
 fn lines_of(text: &str) -> Vec<&str> {
@@ -102,61 +105,6 @@ fn lcs_len(a: &[&str], b: &[&str]) -> usize {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1000))]
-
-    /// Law 1.
-    #[test]
-    fn law_1_apply_diff_gives_new_text(
-        (a, b) in any_pair(),
-        algo in algorithm(),
-        context in 0..6u32,
-        indent in any::<bool>(),
-    ) {
-        let diff = diff_text(a.as_str(), b.as_str(), &options(algo, context, indent));
-        prop_assert_eq!(diff.apply(&a), Ok(b));
-    }
-
-    /// Law 2.
-    #[test]
-    fn law_2_diff_of_same_text_is_empty(
-        a in text(),
-        algo in algorithm(),
-        ws in prop_oneof![
-            Just(Whitespace::Exact),
-            Just(Whitespace::IgnoreChange),
-            Just(Whitespace::IgnoreAll),
-        ],
-        blank in any::<bool>(),
-        tight_budget in any::<bool>(),
-    ) {
-        let a = a.render();
-        let opts = DiffOptions {
-            algorithm: algo,
-            whitespace: ws,
-            ignore_blank_lines: blank,
-            max_work: if tight_budget { 3 } else { DiffOptions::default().max_work },
-            ..DiffOptions::default()
-        };
-        let diff = diff_text(a.as_str(), a.as_str(), &opts);
-        prop_assert!(diff.is_empty());
-        prop_assert_eq!(diff.stats.added + diff.stats.removed, 0);
-        prop_assert_eq!(diff.note, None);
-    }
-
-    /// Law 3.
-    #[test]
-    fn law_3_hunk_numbers_map_to_real_lines(
-        (a, b) in any_pair(),
-        algo in algorithm(),
-        context in 0..6u32,
-        indent in any::<bool>(),
-    ) {
-        let diff = diff_text(a.as_str(), b.as_str(), &options(algo, context, indent));
-        prop_assert_eq!(check_hunks(&diff, &a, &b), Ok(()));
-        // Widening the context later is as valid as asking for it up front.
-        let mut wider = diff.clone();
-        wider.hunks = diff.hunks_with_context(context + 2);
-        prop_assert_eq!(check_hunks(&wider, &a, &b), Ok(()));
-    }
 
     /// Myers is the oracle: it finds a shortest edit script.
     #[test]

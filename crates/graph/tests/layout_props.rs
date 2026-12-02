@@ -1,5 +1,6 @@
-//! Law 14 and the lane invariants, over random DAGs.
+//! Paging, checkpoint replay, lane invariants and colours over random DAGs.
 //!
+//! Direct Law 14 ownership moved to `crates/graph/tests/conformance.rs` (F3).
 //! The DAG generator numbers commits 0..n in topological order (children
 //! first): parents of commit `i` have a larger number. Parent numbers
 //! `>= n` are outside the loaded pages and never arrive. Every check reads
@@ -23,57 +24,6 @@ fn parents_of(commit: &Commit<u32>) -> &[u32] {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
-
-    /// Law 14: one row per commit, and every parent edge runs down to the
-    /// row of that parent (or, for a parent that never arrives, to the
-    /// bottom). Also: the lane never holds another commit on the way.
-    #[test]
-    fn edges_point_down_to_the_parent(commits in dag()) {
-        let layout = layout_pages(&commits, 7);
-        prop_assert_eq!(layout.len(), commits.len());
-        let position = |id: u32| commits.iter().position(|c| c.id == id);
-        for (r, commit) in commits.iter().enumerate() {
-            let row = layout.row(r).unwrap();
-            let outs = layout.edges_out(row);
-            prop_assert_eq!(outs.len(), parents_of(commit).len());
-            prop_assert_eq!(row.truncated, commit.truncated);
-            prop_assert_eq!(row.merge, parents_of(commit).len() > 1);
-            for (edge, &parent) in outs.iter().zip(parents_of(commit)) {
-                // Walk down the lane until something arrives on it.
-                let mut target = None;
-                for s in r + 1..commits.len() {
-                    let below = layout.row(s).unwrap();
-                    let arrives = layout
-                        .edges_in(below)
-                        .iter()
-                        .any(|e| e.column == edge.column);
-                    if arrives {
-                        target = Some(s);
-                        break;
-                    }
-                    // A lane never holds two commits: no dot may sit on it
-                    // while it waits.
-                    prop_assert_ne!(below.column, edge.column);
-                    let through = layout.passing(s).unwrap();
-                    prop_assert!(through.contains(&(edge.column, edge.color)));
-                }
-                match (target, position(parent)) {
-                    (Some(s), Some(p)) => {
-                        prop_assert!(s > r, "edge must point down");
-                        prop_assert_eq!(s, p, "edge ends at the parent's row");
-                        let arriving = layout
-                            .edges_in(layout.row(s).unwrap())
-                            .iter()
-                            .find(|e| e.column == edge.column)
-                            .unwrap();
-                        prop_assert_eq!(arriving.color, edge.color, "lane keeps its colour");
-                    }
-                    (None, None) => {} // parent outside the pages: lane stays open
-                    (t, p) => prop_assert!(false, "edge ends at {:?}, parent at {:?}", t, p),
-                }
-            }
-        }
-    }
 
     /// Any page size gives the same rows, edges and lanes as one big page.
     #[test]
@@ -149,7 +99,7 @@ proptest! {
     }
 
     /// Colours: in range, and a lane keeps one colour from its row to the
-    /// row below that closes it (checked by `edges_point_down...`); here the
+    /// row below that closes it (checked by `conformance.rs`); here the
     /// dot takes the colour of the lane it arrives on.
     #[test]
     fn dot_colour_follows_its_lane(commits in dag()) {
