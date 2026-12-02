@@ -1,5 +1,5 @@
 # F1 - Exploratory formalization
-Status: review
+Status: done
 Depends on: F0
 Parallel-safe with: P13, P14
 
