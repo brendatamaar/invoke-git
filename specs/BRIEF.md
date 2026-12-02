@@ -74,7 +74,7 @@ Istilah `harness` hanya dipakai sebagai nama crate atau path. Jangan dipakai di 
 
 - VPS headless Linux. Ikuti `AGENTS.md`: jangan build atau jalankan `ui`, `app`, atau `spike-*`. Verifikasi dengan `cargo xtask check --core`.
 - Bend: pasang dengan `curl -fsSL https://bend-lang.com/install.sh | sh`, catat versi persisnya di `specs/bend/README.md`, dan pin di CI. Baca `bend guide` dan `bend base` sebelum menulis kode Bend.
-- Quint: pakai versi yang dipin di `.github/workflows/quint.yml`. `quint verify` (Apalache) butuh Java 17; pin versinya.
+- Quint: pakai versi yang dipin di `.github/workflows/quint.yml`. `quint verify` menjalankan Apalache, program JVM yang diunduh otomatis, jadi butuh Java terpasang (OpenJDK 17, versi yang direkomendasikan Apalache). Pin versi Java dan Apalache.
 - Jalankan setiap perintah `bend` dan `quint verify` dengan `timeout`. Kalau menggantung, kill prosesnya dan catat kasusnya.
 - CI Windows tidak menjalankan Bend. Pemeriksaan yang butuh Bend harus gagal (bukan skip diam-diam) di CI Linux kalau Bend tidak ada, dan skip dengan pesan jelas di Windows. Nyatakan ini di `verification.md`.
 - Crate baru di luar tabel build-vs-library PRD butuh persetujuan user. Usulkan di Handoff notes lalu berhenti.

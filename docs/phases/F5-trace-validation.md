@@ -4,7 +4,7 @@ Depends on: F4
 Parallel-safe with: -
 
 ## Goal
-Trace abstrak dari conformance test level urutan dicek terhadap model Quint; `quint verify` (Apalache, Java 17 dipin) berjalan berkala di CI.
+Trace abstrak dari conformance test level urutan dicek terhadap model Quint; `quint verify` (Apalache dan OpenJDK 17, keduanya dipin) berjalan berkala di CI.
 
 ## Tasks
 - [ ] Diisi saat fase dimulai, lihat prompt fase.

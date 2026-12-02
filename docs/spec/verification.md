@@ -148,7 +148,7 @@ The Rust code mirrors the models' actions by name, so a reviewer can line them u
 - Model 1: the one-time retry of a whole-file stage or unstage after `PreconditionChanged` (`OpQueue::retry` in `crates/core/src/state.rs`, used in `crates/core/src/step.rs`; `docs/DECISIONS.md`, 2026-12-01) is not modelled.
 - Model 1: several-file stage and unstage as one write (`Event::FilesRequested`, `WriteRequest::Files`; `docs/DECISIONS.md`, 2026-12-01) is not modelled separately from a single stage.
 - Model 2: the sequence-level conformance test does not generate push or fetch yet, so `userCommit`, `fetch` and `userForcePush` have no mirrored actions.
-- `quint verify` (Apalache, Java 17) is not wired in; CI runs `quint run` simulation only (`tasks/024.DONE.md`, question 3). Planned for F5.
+- `quint verify` is not wired in; CI runs `quint run` simulation only (`tasks/024.DONE.md`, question 3). It runs Apalache, a JVM program Quint downloads itself, so it needs an installed Java (OpenJDK 17, the version Apalache recommends); both the Java and the Apalache versions are pinned. Planned for F5.
 
 ## Sequence-level conformance test
 
