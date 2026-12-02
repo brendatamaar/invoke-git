@@ -1,5 +1,5 @@
 # F0 - Verification foundation
-Status: in-progress
+Status: done
 Depends on: -
 Parallel-safe with: -
 
@@ -30,11 +30,10 @@ Kode Rust, isi model Quint, dan CI selain komentar Kani. Bend belum dipasang (F1
 - `crates/harness/src/laws.rs` (`check_docs`) counts every table row in `verification.md` whose first cell is a bare number as a law row. New per-law tables therefore use `Law N` in the first cell; keep it that way.
 - Quint 0.25.1 installed with `npm install --global @informalsystems/quint@0.25.1` (lands in `~/.local/node22/bin`, not on the default PATH). `quint typecheck` and a short `quint run --invariant allInvariants` pass for all three models after the coverage records.
 - Coverage records are `sync: unconfirmed`; F1 confirms them against the code. The `covers:` lists come from the existing comments plus a code read; F1 should check Model 1's list in particular (watcher, read, queue).
-- Cross-review (codex `gpt-6-luna` medium; routing asks for `gpt-6.2-sol`, which is not in the catalog): no lost laws, gaps or CI rows; one nit, the model comments still said "Spec N" and "harness". Fixed in comments only; model bodies unchanged, `quint typecheck` passes.
+- Cross-review (codex `gpt-6-luna`, see the substitution note below): no lost laws, gaps or CI rows; one nit, the model comments still said "Spec N" and "harness". Fixed in comments only; model bodies unchanged, `quint typecheck` passes.
 - Out of scope, left as is: `docs/design/screens/Review.dc.html:98` mentions a "Kani target" in sample review text of a design mock (not in the DoD grep paths). Archives (`tasks/`, `docs/PLAN-v0.1-archive.md`) also still mention Kani, as instructed.
 - PRD: only the "Bounded proofs" row (now "Laws, proofs and references", Bend) and the Testing row of the build-vs-library table changed. Bend is not yet a dependency in that table beyond the Testing row; installing it (`specs/bend/README.md`, version pin) is F1/F3 work.
 - Bend is not installed on this VPS yet.
-
-- **DoD blocker (pre-existing, not from F0):** `cargo xtask check --core` passes fmt and clippy, then fails in `cargo test` on `crates/shell/tests/advanced_repos.rs:190` (`linked_worktree_with_relative_git_file_pointer_is_discovered_independently`: `wt_state.advanced.worktrees[1].is_current` is false). It fails the same way at `c81c05e` (before F0), and F0 has no diff under `crates/` (git 2.43.0 on this VPS). Every other core test passes (`cargo test --workspace` without ui/app/spike, `--no-fail-fast`). Two `crates/shell/tests/git_discovery.rs:117` tests (`JoinPathsError`) failed once in a background shell and pass with `TMPDIR=/tmp`: an environment issue, not code.
-  - Question: fix the `is_current` detection for a linked worktree whose `.git` file holds a relative `gitdir:` pointer, or adjust the test? Proposed: a separate bug-fix phase (product code, `crates/shell/src/discover.rs` / the worktree read), since F0 must not change Rust code.
-- Done otherwise: `cargo test -p harness --test laws_registry` passes; the harness and Kani DoD greps are clean; `quint typecheck` passes for all three models; F1–F6 are in `docs/PLAN.md` and `docs/phases/`.
+- **DoD exception (approved by the user, 2026-12-02):** `cargo xtask check --core` passes fmt and clippy, but `cargo test` fails on one test, `linked_worktree_with_relative_git_file_pointer_is_discovered_independently` (`crates/shell/tests/advanced_repos.rs:190`, `is_current` false for the linked worktree). It fails the same way at `c81c05e`, before F0, and F0 has no diff under `crates/`. Out of scope for F0; tracked in P13 (`docs/phases/P13-linked-worktree-relative-pointer.md`), which F1 now depends on. Every other core test passes. Two `crates/shell/tests/git_discovery.rs:117` tests (`JoinPathsError`) failed once in a background shell and pass with `TMPDIR=/tmp`: environment, not code.
+- **Cross-review model substitution:** `routing.md` asked for codex `gpt-6.2-sol`, which was not in the catalog; codex `gpt-6-luna` (medium) did the review instead. Afterwards the user decided to stop using ChatGPT, and `.agents/playbook/routing.md` was updated to Claude and Gemini only (`4b7b5eb`); later cross-reviews go to Gemini first.
+- Other DoD items pass: `cargo test -p harness --test laws_registry`; the harness and Kani greps are clean; `quint typecheck` (0.25.1) passes for all three models; F1–F6 are in `docs/PLAN.md` and `docs/phases/`.
