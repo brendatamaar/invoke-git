@@ -1,102 +1,10 @@
 //! Owning tests for PRD laws 1, 2 and 3, plus the oracle and word-diff checks.
 
+mod common;
+
+use common::{algorithm, any_pair, options, text};
 use diff::{Algorithm, DiffOptions, LineKind, TextDiff, Whitespace, diff_text, word_diff};
 use proptest::prelude::*;
-
-/// Lines drawn from a small pool so repeats are common, with CRLF, blanks
-/// and unicode mixed in.
-const POOL: [&str; 12] = [
-    "",
-    "a",
-    "b",
-    "}",
-    "{",
-    "  x",
-    "\tx",
-    "fn main() {",
-    "é日本",
-    "same",
-    "same",
-    "𝄞 clef",
-];
-
-#[derive(Debug, Clone)]
-struct Text {
-    lines: Vec<(usize, bool)>, // pool index, CRLF
-    final_newline: bool,
-}
-
-impl Text {
-    fn render(&self) -> String {
-        let mut out = String::new();
-        for (i, (pool, crlf)) in self.lines.iter().enumerate() {
-            out.push_str(POOL[*pool]);
-            let last = i + 1 == self.lines.len();
-            if !last || self.final_newline {
-                out.push_str(if *crlf { "\r\n" } else { "\n" });
-            }
-        }
-        out
-    }
-}
-
-fn text() -> impl Strategy<Value = Text> {
-    (
-        prop::collection::vec((0..POOL.len(), prop::bool::weighted(0.3)), 0..40),
-        any::<bool>(),
-    )
-        .prop_map(|(lines, final_newline)| Text {
-            lines,
-            final_newline,
-        })
-}
-
-/// A text and an edited copy of it, so most lines are shared.
-fn edited_pair() -> impl Strategy<Value = (String, String)> {
-    (
-        text(),
-        prop::collection::vec((any::<prop::sample::Index>(), 0..3u8, 0..POOL.len()), 0..8),
-        any::<bool>(),
-    )
-        .prop_map(|(a, edits, flip_final)| {
-            let mut b = a.clone();
-            for (at, kind, pool) in edits {
-                let len = b.lines.len();
-                match kind {
-                    0 => b
-                        .lines
-                        .insert(if len == 0 { 0 } else { at.index(len + 1) }, (pool, false)),
-                    1 if len > 0 => {
-                        b.lines.remove(at.index(len));
-                    }
-                    _ if len > 0 => b.lines[at.index(len)] = (pool, pool % 2 == 0),
-                    _ => {}
-                }
-            }
-            b.final_newline ^= flip_final;
-            (a.render(), b.render())
-        })
-}
-
-fn any_pair() -> impl Strategy<Value = (String, String)> {
-    prop_oneof![
-        edited_pair(),
-        (text(), text()).prop_map(|(a, b)| (a.render(), b.render())),
-    ]
-}
-
-fn options(algorithm: Algorithm, context: u32, indent_heuristic: bool) -> DiffOptions {
-    DiffOptions {
-        algorithm,
-        context,
-        indent_heuristic,
-        ..DiffOptions::default()
-    }
-}
-
-fn algorithm() -> impl Strategy<Value = Algorithm> {
-    prop_oneof![Just(Algorithm::Histogram), Just(Algorithm::Myers)]
-}
 
 fn lines_of(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()

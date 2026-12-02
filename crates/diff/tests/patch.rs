@@ -13,77 +13,9 @@ use diff::{
 };
 use proptest::prelude::*;
 
-const POOL: [&str; 10] = [
-    "", "a", "b", "}", "-x", "--- y", "+z", "é日本", "same", "same",
-];
+mod common;
 
-#[derive(Debug, Clone)]
-struct Text {
-    lines: Vec<(usize, bool)>, // pool index, CRLF
-    final_newline: bool,
-}
-
-impl Text {
-    fn render(&self) -> String {
-        let mut out = String::new();
-        for (i, (pool, crlf)) in self.lines.iter().enumerate() {
-            out.push_str(POOL[*pool]);
-            if i + 1 != self.lines.len() || self.final_newline {
-                out.push_str(if *crlf { "\r\n" } else { "\n" });
-            }
-        }
-        out
-    }
-}
-
-fn text() -> impl Strategy<Value = Text> {
-    (
-        prop::collection::vec((0..POOL.len(), prop::bool::weighted(0.3)), 0..16),
-        prop::bool::weighted(0.6),
-    )
-        .prop_map(|(lines, final_newline)| Text {
-            lines,
-            final_newline,
-        })
-}
-
-/// A text and an edited copy, so hunks are small and numerous.
-fn pair() -> impl Strategy<Value = (String, String)> {
-    (
-        text(),
-        prop::collection::vec((any::<prop::sample::Index>(), 0..3u8, 0..POOL.len()), 0..6),
-        prop::bool::weighted(0.3),
-        prop::bool::weighted(0.1),
-    )
-        .prop_map(|(a, edits, flip_final, unrelated)| {
-            let mut b = a.clone();
-            for (at, kind, pool) in edits {
-                let len = b.lines.len();
-                match kind {
-                    0 => b
-                        .lines
-                        .insert(if len == 0 { 0 } else { at.index(len + 1) }, (pool, false)),
-                    1 if len > 0 => {
-                        b.lines.remove(at.index(len));
-                    }
-                    _ if len > 0 => b.lines[at.index(len)] = (pool, false),
-                    _ => {}
-                }
-            }
-            if flip_final {
-                b.final_newline = !b.final_newline;
-            }
-            if unrelated {
-                b.lines.reverse();
-            }
-            (a.render(), b.render())
-        })
-}
-
-/// A selection as per-line booleans, drawn long enough for any diff here.
-fn bits() -> impl Strategy<Value = Vec<bool>> {
-    prop::collection::vec(prop::bool::weighted(0.5), 64)
-}
+use common::{bits, patch_pair as pair};
 
 // ---- the independent patch reader and applier -------------------------
 
