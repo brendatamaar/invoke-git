@@ -9,7 +9,7 @@ Law 1, 2, 3, sisi diff law 7, dan law 14 terbukti di Bend; fungsi Rust diuji ter
 ## Tasks
 Bagian 1 (desain, hanya dokumen):
 - [x] Desain di bawah ("Desain") + entri `docs/DECISIONS.md` berstatus usulan.
-- [ ] Review silang read-only oleh keluarga model lain; temuan terverifikasi masuk desain, yang ditolak dicatat dengan alasan.
+- [x] Review silang read-only oleh keluarga model lain; temuan terverifikasi masuk desain, yang ditolak dicatat dengan alasan.
 - [ ] **Berhenti** menunggu persetujuan user.
 
 Bagian 2 (hanya setelah disetujui):
