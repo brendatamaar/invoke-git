@@ -1,6 +1,6 @@
 # F4 - Decision invariants
 Status: todo
-Depends on: F2, F3
+Depends on: F2, F3, P15a, P16, P17, P18
 Parallel-safe with: -
 
 ## Goal

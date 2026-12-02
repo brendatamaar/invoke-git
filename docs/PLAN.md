@@ -32,9 +32,9 @@
 | P12 | Pre-Release Dogfood & Public Release Gate | todo | P12a | - |
 | F0 | Verification foundation | done | - | - |
 | F1 | Exploratory formalization | done | F0 | P13, P14 |
-| F2 | Invariant vs policy classification | review | F1 | F3 |
-| F3 | Function-level conformance | todo | F1 | F2, P13, P14, P15a, P15b, P16, P17, P18, P20 |
-| F4 | Decision invariants | todo | F2, F3 | - |
+| F2 | Invariant vs policy classification | done | F1 | - |
+| F3 | Function-level conformance | todo | F1, P19 | P13, P14, P15a, P15b, P16, P17, P18, P20 |
+| F4 | Decision invariants | todo | F2, F3, P15a, P16, P17, P18 | - |
 | F5 | Trace validation | todo | F4 | - |
 | F6 | Model-to-code replay | todo | F5 | - |
 | P13 | Linked worktree relative gitdir pointer (bug) | todo | F0 | P14, F1, F3, P15a, P15b, P16, P17, P18, P19, P20 |

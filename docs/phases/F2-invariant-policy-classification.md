@@ -1,7 +1,7 @@
 # F2 - Invariant vs policy classification
-Status: review
+Status: done
 Depends on: F1
-Parallel-safe with: F3
+Parallel-safe with: -
 
 ## Goal
 User memutuskan aturan mana yang dikunci sebagai invariant (Bend), mana yang tetap kebijakan (Quint), dan mana yang dibuang; law baru dicatat di PRD, registry, dan `DECISIONS.md` sesuai kendali perubahan di `specs/BRIEF.md`. Agent hanya menyiapkan bahan dan mencatat keputusan — tidak memutuskan klasifikasi sendiri.
@@ -39,4 +39,4 @@ Perbaikan bug / perubahan kode produk (selain pendaftaran law baru `Pending` di 
   - Tabel "Bend ↔ Quint map" (6 baris: `R01`/`R02`, `R03`/`R02`, `R04`, `R05`, `R06`, `R10`) dan "Reference per law" (Law 1–15) diperbarui di `docs/spec/verification.md`.
   - 7 fase bug-fix didaftarkan (`P15a`, `P15b`, `P16`–`P20`) di `docs/PLAN.md` dan `docs/phases/`, dan 7 entri keputusan ditambahkan ke `docs/DECISIONS.md`.
 - Verifikasi DoD: `cargo test -p harness --test laws_registry` lulus (8/8); `cargo xtask check --core` (`fmt`, `clippy -D warnings`, `askpass`, `diff`, `graph`, `harness`, `highlight`, `invoke-core`) + `cargo test -p shell --no-fail-fast` + `cargo test -p tokens -p xtask` seluruhnya lulus kecuali 3 kegagalan pre-existing P13/P14 yang disetujui.
-- Urutan lanjutan yang disarankan: selesaikan `P19` sebelum `F3` (keduanya menyentuh `crates/diff`), dan `P15a`/`P16`/`P17`/`P18` sebelum `F4`.
+- Dependensi lanjutan (disetujui user): `F3` kini bergantung pada `P19` (`Depends on: F1, P19`) dan `F4` bergantung pada `P15a, P16, P17, P18` (`Depends on: F2, F3, P15a, P16, P17, P18`).
