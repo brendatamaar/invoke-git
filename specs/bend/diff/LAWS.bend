@@ -132,6 +132,15 @@ law law1_apply_sound:
   for +h: {R.apply(hs, a) == Done{b} : Result<&2, &2, R.AErr, List<&2, R.Line>>}
   {Bool.and(olds(hs, a), R.lines_eq(b, splice(hs, a, 0n))) == True{} : Bool}
 
+# Law 1, witness: `apply` accepts `ref_diff(a, b, ctx, max_work)` and
+# returns `b`, for all inputs, contexts and budgets.
+law law1_ref_diff_witness:
+  for +a: List<&2, R.Line>
+  for +b: List<&2, R.Line>
+  for +ctx: Nat
+  for +max_work: Nat
+  {R.apply(R.Diff.hunks(R.ref_diff(a, b, ctx, max_work)), a) == Done{b} : Result<&2, &2, R.AErr, List<&2, R.Line>>}
+
 # ---------------------------------------------------------------- law 3
 
 def news_lines(ls: List<&2, R.DLine>, +b: List<&2, R.Line>) -> Bool:
@@ -238,6 +247,20 @@ law law3_check_hunks_sound:
   for +removed: Nat
   for +h: {R.check_hunks(a, b, hs, added, removed) == Done{Unit{}} : Result<&2, &2, Nat, Unit>}
   {Bool.and(olds(hs, a), Bool.and(news(hs, b), Bool.and(gaps(hs, a, b, 0n, 0n), Bool.and(all_changed(hs), Bool.and(Nat.is_eq(hunks_add(hs, 0n), added), Nat.is_eq(hunks_rem(hs, 0n), removed)))))) == True{} : Bool}
+
+def check_diff(a: List<&2, R.Line>, b: List<&2, R.Line>, d: R.Diff) -> Result<&2, &2, Nat, Unit>:
+  match d:
+    case R.Diff{_, ad, rm, hs}:
+      R.check_hunks(a, b, hs, ad, rm)
+
+# Law 3, witness: `check_hunks` accepts `ref_diff(a, b, ctx, max_work)`
+# for all inputs, contexts and budgets.
+law law3_ref_diff_witness:
+  for +a: List<&2, R.Line>
+  for +b: List<&2, R.Line>
+  for +ctx: Nat
+  for +max_work: Nat
+  {check_diff(a, b, R.ref_diff(a, b, ctx, max_work)) == Done{Unit{}} : Result<&2, &2, Nat, Unit>}
 
 # ---------------------------------------------------------------- law 7, R30
 

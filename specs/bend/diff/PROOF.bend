@@ -1400,3 +1400,758 @@ def check_sound(hs: List<&2, R.Hunk>, +a: List<&2, R.Line>, +b: List<&2, R.Line>
 def Laws.law3_check_hunks_sound(a, b, hs, added, removed, h):
   -L = List<&2, R.Line>
   check_sound(hs, a, b, a, b, 0n, 0n, 0n, 0n, added, removed, Equal.sym(L, List.drop(&2, R.Line, a, 0n), a, drop_zero(R.Line, a)), Equal.sym(L, List.drop(&2, R.Line, b, 0n), b, drop_zero(R.Line, b)), h)
+
+# ================================================================ witnesses (law 1 & law 3)
+
+def add_assoc(+a: Nat, +b: Nat, +c: Nat) -> {Nat.add(Nat.add(a, b), c) == Nat.add(a, Nat.add(b, c)) : Nat}:
+  match a:
+    case 0n:
+      {==}
+    case 1n+p:
+      +ih = add_assoc(p, b, c)
+      %ih : {1n+Nat.add(Nat.add(p, b), c) == 1n+_ : Nat}
+      {==}
+
+def add_comm(+a: Nat, +b: Nat) -> {Nat.add(a, b) == Nat.add(b, a) : Nat}:
+  match a:
+    case 0n:
+      Equal.sym(Nat, Nat.add(b, 0n), b, add_zero_r(b))
+    case 1n+p:
+      +ih = add_comm(p, b)
+      +sr = Equal.sym(Nat, Nat.add(b, 1n+p), 1n+Nat.add(b, p), add_succ_r(b, p))
+      %sr : {1n+Nat.add(p, b) == _ : Nat}
+      %ih : {1n+Nat.add(p, b) == 1n+_ : Nat}
+      {==}
+
+def take_drop_app(-A: Data, +xs: List<&2, A>, +k: Nat) -> {List.append(&2, A, List.take(&2, A, xs, k), List.drop(&2, A, xs, k)) == xs : List<&2, A>}:
+  match xs:
+    case Nil{}:
+      match k:
+        case 0n:
+          {==}
+        case 1n+_:
+          {==}
+    case Con{+h, +t}:
+      match k:
+        case 0n:
+          {==}
+        case 1n+p:
+          +ih = take_drop_app(A, t, p)
+          %ih : {h <> List.append(&2, A, List.take(&2, A, t, p), List.drop(&2, A, t, p)) == h <> _ : List<&2, A>}
+          {==}
+
+def rev_append(+xs: List<&2, R.Line>, +ys: List<&2, R.Line>) -> {R.rev(List.append(&2, R.Line, xs, ys)) == List.append(&2, R.Line, R.rev(ys), R.rev(xs)) : List<&2, R.Line>}:
+  match xs:
+    case Nil{}:
+      -L = List<&2, R.Line>
+      Equal.sym(L, List.append(&2, R.Line, R.rev(ys), []), R.rev(ys), append_nil(R.Line, R.rev(ys)))
+    case Con{+h, +t}:
+      -L = List<&2, R.Line>
+      +ih = rev_append(t, ys)
+      +s1 = Equal.cong(L, L, z => List.append(&2, R.Line, z, [h]), R.rev(List.append(&2, R.Line, t, ys)), List.append(&2, R.Line, R.rev(ys), R.rev(t)), ih)
+      +s2 = append_assoc(R.Line, R.rev(ys), R.rev(t), [h])
+      Equal.trans(L, List.append(&2, R.Line, R.rev(List.append(&2, R.Line, t, ys)), [h]), List.append(&2, R.Line, List.append(&2, R.Line, R.rev(ys), R.rev(t)), [h]), List.append(&2, R.Line, R.rev(ys), List.append(&2, R.Line, R.rev(t), [h])), s1, s2)
+
+def rev_rev(+xs: List<&2, R.Line>) -> {R.rev(R.rev(xs)) == xs : List<&2, R.Line>}:
+  match xs:
+    case Nil{}:
+      {==}
+    case Con{+h, +t}:
+      -L = List<&2, R.Line>
+      +s1 = rev_append(R.rev(t), [h])
+      +ih = rev_rev(t)
+      +s2 = Equal.cong(L, L, z => h <> z, R.rev(R.rev(t)), t, ih)
+      Equal.trans(L, R.rev(List.append(&2, R.Line, R.rev(t), [h])), h <> R.rev(R.rev(t)), h <> t, s1, s2)
+
+def split_append(+xs: List<&2, R.Line>, +ys: List<&2, R.Line>) -> {R.split(List.length(&2, R.Line, xs), List.append(&2, R.Line, xs, ys)) == Some{R.LL{xs, ys}} : Maybe<&2, R.LL>}:
+  match xs:
+    case Nil{}:
+      {==}
+    case Con{+h, +t}:
+      +ih = split_append(t, ys)
+      Equal.cong(Maybe<&2, R.LL>, Maybe<&2, R.LL>, z => R.split.cons(h, z), R.split(List.length(&2, R.Line, t), List.append(&2, R.Line, t, ys)), Some{R.LL{t, ys}}, ih)
+
+def side_first_header(+n: Nat, +len: Nat) -> {R.side_first(R.header_start(n, len), len) == Some{n} : Maybe<&2, Nat>}:
+  match n len:
+    case 0n 0n:
+      {==}
+    case 1n+_ 0n:
+      {==}
+    case _ 1n+_:
+      {==}
+
+def p_split(+p: List<&2, R.Line>, +ctx: Nat) -> {List.append(&2, R.Line, R.rev(List.drop(&2, R.Line, R.rev(p), ctx)), R.rev(List.take(&2, R.Line, R.rev(p), ctx))) == p : List<&2, R.Line>}:
+  -L = List<&2, R.Line>
+  +d = List.drop(&2, R.Line, R.rev(p), ctx)
+  +t = List.take(&2, R.Line, R.rev(p), ctx)
+  +s1 = Equal.sym(L, R.rev(List.append(&2, R.Line, t, d)), List.append(&2, R.Line, R.rev(d), R.rev(t)), rev_append(t, d))
+  +s2 = Equal.cong(L, L, z => R.rev(z), List.append(&2, R.Line, t, d), R.rev(p), take_drop_app(R.Line, R.rev(p), ctx))
+  Equal.trans(L, List.append(&2, R.Line, R.rev(d), R.rev(t)), R.rev(List.append(&2, R.Line, t, d)), p, s1, Equal.trans(L, R.rev(List.append(&2, R.Line, t, d)), R.rev(R.rev(p)), p, s2, rev_rev(p)))
+
+def sp_pre(s: R.Pre3) -> List<&2, R.Line>:
+  match s:
+    case R.Pre3{p, _, _}:
+      p
+
+def sp_ra(s: R.Pre3) -> List<&2, R.Line>:
+  match s:
+    case R.Pre3{_, r1, _}:
+      r1
+
+def sp_rb(s: R.Pre3) -> List<&2, R.Line>:
+  match s:
+    case R.Pre3{_, _, r2}:
+      r2
+
+def strip_pre_step_eq(+eq: Bool, +x: R.Line, +y: R.Line, +at: List<&2, R.Line>, +bt: List<&2, R.Line>, +rec: R.Pre3, +heq: {R.line_eq(x, y) == eq : Bool}, +ha: {at == List.append(&2, R.Line, sp_pre(rec), sp_ra(rec)) : List<&2, R.Line>}, +hb: {bt == List.append(&2, R.Line, sp_pre(rec), sp_rb(rec)) : List<&2, R.Line>}) -> Both<{x <> at == List.append(&2, R.Line, sp_pre(R.strip_pre.step(eq, x, y, at, bt, rec)), sp_ra(R.strip_pre.step(eq, x, y, at, bt, rec))) : List<&2, R.Line>}, {y <> bt == List.append(&2, R.Line, sp_pre(R.strip_pre.step(eq, x, y, at, bt, rec)), sp_rb(R.strip_pre.step(eq, x, y, at, bt, rec))) : List<&2, R.Line>}>:
+  match eq:
+    case False{}:
+      Both{{==}, {==}}
+    case True{}:
+      match rec:
+        case R.Pre3{+p, +r1, +r2}:
+          -L = List<&2, R.Line>
+          +ex = Equal.sym(R.Line, x, y, line_eq_true(x, y, heq))
+          +ea = Equal.cong(L, L, z => x <> z, at, List.append(&2, R.Line, p, r1), ha)
+          +eb1 = Equal.cong(L, L, z => y <> z, bt, List.append(&2, R.Line, p, r2), hb)
+          +eb2 = Equal.cong(R.Line, L, z => z <> List.append(&2, R.Line, p, r2), y, x, ex)
+          Both{ea, Equal.trans(L, y <> bt, y <> List.append(&2, R.Line, p, r2), x <> List.append(&2, R.Line, p, r2), eb1, eb2)}
+
+def strip_pre_eq(+a: List<&2, R.Line>, +b: List<&2, R.Line>) -> Both<{a == List.append(&2, R.Line, sp_pre(R.strip_pre(a, b)), sp_ra(R.strip_pre(a, b))) : List<&2, R.Line>}, {b == List.append(&2, R.Line, sp_pre(R.strip_pre(a, b)), sp_rb(R.strip_pre(a, b))) : List<&2, R.Line>}>:
+  match a b:
+    case Nil{} Nil{}:
+      Both{{==}, {==}}
+    case Nil{} Con{_, _}:
+      Both{{==}, {==}}
+    case Con{_, _} Nil{}:
+      Both{{==}, {==}}
+    case Con{+x, +at} Con{+y, +bt}:
+      -L = List<&2, R.Line>
+      +ih = strip_pre_eq(at, bt)
+      -P = {at == List.append(&2, R.Line, sp_pre(R.strip_pre(at, bt)), sp_ra(R.strip_pre(at, bt))) : L}
+      -Q = {bt == List.append(&2, R.Line, sp_pre(R.strip_pre(at, bt)), sp_rb(R.strip_pre(at, bt))) : L}
+      strip_pre_step_eq(R.line_eq(x, y), x, y, at, bt, R.strip_pre(at, bt), {==}, fst(P, Q, ih), snd(P, Q, ih))
+
+def lines_eq_false_ne(+x: List<&2, R.Line>, +y: List<&2, R.Line>, +h: {R.lines_eq(x, y) == False{} : Bool}, +eq: {x == y : List<&2, R.Line>}) -> Empty:
+  +s = Equal.cong(List<&2, R.Line>, Bool, z => R.lines_eq(x, z), x, y, eq)
+  +t = Equal.trans(Bool, True{}, R.lines_eq(x, x), False{}, Equal.sym(Bool, R.lines_eq(x, x), True{}, lines_eq_refl(x)), Equal.trans(Bool, R.lines_eq(x, x), R.lines_eq(x, y), False{}, s, h))
+  true_ne_false(t)
+
+def lines_eq_false_mid(+b: Bool, +p: List<&2, R.Line>, +q: List<&2, R.Line>, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +xr: List<&2, R.Line>, +yr: List<&2, R.Line>, +hb: {R.lines_eq(R.rev(xr), R.rev(yr)) == b : Bool}, +hne: {R.lines_eq(List.append(&2, R.Line, p, ra), List.append(&2, R.Line, p, rb)) == False{} : Bool}, +da: {ra == List.append(&2, R.Line, R.rev(xr), R.rev(q)) : List<&2, R.Line>}, +db: {rb == List.append(&2, R.Line, R.rev(yr), R.rev(q)) : List<&2, R.Line>}) -> {R.lines_eq(R.rev(xr), R.rev(yr)) == False{} : Bool}:
+  match b:
+    case False{}:
+      hb
+    case True{}:
+      -L = List<&2, R.Line>
+      +eq = lines_eq_true(R.rev(xr), R.rev(yr), hb)
+      +eb = Equal.sym(L, rb, List.append(&2, R.Line, R.rev(yr), R.rev(q)), db)
+      +eqab = Equal.trans(L, List.append(&2, R.Line, p, ra), List.append(&2, R.Line, p, List.append(&2, R.Line, R.rev(xr), R.rev(q))), List.append(&2, R.Line, p, rb), Equal.cong(L, L, z => List.append(&2, R.Line, p, z), ra, List.append(&2, R.Line, R.rev(xr), R.rev(q)), da), Equal.trans(L, List.append(&2, R.Line, p, List.append(&2, R.Line, R.rev(xr), R.rev(q))), List.append(&2, R.Line, p, List.append(&2, R.Line, R.rev(yr), R.rev(q))), List.append(&2, R.Line, p, rb), Equal.cong(L, L, z => List.append(&2, R.Line, p, List.append(&2, R.Line, z, R.rev(q))), R.rev(xr), R.rev(yr), eq), Equal.cong(L, L, z => List.append(&2, R.Line, p, z), List.append(&2, R.Line, R.rev(yr), R.rev(q)), rb, eb)))
+      absurd({R.lines_eq(R.rev(xr), R.rev(yr)) == False{} : Bool}, lines_eq_false_ne(List.append(&2, R.Line, p, ra), List.append(&2, R.Line, p, rb), hne, eqab))
+
+def not_both_nil(+x: List<&2, R.Line>, +y: List<&2, R.Line>, +h: {R.lines_eq(x, y) == False{} : Bool}) -> {Bool.or(R.nonempty(R.Line, x), R.nonempty(R.Line, y)) == True{} : Bool}:
+  match x y:
+    case Nil{} Nil{}:
+      absurd({False{} == True{} : Bool}, true_ne_false(h))
+    case Nil{} Con{_, _}:
+      {==}
+    case Con{_, _} Nil{}:
+      {==}
+    case Con{_, _} Con{_, _}:
+      {==}
+
+def count_old_app(+xs: List<&2, R.DLine>, +ys: List<&2, R.DLine>) -> {R.count_old(List.append(&2, R.DLine, xs, ys)) == Nat.add(R.count_old(xs), R.count_old(ys)) : Nat}:
+  match xs:
+    case Nil{}:
+      {==}
+    case Con{R.DLine{k, _, _, _}, +t}:
+      match k:
+        case R.Add{}:
+          count_old_app(t, ys)
+        case R.Ctx{}:
+          +ih = count_old_app(t, ys)
+          %ih : {1n+R.count_old(List.append(&2, R.DLine, t, ys)) == 1n+_ : Nat}
+          {==}
+        case R.Rem{}:
+          +ih = count_old_app(t, ys)
+          %ih : {1n+R.count_old(List.append(&2, R.DLine, t, ys)) == 1n+_ : Nat}
+          {==}
+
+def count_new_app(+xs: List<&2, R.DLine>, +ys: List<&2, R.DLine>) -> {R.count_new(List.append(&2, R.DLine, xs, ys)) == Nat.add(R.count_new(xs), R.count_new(ys)) : Nat}:
+  match xs:
+    case Nil{}:
+      {==}
+    case Con{R.DLine{k, _, _, _}, +t}:
+      match k:
+        case R.Rem{}:
+          count_new_app(t, ys)
+        case R.Ctx{}:
+          +ih = count_new_app(t, ys)
+          %ih : {1n+R.count_new(List.append(&2, R.DLine, t, ys)) == 1n+_ : Nat}
+          {==}
+        case R.Add{}:
+          +ih = count_new_app(t, ys)
+          %ih : {1n+R.count_new(List.append(&2, R.DLine, t, ys)) == 1n+_ : Nat}
+          {==}
+
+def count_old_ctx(+u: List<&2, R.Line>, +o: Nat, +n: Nat) -> {R.count_old(R.mk_ctx(u, o, n)) == List.length(&2, R.Line, u) : Nat}:
+  match u:
+    case Nil{}:
+      {==}
+    case Con{_, +t}:
+      +ih = count_old_ctx(t, 1n+o, 1n+n)
+      %ih : {1n+R.count_old(R.mk_ctx(t, 1n+o, 1n+n)) == 1n+_ : Nat}
+      {==}
+
+def count_old_rem(+u: List<&2, R.Line>, +o: Nat) -> {R.count_old(R.mk_rem(u, o)) == List.length(&2, R.Line, u) : Nat}:
+  match u:
+    case Nil{}:
+      {==}
+    case Con{_, +t}:
+      +ih = count_old_rem(t, 1n+o)
+      %ih : {1n+R.count_old(R.mk_rem(t, 1n+o)) == 1n+_ : Nat}
+      {==}
+
+def count_old_add(+u: List<&2, R.Line>, +n: Nat) -> {R.count_old(R.mk_add(u, n)) == 0n : Nat}:
+  match u:
+    case Nil{}:
+      {==}
+    case Con{_, +t}:
+      count_old_add(t, 1n+n)
+
+def count_new_ctx(+u: List<&2, R.Line>, +o: Nat, +n: Nat) -> {R.count_new(R.mk_ctx(u, o, n)) == List.length(&2, R.Line, u) : Nat}:
+  match u:
+    case Nil{}:
+      {==}
+    case Con{_, +t}:
+      +ih = count_new_ctx(t, 1n+o, 1n+n)
+      %ih : {1n+R.count_new(R.mk_ctx(t, 1n+o, 1n+n)) == 1n+_ : Nat}
+      {==}
+
+def count_new_rem(+u: List<&2, R.Line>, +o: Nat) -> {R.count_new(R.mk_rem(u, o)) == 0n : Nat}:
+  match u:
+    case Nil{}:
+      {==}
+    case Con{_, +t}:
+      count_new_rem(t, 1n+o)
+
+def count_new_add(+u: List<&2, R.Line>, +n: Nat) -> {R.count_new(R.mk_add(u, n)) == List.length(&2, R.Line, u) : Nat}:
+  match u:
+    case Nil{}:
+      {==}
+    case Con{_, +t}:
+      +ih = count_new_add(t, 1n+n)
+      %ih : {1n+R.count_new(R.mk_add(t, 1n+n)) == 1n+_ : Nat}
+      {==}
+
+def lines_go_app(+xs: List<&2, R.DLine>, +ys: List<&2, R.DLine>, +st: Result<&2, &2, R.AErr, R.LSt>) -> {R.lines_go(List.append(&2, R.DLine, xs, ys), st) == R.lines_go(ys, R.lines_go(xs, st)) : Result<&2, &2, R.AErr, R.LSt>}:
+  match xs:
+    case Nil{}:
+      {==}
+    case Con{+h, +t}:
+      lines_go_app(t, ys, R.line_step(st, h))
+
+def lines_go_ctx(+u: List<&2, R.Line>, +o: Nat, +n: Nat, +out: List<&2, R.Line>, +r: List<&2, R.Line>, +cons: Nat) -> {R.lines_go(R.mk_ctx(u, o, n), Done{R.LSt{out, List.append(&2, R.Line, u, r), o, cons}}) == Done{R.LSt{List.append(&2, R.Line, out, u), r, Nat.add(List.length(&2, R.Line, u), o), Nat.add(List.length(&2, R.Line, u), cons)}} : Result<&2, &2, R.AErr, R.LSt>}:
+  match u:
+    case Nil{}:
+      -M = Result<&2, &2, R.AErr, R.LSt>
+      -L = List<&2, R.Line>
+      +eo = Equal.sym(L, List.append(&2, R.Line, out, []), out, append_nil(R.Line, out))
+      %eo : {Done{R.LSt{out, r, o, cons}} == Done{R.LSt{_, r, o, cons}} : M}
+      {==}
+    case Con{+h, +t}:
+      -M = Result<&2, &2, R.AErr, R.LSt>
+      -L = List<&2, R.Line>
+      +eq1 = Equal.sym(Bool, Nat.is_eq(1n+o, 1n+o), True{}, nat_eq_refl(1n+o))
+      +eq2 = Equal.sym(Bool, R.line_eq(h, h), True{}, line_eq_refl(h))
+      +ih = lines_go_ctx(t, 1n+o, 1n+n, List.append(&2, R.Line, out, [h]), r, 1n+cons)
+      +ao = append_assoc(R.Line, out, [h], t)
+      +so = add_succ_r(List.length(&2, R.Line, t), o)
+      +sc = add_succ_r(List.length(&2, R.Line, t), cons)
+      +s2 = Equal.cong(L, M, z => Done{R.LSt{z, r, Nat.add(List.length(&2, R.Line, t), 1n+o), Nat.add(List.length(&2, R.Line, t), 1n+cons)}}, List.append(&2, R.Line, List.append(&2, R.Line, out, [h]), t), List.append(&2, R.Line, out, h <> t), ao)
+      +s3 = Equal.cong(Nat, M, z => Done{R.LSt{List.append(&2, R.Line, out, h <> t), r, z, Nat.add(List.length(&2, R.Line, t), 1n+cons)}}, Nat.add(List.length(&2, R.Line, t), 1n+o), 1n+Nat.add(List.length(&2, R.Line, t), o), so)
+      +s4 = Equal.cong(Nat, M, z => Done{R.LSt{List.append(&2, R.Line, out, h <> t), r, 1n+Nat.add(List.length(&2, R.Line, t), o), z}}, Nat.add(List.length(&2, R.Line, t), 1n+cons), 1n+Nat.add(List.length(&2, R.Line, t), cons), sc)
+      +rhs = Equal.trans(M, R.lines_go(R.mk_ctx(t, 1n+o, 1n+n), Done{R.LSt{List.append(&2, R.Line, out, [h]), List.append(&2, R.Line, t, r), 1n+o, 1n+cons}}), Done{R.LSt{List.append(&2, R.Line, List.append(&2, R.Line, out, [h]), t), r, Nat.add(List.length(&2, R.Line, t), 1n+o), Nat.add(List.length(&2, R.Line, t), 1n+cons)}}, Done{R.LSt{List.append(&2, R.Line, out, h <> t), r, 1n+Nat.add(List.length(&2, R.Line, t), o), 1n+Nat.add(List.length(&2, R.Line, t), cons)}}, ih, Equal.trans(M, Done{R.LSt{List.append(&2, R.Line, List.append(&2, R.Line, out, [h]), t), r, Nat.add(List.length(&2, R.Line, t), 1n+o), Nat.add(List.length(&2, R.Line, t), 1n+cons)}}, Done{R.LSt{List.append(&2, R.Line, out, h <> t), r, Nat.add(List.length(&2, R.Line, t), 1n+o), Nat.add(List.length(&2, R.Line, t), 1n+cons)}}, Done{R.LSt{List.append(&2, R.Line, out, h <> t), r, 1n+Nat.add(List.length(&2, R.Line, t), o), 1n+Nat.add(List.length(&2, R.Line, t), cons)}}, s2, Equal.trans(M, Done{R.LSt{List.append(&2, R.Line, out, h <> t), r, Nat.add(List.length(&2, R.Line, t), 1n+o), Nat.add(List.length(&2, R.Line, t), 1n+cons)}}, Done{R.LSt{List.append(&2, R.Line, out, h <> t), r, 1n+Nat.add(List.length(&2, R.Line, t), o), Nat.add(List.length(&2, R.Line, t), 1n+cons)}}, Done{R.LSt{List.append(&2, R.Line, out, h <> t), r, 1n+Nat.add(List.length(&2, R.Line, t), o), 1n+Nat.add(List.length(&2, R.Line, t), cons)}}, s3, s4)))
+      %eq1 : {R.lines_go(R.mk_ctx(t, 1n+o, 1n+n), R.old_no_ok(_, True{}, h, out, h <> List.append(&2, R.Line, t, r), o, cons)) == Done{R.LSt{List.append(&2, R.Line, out, h <> t), r, 1n+Nat.add(List.length(&2, R.Line, t), o), 1n+Nat.add(List.length(&2, R.Line, t), cons)}} : M}
+      %eq2 : {R.lines_go(R.mk_ctx(t, 1n+o, 1n+n), R.old_eq(_, True{}, h, out, List.append(&2, R.Line, t, r), o, cons)) == Done{R.LSt{List.append(&2, R.Line, out, h <> t), r, 1n+Nat.add(List.length(&2, R.Line, t), o), 1n+Nat.add(List.length(&2, R.Line, t), cons)}} : M}
+      rhs
+
+def lines_go_rem(+x: List<&2, R.Line>, +o: Nat, +out: List<&2, R.Line>, +r: List<&2, R.Line>, +cons: Nat) -> {R.lines_go(R.mk_rem(x, o), Done{R.LSt{out, List.append(&2, R.Line, x, r), o, cons}}) == Done{R.LSt{out, r, Nat.add(List.length(&2, R.Line, x), o), Nat.add(List.length(&2, R.Line, x), cons)}} : Result<&2, &2, R.AErr, R.LSt>}:
+  match x:
+    case Nil{}:
+      {==}
+    case Con{+h, +t}:
+      -M = Result<&2, &2, R.AErr, R.LSt>
+      +eq1 = Equal.sym(Bool, Nat.is_eq(1n+o, 1n+o), True{}, nat_eq_refl(1n+o))
+      +eq2 = Equal.sym(Bool, R.line_eq(h, h), True{}, line_eq_refl(h))
+      +ih = lines_go_rem(t, 1n+o, out, r, 1n+cons)
+      +so = add_succ_r(List.length(&2, R.Line, t), o)
+      +sc = add_succ_r(List.length(&2, R.Line, t), cons)
+      +s2 = Equal.cong(Nat, M, z => Done{R.LSt{out, r, z, Nat.add(List.length(&2, R.Line, t), 1n+cons)}}, Nat.add(List.length(&2, R.Line, t), 1n+o), 1n+Nat.add(List.length(&2, R.Line, t), o), so)
+      +s3 = Equal.cong(Nat, M, z => Done{R.LSt{out, r, 1n+Nat.add(List.length(&2, R.Line, t), o), z}}, Nat.add(List.length(&2, R.Line, t), 1n+cons), 1n+Nat.add(List.length(&2, R.Line, t), cons), sc)
+      +rhs = Equal.trans(M, R.lines_go(R.mk_rem(t, 1n+o), Done{R.LSt{out, List.append(&2, R.Line, t, r), 1n+o, 1n+cons}}), Done{R.LSt{out, r, Nat.add(List.length(&2, R.Line, t), 1n+o), Nat.add(List.length(&2, R.Line, t), 1n+cons)}}, Done{R.LSt{out, r, 1n+Nat.add(List.length(&2, R.Line, t), o), 1n+Nat.add(List.length(&2, R.Line, t), cons)}}, ih, Equal.trans(M, Done{R.LSt{out, r, Nat.add(List.length(&2, R.Line, t), 1n+o), Nat.add(List.length(&2, R.Line, t), 1n+cons)}}, Done{R.LSt{out, r, 1n+Nat.add(List.length(&2, R.Line, t), o), Nat.add(List.length(&2, R.Line, t), 1n+cons)}}, Done{R.LSt{out, r, 1n+Nat.add(List.length(&2, R.Line, t), o), 1n+Nat.add(List.length(&2, R.Line, t), cons)}}, s2, s3))
+      %eq1 : {R.lines_go(R.mk_rem(t, 1n+o), R.old_no_ok(_, False{}, h, out, h <> List.append(&2, R.Line, t, r), o, cons)) == Done{R.LSt{out, r, 1n+Nat.add(List.length(&2, R.Line, t), o), 1n+Nat.add(List.length(&2, R.Line, t), cons)}} : M}
+      %eq2 : {R.lines_go(R.mk_rem(t, 1n+o), R.old_eq(_, False{}, h, out, List.append(&2, R.Line, t, r), o, cons)) == Done{R.LSt{out, r, 1n+Nat.add(List.length(&2, R.Line, t), o), 1n+Nat.add(List.length(&2, R.Line, t), cons)}} : M}
+      rhs
+
+def lines_go_add(+y: List<&2, R.Line>, +n: Nat, +out: List<&2, R.Line>, +r: List<&2, R.Line>, +cur: Nat, +cons: Nat) -> {R.lines_go(R.mk_add(y, n), Done{R.LSt{out, r, cur, cons}}) == Done{R.LSt{List.append(&2, R.Line, out, y), r, cur, cons}} : Result<&2, &2, R.AErr, R.LSt>}:
+  match y:
+    case Nil{}:
+      -M = Result<&2, &2, R.AErr, R.LSt>
+      -L = List<&2, R.Line>
+      +eo = Equal.sym(L, List.append(&2, R.Line, out, []), out, append_nil(R.Line, out))
+      %eo : {Done{R.LSt{out, r, cur, cons}} == Done{R.LSt{_, r, cur, cons}} : M}
+      {==}
+    case Con{+h, +t}:
+      -M = Result<&2, &2, R.AErr, R.LSt>
+      -L = List<&2, R.Line>
+      +ih = lines_go_add(t, 1n+n, List.append(&2, R.Line, out, [h]), r, cur, cons)
+      +ao = append_assoc(R.Line, out, [h], t)
+      +s2 = Equal.cong(L, M, z => Done{R.LSt{z, r, cur, cons}}, List.append(&2, R.Line, List.append(&2, R.Line, out, [h]), t), List.append(&2, R.Line, out, h <> t), ao)
+      Equal.trans(M, R.lines_go(R.mk_add(t, 1n+n), Done{R.LSt{List.append(&2, R.Line, out, [h]), r, cur, cons}}), Done{R.LSt{List.append(&2, R.Line, List.append(&2, R.Line, out, [h]), t), r, cur, cons}}, Done{R.LSt{List.append(&2, R.Line, out, h <> t), r, cur, cons}}, ih, s2)
+
+def one_hunk_count_old(+p2: List<&2, R.Line>, +x: List<&2, R.Line>, +y: List<&2, R.Line>, +t2: List<&2, R.Line>, +n1: Nat, +np: Nat) -> {R.count_old(List.append(&2, R.DLine, R.mk_ctx(p2, n1, n1), List.append(&2, R.DLine, R.mk_rem(x, np), List.append(&2, R.DLine, R.mk_add(y, np), R.mk_ctx(t2, Nat.add(List.length(&2, R.Line, x), np), Nat.add(List.length(&2, R.Line, y), np)))))) == Nat.add(List.length(&2, R.Line, t2), Nat.add(List.length(&2, R.Line, x), Nat.add(List.length(&2, R.Line, p2), 0n))) : Nat}:
+  +c1 = R.mk_ctx(p2, n1, n1)
+  +c2 = R.mk_rem(x, np)
+  +c3 = R.mk_add(y, np)
+  +c4 = R.mk_ctx(t2, Nat.add(List.length(&2, R.Line, x), np), Nat.add(List.length(&2, R.Line, y), np))
+  +lp = List.length(&2, R.Line, p2)
+  +lx = List.length(&2, R.Line, x)
+  +lt = List.length(&2, R.Line, t2)
+  +a1 = count_old_app(c1, List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))
+  +a2 = count_old_app(c2, List.append(&2, R.DLine, c3, c4))
+  +a3 = count_old_app(c3, c4)
+  +b1 = count_old_ctx(p2, n1, n1)
+  +b2 = count_old_rem(x, np)
+  +b3 = count_old_add(y, np)
+  +b4 = count_old_ctx(t2, Nat.add(lx, np), Nat.add(List.length(&2, R.Line, y), np))
+  +e3 = Equal.trans(Nat, R.count_old(List.append(&2, R.DLine, c3, c4)), Nat.add(R.count_old(c3), R.count_old(c4)), lt, a3, Equal.trans(Nat, Nat.add(R.count_old(c3), R.count_old(c4)), Nat.add(0n, R.count_old(c4)), lt, Equal.cong(Nat, Nat, z => Nat.add(z, R.count_old(c4)), R.count_old(c3), 0n, b3), b4))
+  +e2 = Equal.trans(Nat, R.count_old(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4))), Nat.add(R.count_old(c2), R.count_old(List.append(&2, R.DLine, c3, c4))), Nat.add(lx, lt), a2, Equal.trans(Nat, Nat.add(R.count_old(c2), R.count_old(List.append(&2, R.DLine, c3, c4))), Nat.add(lx, R.count_old(List.append(&2, R.DLine, c3, c4))), Nat.add(lx, lt), Equal.cong(Nat, Nat, z => Nat.add(z, R.count_old(List.append(&2, R.DLine, c3, c4))), R.count_old(c2), lx, b2), Equal.cong(Nat, Nat, z => Nat.add(lx, z), R.count_old(List.append(&2, R.DLine, c3, c4)), lt, e3)))
+  +e1 = Equal.trans(Nat, R.count_old(List.append(&2, R.DLine, c1, List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), Nat.add(R.count_old(c1), R.count_old(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), Nat.add(lp, Nat.add(lx, lt)), a1, Equal.trans(Nat, Nat.add(R.count_old(c1), R.count_old(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), Nat.add(lp, R.count_old(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), Nat.add(lp, Nat.add(lx, lt)), Equal.cong(Nat, Nat, z => Nat.add(z, R.count_old(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), R.count_old(c1), lp, b1), Equal.cong(Nat, Nat, z => Nat.add(lp, z), R.count_old(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4))), Nat.add(lx, lt), e2)))
+  # Reorder lp + (lx + lt) == lt + (lx + (lp + 0))
+  +r1 = Equal.cong(Nat, Nat, z => Nat.add(lp, z), Nat.add(lx, lt), Nat.add(lt, lx), add_comm(lx, lt))
+  +r2 = Equal.sym(Nat, Nat.add(Nat.add(lp, lt), lx), Nat.add(lp, Nat.add(lt, lx)), add_assoc(lp, lt, lx))
+  +r3 = Equal.cong(Nat, Nat, z => Nat.add(z, lx), Nat.add(lp, lt), Nat.add(lt, lp), add_comm(lp, lt))
+  +r4 = add_assoc(lt, lp, lx)
+  +r5 = Equal.cong(Nat, Nat, z => Nat.add(lt, z), Nat.add(lp, lx), Nat.add(lx, lp), add_comm(lp, lx))
+  +r6 = Equal.cong(Nat, Nat, z => Nat.add(lt, Nat.add(lx, z)), lp, Nat.add(lp, 0n), Equal.sym(Nat, Nat.add(lp, 0n), lp, add_zero_r(lp)))
+  +rr = Equal.trans(Nat, Nat.add(lp, Nat.add(lx, lt)), Nat.add(lp, Nat.add(lt, lx)), Nat.add(lt, Nat.add(lx, Nat.add(lp, 0n))), r1, Equal.trans(Nat, Nat.add(lp, Nat.add(lt, lx)), Nat.add(Nat.add(lp, lt), lx), Nat.add(lt, Nat.add(lx, Nat.add(lp, 0n))), r2, Equal.trans(Nat, Nat.add(Nat.add(lp, lt), lx), Nat.add(Nat.add(lt, lp), lx), Nat.add(lt, Nat.add(lx, Nat.add(lp, 0n))), r3, Equal.trans(Nat, Nat.add(Nat.add(lt, lp), lx), Nat.add(lt, Nat.add(lp, lx)), Nat.add(lt, Nat.add(lx, Nat.add(lp, 0n))), r4, Equal.trans(Nat, Nat.add(lt, Nat.add(lp, lx)), Nat.add(lt, Nat.add(lx, lp)), Nat.add(lt, Nat.add(lx, Nat.add(lp, 0n))), r5, r6)))))
+  Equal.trans(Nat, R.count_old(List.append(&2, R.DLine, c1, List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), Nat.add(lp, Nat.add(lx, lt)), Nat.add(lt, Nat.add(lx, Nat.add(lp, 0n))), e1, rr)
+
+def one_hunk_count_new(+p2: List<&2, R.Line>, +x: List<&2, R.Line>, +y: List<&2, R.Line>, +t2: List<&2, R.Line>, +n1: Nat, +np: Nat) -> {R.count_new(List.append(&2, R.DLine, R.mk_ctx(p2, n1, n1), List.append(&2, R.DLine, R.mk_rem(x, np), List.append(&2, R.DLine, R.mk_add(y, np), R.mk_ctx(t2, Nat.add(List.length(&2, R.Line, x), np), Nat.add(List.length(&2, R.Line, y), np)))))) == Nat.add(List.length(&2, R.Line, t2), Nat.add(List.length(&2, R.Line, y), Nat.add(List.length(&2, R.Line, p2), 0n))) : Nat}:
+  +c1 = R.mk_ctx(p2, n1, n1)
+  +c2 = R.mk_rem(x, np)
+  +c3 = R.mk_add(y, np)
+  +c4 = R.mk_ctx(t2, Nat.add(List.length(&2, R.Line, x), np), Nat.add(List.length(&2, R.Line, y), np))
+  +lp = List.length(&2, R.Line, p2)
+  +ly = List.length(&2, R.Line, y)
+  +lt = List.length(&2, R.Line, t2)
+  +a1 = count_new_app(c1, List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))
+  +a2 = count_new_app(c2, List.append(&2, R.DLine, c3, c4))
+  +a3 = count_new_app(c3, c4)
+  +b1 = count_new_ctx(p2, n1, n1)
+  +b2 = count_new_rem(x, np)
+  +b3 = count_new_add(y, np)
+  +b4 = count_new_ctx(t2, Nat.add(List.length(&2, R.Line, x), np), Nat.add(ly, np))
+  +e3 = Equal.trans(Nat, R.count_new(List.append(&2, R.DLine, c3, c4)), Nat.add(R.count_new(c3), R.count_new(c4)), Nat.add(ly, lt), a3, Equal.trans(Nat, Nat.add(R.count_new(c3), R.count_new(c4)), Nat.add(ly, R.count_new(c4)), Nat.add(ly, lt), Equal.cong(Nat, Nat, z => Nat.add(z, R.count_new(c4)), R.count_new(c3), ly, b3), Equal.cong(Nat, Nat, z => Nat.add(ly, z), R.count_new(c4), lt, b4)))
+  +e2 = Equal.trans(Nat, R.count_new(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4))), Nat.add(R.count_new(c2), R.count_new(List.append(&2, R.DLine, c3, c4))), Nat.add(ly, lt), a2, Equal.trans(Nat, Nat.add(R.count_new(c2), R.count_new(List.append(&2, R.DLine, c3, c4))), Nat.add(0n, R.count_new(List.append(&2, R.DLine, c3, c4))), Nat.add(ly, lt), Equal.cong(Nat, Nat, z => Nat.add(z, R.count_new(List.append(&2, R.DLine, c3, c4))), R.count_new(c2), 0n, b2), e3))
+  +e1 = Equal.trans(Nat, R.count_new(List.append(&2, R.DLine, c1, List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), Nat.add(R.count_new(c1), R.count_new(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), Nat.add(lp, Nat.add(ly, lt)), a1, Equal.trans(Nat, Nat.add(R.count_new(c1), R.count_new(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), Nat.add(lp, R.count_new(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), Nat.add(lp, Nat.add(ly, lt)), Equal.cong(Nat, Nat, z => Nat.add(z, R.count_new(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), R.count_new(c1), lp, b1), Equal.cong(Nat, Nat, z => Nat.add(lp, z), R.count_new(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4))), Nat.add(ly, lt), e2)))
+  +r1 = Equal.cong(Nat, Nat, z => Nat.add(lp, z), Nat.add(ly, lt), Nat.add(lt, ly), add_comm(ly, lt))
+  +r2 = Equal.sym(Nat, Nat.add(Nat.add(lp, lt), ly), Nat.add(lp, Nat.add(lt, ly)), add_assoc(lp, lt, ly))
+  +r3 = Equal.cong(Nat, Nat, z => Nat.add(z, ly), Nat.add(lp, lt), Nat.add(lt, lp), add_comm(lp, lt))
+  +r4 = add_assoc(lt, lp, ly)
+  +r5 = Equal.cong(Nat, Nat, z => Nat.add(lt, z), Nat.add(lp, ly), Nat.add(ly, lp), add_comm(lp, ly))
+  +r6 = Equal.cong(Nat, Nat, z => Nat.add(lt, Nat.add(ly, z)), lp, Nat.add(lp, 0n), Equal.sym(Nat, Nat.add(lp, 0n), lp, add_zero_r(lp)))
+  +rr = Equal.trans(Nat, Nat.add(lp, Nat.add(ly, lt)), Nat.add(lp, Nat.add(lt, ly)), Nat.add(lt, Nat.add(ly, Nat.add(lp, 0n))), r1, Equal.trans(Nat, Nat.add(lp, Nat.add(lt, ly)), Nat.add(Nat.add(lp, lt), ly), Nat.add(lt, Nat.add(ly, Nat.add(lp, 0n))), r2, Equal.trans(Nat, Nat.add(Nat.add(lp, lt), ly), Nat.add(Nat.add(lt, lp), ly), Nat.add(lt, Nat.add(ly, Nat.add(lp, 0n))), r3, Equal.trans(Nat, Nat.add(Nat.add(lt, lp), ly), Nat.add(lt, Nat.add(lp, ly)), Nat.add(lt, Nat.add(ly, Nat.add(lp, 0n))), r4, Equal.trans(Nat, Nat.add(lt, Nat.add(lp, ly)), Nat.add(lt, Nat.add(ly, lp)), Nat.add(lt, Nat.add(ly, Nat.add(lp, 0n))), r5, r6)))))
+  Equal.trans(Nat, R.count_new(List.append(&2, R.DLine, c1, List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))), Nat.add(lp, Nat.add(ly, lt)), Nat.add(lt, Nat.add(ly, Nat.add(lp, 0n))), e1, rr)
+
+def mk_one_ls(+p2: List<&2, R.Line>, +x: List<&2, R.Line>, +y: List<&2, R.Line>, +t2: List<&2, R.Line>, +n1: Nat, +np: Nat) -> List<&2, R.DLine>:
+  List.append(&2, R.DLine, R.mk_ctx(p2, n1, n1), List.append(&2, R.DLine, R.mk_rem(x, np), List.append(&2, R.DLine, R.mk_add(y, np), R.mk_ctx(t2, Nat.add(List.length(&2, R.Line, x), np), Nat.add(List.length(&2, R.Line, y), np)))))
+
+def mk_one_hunk(+p1: List<&2, R.Line>, +p2: List<&2, R.Line>, +x: List<&2, R.Line>, +y: List<&2, R.Line>, +t2: List<&2, R.Line>) -> R.Hunk:
+  +n1 = List.length(&2, R.Line, p1)
+  +np = Nat.add(List.length(&2, R.Line, p2), n1)
+  +ls = mk_one_ls(p2, x, y, t2, n1, np)
+  R.Hunk{R.header_start(n1, R.count_old(ls)), R.count_old(ls), R.header_start(n1, R.count_new(ls)), R.count_new(ls), ls}
+
+def apply_one_hunk_parts(+p1: List<&2, R.Line>, +p2: List<&2, R.Line>, +x: List<&2, R.Line>, +y: List<&2, R.Line>, +t2: List<&2, R.Line>, +t3: List<&2, R.Line>) -> {R.apply([mk_one_hunk(p1, p2, x, y, t2)], List.append(&2, R.Line, p1, List.append(&2, R.Line, p2, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3))))) == Done{List.append(&2, R.Line, List.append(&2, R.Line, List.append(&2, R.Line, List.append(&2, R.Line, p1, p2), y), t2), t3)} : Result<&2, &2, R.AErr, List<&2, R.Line>>}:
+  -L = List<&2, R.Line>
+  -M = Result<&2, &2, R.AErr, R.LSt>
+  -O = Result<&2, &2, R.AErr, L>
+  +n1 = List.length(&2, R.Line, p1)
+  +lp = List.length(&2, R.Line, p2)
+  +lx = List.length(&2, R.Line, x)
+  +ly = List.length(&2, R.Line, y)
+  +lt = List.length(&2, R.Line, t2)
+  +np = Nat.add(lp, n1)
+  +c1 = R.mk_ctx(p2, n1, n1)
+  +c2 = R.mk_rem(x, np)
+  +c3 = R.mk_add(y, np)
+  +c4 = R.mk_ctx(t2, Nat.add(lx, np), Nat.add(ly, np))
+  +ls = List.append(&2, R.DLine, c1, List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))
+  +ol = R.count_old(ls)
+  +r = List.append(&2, R.Line, p2, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3)))
+  +k1 = Nat.add(lp, 0n)
+  +k2 = Nat.add(lx, k1)
+  +k3 = Nat.add(lt, k2)
+  +out1 = List.append(&2, R.Line, p1, p2)
+  +out2 = List.append(&2, R.Line, out1, y)
+  +out3 = List.append(&2, R.Line, out2, t2)
+  +st0: M = Done{R.LSt{p1, r, n1, 0n}}
+  +st1: M = Done{R.LSt{out1, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3)), np, k1}}
+  +st2: M = Done{R.LSt{out1, List.append(&2, R.Line, t2, t3), Nat.add(lx, np), k2}}
+  +st3: M = Done{R.LSt{out2, List.append(&2, R.Line, t2, t3), Nat.add(lx, np), k2}}
+  +st4: M = Done{R.LSt{out3, t3, Nat.add(lt, Nat.add(lx, np)), k3}}
+  +g1 = lines_go_app(c1, List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), st0)
+  +g2 = Equal.cong(M, M, z => R.lines_go(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), z), R.lines_go(c1, st0), st1, lines_go_ctx(p2, n1, n1, p1, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3)), 0n))
+  +g3 = lines_go_app(c2, List.append(&2, R.DLine, c3, c4), st1)
+  +g4 = Equal.cong(M, M, z => R.lines_go(List.append(&2, R.DLine, c3, c4), z), R.lines_go(c2, st1), st2, lines_go_rem(x, np, out1, List.append(&2, R.Line, t2, t3), k1))
+  +g5 = lines_go_app(c3, c4, st2)
+  +g6 = Equal.cong(M, M, z => R.lines_go(c4, z), R.lines_go(c3, st2), st3, lines_go_add(y, np, out1, List.append(&2, R.Line, t2, t3), Nat.add(lx, np), k2))
+  +g7 = lines_go_ctx(t2, Nat.add(lx, np), Nat.add(ly, np), out2, t3, k2)
+  +gall = Equal.trans(M, R.lines_go(ls, st0), R.lines_go(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), R.lines_go(c1, st0)), st4, g1, Equal.trans(M, R.lines_go(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), R.lines_go(c1, st0)), R.lines_go(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), st1), st4, g2, Equal.trans(M, R.lines_go(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), st1), R.lines_go(List.append(&2, R.DLine, c3, c4), R.lines_go(c2, st1)), st4, g3, Equal.trans(M, R.lines_go(List.append(&2, R.DLine, c3, c4), R.lines_go(c2, st1)), R.lines_go(List.append(&2, R.DLine, c3, c4), st2), st4, g4, Equal.trans(M, R.lines_go(List.append(&2, R.DLine, c3, c4), st2), R.lines_go(c4, R.lines_go(c3, st2)), st4, g5, Equal.trans(M, R.lines_go(c4, R.lines_go(c3, st2)), R.lines_go(c4, st3), st4, g6, g7))))))
+  +sf = Equal.sym(Maybe<&2, Nat>, R.side_first(R.header_start(n1, ol), ol), Some{n1}, side_first_header(n1, ol))
+  +lt0 = Equal.sym(Bool, Nat.is_lt(n1, 0n), False{}, lt_zero(n1))
+  +sz = Equal.sym(Nat, Nat.sub(n1, 0n), n1, sub_zero(n1))
+  +sp = Equal.sym(Maybe<&2, R.LL>, R.split(n1, List.append(&2, R.Line, p1, r)), Some{R.LL{p1, r}}, split_append(p1, r))
+  +eo = Equal.sym(Nat, ol, k3, one_hunk_count_old(p2, x, y, t2, n1, np))
+  +ek = Equal.sym(Bool, Nat.is_eq(k3, k3), True{}, nat_eq_refl(k3))
+  +gfin = Equal.sym(M, R.lines_go(ls, st0), st4, gall)
+  %sf : {R.apply_finish(R.hunk_first(_, ol, ls, [], List.append(&2, R.Line, p1, r), 0n)) == Done{List.append(&2, R.Line, out3, t3)} : O}
+  %lt0 : {R.apply_finish(R.hunk_gap(_, n1, ol, ls, [], List.append(&2, R.Line, p1, r), 0n)) == Done{List.append(&2, R.Line, out3, t3)} : O}
+  %sz : {R.apply_finish(R.hunk_split(R.split(_, List.append(&2, R.Line, p1, r)), n1, ol, ls, [])) == Done{List.append(&2, R.Line, out3, t3)} : O}
+  %sp : {R.apply_finish(R.hunk_split(_, n1, ol, ls, [])) == Done{List.append(&2, R.Line, out3, t3)} : O}
+  %gfin : {R.apply_finish(R.hunk_end(_, ol)) == Done{List.append(&2, R.Line, out3, t3)} : O}
+  %eo : {R.apply_finish(R.hunk_cons(Nat.is_eq(k3, _), out3, t3, Nat.add(lt, Nat.add(lx, np)))) == Done{List.append(&2, R.Line, out3, t3)} : O}
+  %ek : {R.apply_finish(R.hunk_cons(_, out3, t3, Nat.add(lt, Nat.add(lx, np)))) == Done{List.append(&2, R.Line, out3, t3)} : O}
+  {==}
+
+def reassoc5_l(+a: List<&2, R.Line>, +b: List<&2, R.Line>, +c: List<&2, R.Line>, +d: List<&2, R.Line>, +e: List<&2, R.Line>) -> {List.append(&2, R.Line, List.append(&2, R.Line, List.append(&2, R.Line, List.append(&2, R.Line, a, b), c), d), e) == List.append(&2, R.Line, List.append(&2, R.Line, a, b), List.append(&2, R.Line, c, List.append(&2, R.Line, d, e))) : List<&2, R.Line>}:
+  -L = List<&2, R.Line>
+  +ab = List.append(&2, R.Line, a, b)
+  +s1 = append_assoc(R.Line, List.append(&2, R.Line, ab, c), d, e)
+  +s2 = append_assoc(R.Line, ab, c, List.append(&2, R.Line, d, e))
+  Equal.trans(L, List.append(&2, R.Line, List.append(&2, R.Line, List.append(&2, R.Line, ab, c), d), e), List.append(&2, R.Line, List.append(&2, R.Line, ab, c), List.append(&2, R.Line, d, e)), List.append(&2, R.Line, ab, List.append(&2, R.Line, c, List.append(&2, R.Line, d, e))), s1, s2)
+
+def reassoc5_r(+a: List<&2, R.Line>, +b: List<&2, R.Line>, +c: List<&2, R.Line>, +d: List<&2, R.Line>, +e: List<&2, R.Line>) -> {List.append(&2, R.Line, a, List.append(&2, R.Line, b, List.append(&2, R.Line, c, List.append(&2, R.Line, d, e)))) == List.append(&2, R.Line, List.append(&2, R.Line, a, b), List.append(&2, R.Line, c, List.append(&2, R.Line, d, e))) : List<&2, R.Line>}:
+  Equal.sym(List<&2, R.Line>, List.append(&2, R.Line, List.append(&2, R.Line, a, b), List.append(&2, R.Line, c, List.append(&2, R.Line, d, e))), List.append(&2, R.Line, a, List.append(&2, R.Line, b, List.append(&2, R.Line, c, List.append(&2, R.Line, d, e)))), append_assoc(R.Line, a, b, List.append(&2, R.Line, c, List.append(&2, R.Line, d, e))))
+
+def apply_one_hunk(+p: List<&2, R.Line>, +x: List<&2, R.Line>, +y: List<&2, R.Line>, +s: List<&2, R.Line>, +ctx: Nat) -> {R.apply([R.one_hunk(p, x, y, s, ctx)], List.append(&2, R.Line, p, List.append(&2, R.Line, x, s))) == Done{List.append(&2, R.Line, p, List.append(&2, R.Line, y, s))} : Result<&2, &2, R.AErr, List<&2, R.Line>>}:
+  -L = List<&2, R.Line>
+  -O = Result<&2, &2, R.AErr, L>
+  +p1 = R.rev(List.drop(&2, R.Line, R.rev(p), ctx))
+  +p2 = R.rev(List.take(&2, R.Line, R.rev(p), ctx))
+  +t2 = List.take(&2, R.Line, s, ctx)
+  +t3 = List.drop(&2, R.Line, s, ctx)
+  +ep = p_split(p, ctx)
+  +es = take_drop_app(R.Line, s, ctx)
+  +ea1 = reassoc5_r(p1, p2, x, t2, t3)
+  +ea2 = Equal.cong(L, L, z => List.append(&2, R.Line, z, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p1, p2), p, ep)
+  +ea3 = Equal.cong(L, L, z => List.append(&2, R.Line, p, List.append(&2, R.Line, x, z)), List.append(&2, R.Line, t2, t3), s, es)
+  +ea = Equal.trans(L, List.append(&2, R.Line, p1, List.append(&2, R.Line, p2, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3)))), List.append(&2, R.Line, List.append(&2, R.Line, p1, p2), List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, x, s)), ea1, Equal.trans(L, List.append(&2, R.Line, List.append(&2, R.Line, p1, p2), List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, x, s)), ea2, ea3))
+  +eb1 = reassoc5_l(p1, p2, y, t2, t3)
+  +eb2 = Equal.cong(L, L, z => List.append(&2, R.Line, z, List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p1, p2), p, ep)
+  +eb3 = Equal.cong(L, L, z => List.append(&2, R.Line, p, List.append(&2, R.Line, y, z)), List.append(&2, R.Line, t2, t3), s, es)
+  +eb = Equal.trans(L, List.append(&2, R.Line, List.append(&2, R.Line, List.append(&2, R.Line, List.append(&2, R.Line, p1, p2), y), t2), t3), List.append(&2, R.Line, List.append(&2, R.Line, p1, p2), List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, y, s)), eb1, Equal.trans(L, List.append(&2, R.Line, List.append(&2, R.Line, p1, p2), List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, y, s)), eb2, eb3))
+  +core = apply_one_hunk_parts(p1, p2, x, y, t2, t3)
+  %ea : {R.apply([R.one_hunk(p, x, y, s, ctx)], _) == Done{List.append(&2, R.Line, p, List.append(&2, R.Line, y, s))} : O}
+  %eb : {R.apply([R.one_hunk(p, x, y, s, ctx)], List.append(&2, R.Line, p1, List.append(&2, R.Line, p2, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3))))) == Done{_} : O}
+  core
+
+def rev_strip_decomp(+r: List<&2, R.Line>, +q: List<&2, R.Line>, +xr: List<&2, R.Line>, +h: {R.rev(r) == List.append(&2, R.Line, q, xr) : List<&2, R.Line>}) -> {r == List.append(&2, R.Line, R.rev(xr), R.rev(q)) : List<&2, R.Line>}:
+  -L = List<&2, R.Line>
+  +s1 = Equal.sym(L, R.rev(R.rev(r)), r, rev_rev(r))
+  +s2 = Equal.cong(L, L, z => R.rev(z), R.rev(r), List.append(&2, R.Line, q, xr), h)
+  +s3 = rev_append(q, xr)
+  Equal.trans(L, r, R.rev(R.rev(r)), List.append(&2, R.Line, R.rev(xr), R.rev(q)), s1, Equal.trans(L, R.rev(R.rev(r)), R.rev(List.append(&2, R.Line, q, xr)), List.append(&2, R.Line, R.rev(xr), R.rev(q)), s2, s3))
+
+def witness1_mid(+sp: R.Pre3, +p: List<&2, R.Line>, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +ctx: Nat, +ha: {R.rev(ra) == List.append(&2, R.Line, sp_pre(sp), sp_ra(sp)) : List<&2, R.Line>}, +hb: {R.rev(rb) == List.append(&2, R.Line, sp_pre(sp), sp_rb(sp)) : List<&2, R.Line>}) -> {R.apply(R.Diff.hunks(R.ref_diff.mid(sp, p, ctx)), List.append(&2, R.Line, p, ra)) == Done{List.append(&2, R.Line, p, rb)} : Result<&2, &2, R.AErr, List<&2, R.Line>>}:
+  match sp:
+    case R.Pre3{+q, +xr, +yr}:
+      -L = List<&2, R.Line>
+      -O = Result<&2, &2, R.AErr, L>
+      +ea = Equal.sym(L, ra, List.append(&2, R.Line, R.rev(xr), R.rev(q)), rev_strip_decomp(ra, q, xr, ha))
+      +eb = Equal.sym(L, rb, List.append(&2, R.Line, R.rev(yr), R.rev(q)), rev_strip_decomp(rb, q, yr, hb))
+      %ea : {R.apply([R.one_hunk(p, R.rev(xr), R.rev(yr), R.rev(q), ctx)], List.append(&2, R.Line, p, _)) == Done{List.append(&2, R.Line, p, rb)} : O}
+      %eb : {R.apply([R.one_hunk(p, R.rev(xr), R.rev(yr), R.rev(q), ctx)], List.append(&2, R.Line, p, List.append(&2, R.Line, R.rev(xr), R.rev(q)))) == Done{List.append(&2, R.Line, p, _)} : O}
+      apply_one_hunk(p, R.rev(xr), R.rev(yr), R.rev(q), ctx)
+
+def witness1_split(+sp: R.Pre3, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +ctx: Nat, +ha: {a == List.append(&2, R.Line, sp_pre(sp), sp_ra(sp)) : List<&2, R.Line>}, +hb: {b == List.append(&2, R.Line, sp_pre(sp), sp_rb(sp)) : List<&2, R.Line>}) -> {R.apply(R.Diff.hunks(R.ref_diff.split(sp, ctx)), a) == Done{b} : Result<&2, &2, R.AErr, List<&2, R.Line>>}:
+  match sp:
+    case R.Pre3{+p, +ra, +rb}:
+      -L = List<&2, R.Line>
+      -O = Result<&2, &2, R.AErr, L>
+      +ea = Equal.sym(L, a, List.append(&2, R.Line, p, ra), ha)
+      +eb = Equal.sym(L, b, List.append(&2, R.Line, p, rb), hb)
+      +sr = strip_pre_eq(R.rev(ra), R.rev(rb))
+      -P = {R.rev(ra) == List.append(&2, R.Line, sp_pre(R.strip_pre(R.rev(ra), R.rev(rb))), sp_ra(R.strip_pre(R.rev(ra), R.rev(rb)))) : L}
+      -Q = {R.rev(rb) == List.append(&2, R.Line, sp_pre(R.strip_pre(R.rev(ra), R.rev(rb))), sp_rb(R.strip_pre(R.rev(ra), R.rev(rb)))) : L}
+      %ea : {R.apply(R.Diff.hunks(R.ref_diff.mid(R.strip_pre(R.rev(ra), R.rev(rb)), p, ctx)), _) == Done{b} : O}
+      %eb : {R.apply(R.Diff.hunks(R.ref_diff.mid(R.strip_pre(R.rev(ra), R.rev(rb)), p, ctx)), List.append(&2, R.Line, p, ra)) == Done{_} : O}
+      witness1_mid(R.strip_pre(R.rev(ra), R.rev(rb)), p, ra, rb, ctx, fst(P, Q, sr), snd(P, Q, sr))
+
+def witness1_budget(+over: Bool, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +ctx: Nat) -> {R.apply(R.Diff.hunks(R.ref_diff.budget(over, a, b, ctx)), a) == Done{b} : Result<&2, &2, R.AErr, List<&2, R.Line>>}:
+  match over:
+    case True{}:
+      -L = List<&2, R.Line>
+      -O = Result<&2, &2, R.AErr, L>
+      +ea = append_nil(R.Line, a)
+      +eb = append_nil(R.Line, b)
+      %ea : {R.apply([R.one_hunk([], a, b, [], ctx)], _) == Done{b} : O}
+      %eb : {R.apply([R.one_hunk([], a, b, [], ctx)], List.append(&2, R.Line, a, [])) == Done{_} : O}
+      apply_one_hunk([], a, b, [], ctx)
+    case False{}:
+      -L = List<&2, R.Line>
+      +sp = strip_pre_eq(a, b)
+      -P = {a == List.append(&2, R.Line, sp_pre(R.strip_pre(a, b)), sp_ra(R.strip_pre(a, b))) : L}
+      -Q = {b == List.append(&2, R.Line, sp_pre(R.strip_pre(a, b)), sp_rb(R.strip_pre(a, b))) : L}
+      witness1_split(R.strip_pre(a, b), a, b, ctx, fst(P, Q, sp), snd(P, Q, sp))
+
+def witness1_eq(+same: Bool, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +ctx: Nat, +max_work: Nat, +hs: {R.lines_eq(a, b) == same : Bool}) -> {R.apply(R.Diff.hunks(R.ref_diff.eq(same, a, b, ctx, max_work)), a) == Done{b} : Result<&2, &2, R.AErr, List<&2, R.Line>>}:
+  match same:
+    case True{}:
+      +e = lines_eq_true(a, b, hs)
+      %e : {Done{a} == Done{_} : Result<&2, &2, R.AErr, List<&2, R.Line>>}
+      {==}
+    case False{}:
+      witness1_budget(Nat.is_gt(Nat.add(List.length(&2, R.Line, a), List.length(&2, R.Line, b)), max_work), a, b, ctx)
+
+def Laws.law1_ref_diff_witness(a, b, ctx, max_work):
+  witness1_eq(R.lines_eq(a, b), a, b, ctx, max_work, {==})
+
+# ---------------------------------------------------------------- law 3 witness
+
+def klines_app(+xs: List<&2, R.DLine>, +ys: List<&2, R.DLine>, +st: Result<&2, &2, Nat, R.KSt>) -> {R.klines(List.append(&2, R.DLine, xs, ys), st) == R.klines(ys, R.klines(xs, st)) : Result<&2, &2, Nat, R.KSt>}:
+  match xs:
+    case Nil{}:
+      {==}
+    case Con{+h, +t}:
+      klines_app(t, ys, R.kline(st, h))
+
+def klines_ctx(+u: List<&2, R.Line>, +oc: Nat, +nc: Nat, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +ok: Nat, +nk: Nat, +ad: Nat, +rm: Nat, +ch: Bool) -> {R.klines(R.mk_ctx(u, oc, nc), Done{R.KSt{List.append(&2, R.Line, u, ra), List.append(&2, R.Line, u, rb), oc, nc, ok, nk, ad, rm, ch}}) == Done{R.KSt{ra, rb, Nat.add(List.length(&2, R.Line, u), oc), Nat.add(List.length(&2, R.Line, u), nc), Nat.add(List.length(&2, R.Line, u), ok), Nat.add(List.length(&2, R.Line, u), nk), ad, rm, ch}} : Result<&2, &2, Nat, R.KSt>}:
+  match u:
+    case Nil{}:
+      {==}
+    case Con{+h, +t}:
+      -M = Result<&2, &2, Nat, R.KSt>
+      +lu = List.length(&2, R.Line, t)
+      +eo = Equal.sym(Bool, Nat.is_eq(1n+oc, 1n+oc), True{}, nat_eq_refl(1n+oc))
+      +en = Equal.sym(Bool, Nat.is_eq(1n+nc, 1n+nc), True{}, nat_eq_refl(1n+nc))
+      +el = Equal.sym(Bool, R.line_eq(h, h), True{}, line_eq_refl(h))
+      +ih = klines_ctx(t, 1n+oc, 1n+nc, ra, rb, 1n+ok, 1n+nk, ad, rm, ch)
+      +s1 = Equal.cong(Nat, M, z => Done{R.KSt{ra, rb, z, Nat.add(lu, 1n+nc), Nat.add(lu, 1n+ok), Nat.add(lu, 1n+nk), ad, rm, ch}}, Nat.add(lu, 1n+oc), 1n+Nat.add(lu, oc), add_succ_r(lu, oc))
+      +s2 = Equal.cong(Nat, M, z => Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), z, Nat.add(lu, 1n+ok), Nat.add(lu, 1n+nk), ad, rm, ch}}, Nat.add(lu, 1n+nc), 1n+Nat.add(lu, nc), add_succ_r(lu, nc))
+      +s3 = Equal.cong(Nat, M, z => Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), z, Nat.add(lu, 1n+nk), ad, rm, ch}}, Nat.add(lu, 1n+ok), 1n+Nat.add(lu, ok), add_succ_r(lu, ok))
+      +s4 = Equal.cong(Nat, M, z => Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), 1n+Nat.add(lu, ok), z, ad, rm, ch}}, Nat.add(lu, 1n+nk), 1n+Nat.add(lu, nk), add_succ_r(lu, nk))
+      +rhs = Equal.trans(M, R.klines(R.mk_ctx(t, 1n+oc, 1n+nc), Done{R.KSt{List.append(&2, R.Line, t, ra), List.append(&2, R.Line, t, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}}), Done{R.KSt{ra, rb, Nat.add(lu, 1n+oc), Nat.add(lu, 1n+nc), Nat.add(lu, 1n+ok), Nat.add(lu, 1n+nk), ad, rm, ch}}, Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), 1n+Nat.add(lu, ok), 1n+Nat.add(lu, nk), ad, rm, ch}}, ih, Equal.trans(M, Done{R.KSt{ra, rb, Nat.add(lu, 1n+oc), Nat.add(lu, 1n+nc), Nat.add(lu, 1n+ok), Nat.add(lu, 1n+nk), ad, rm, ch}}, Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), Nat.add(lu, 1n+nc), Nat.add(lu, 1n+ok), Nat.add(lu, 1n+nk), ad, rm, ch}}, Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), 1n+Nat.add(lu, ok), 1n+Nat.add(lu, nk), ad, rm, ch}}, s1, Equal.trans(M, Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), Nat.add(lu, 1n+nc), Nat.add(lu, 1n+ok), Nat.add(lu, 1n+nk), ad, rm, ch}}, Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), Nat.add(lu, 1n+ok), Nat.add(lu, 1n+nk), ad, rm, ch}}, Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), 1n+Nat.add(lu, ok), 1n+Nat.add(lu, nk), ad, rm, ch}}, s2, Equal.trans(M, Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), Nat.add(lu, 1n+ok), Nat.add(lu, 1n+nk), ad, rm, ch}}, Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), 1n+Nat.add(lu, ok), Nat.add(lu, 1n+nk), ad, rm, ch}}, Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), 1n+Nat.add(lu, ok), 1n+Nat.add(lu, nk), ad, rm, ch}}, s3, s4))))
+      %eo : {R.klines(R.mk_ctx(t, 1n+oc, 1n+nc), R.guard(R.KSt, _, 7n, R.guard(R.KSt, Nat.is_eq(1n+nc, 1n+nc), 8n, R.guard(R.KSt, R.line_eq(h, h), 9n, R.guard(R.KSt, R.line_eq(h, h), 10n, Done{R.KSt{List.append(&2, R.Line, t, ra), List.append(&2, R.Line, t, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}}))))) == Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), 1n+Nat.add(lu, ok), 1n+Nat.add(lu, nk), ad, rm, ch}} : M}
+      %en : {R.klines(R.mk_ctx(t, 1n+oc, 1n+nc), R.guard(R.KSt, _, 8n, R.guard(R.KSt, R.line_eq(h, h), 9n, R.guard(R.KSt, R.line_eq(h, h), 10n, Done{R.KSt{List.append(&2, R.Line, t, ra), List.append(&2, R.Line, t, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}})))) == Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), 1n+Nat.add(lu, ok), 1n+Nat.add(lu, nk), ad, rm, ch}} : M}
+      %el : {R.klines(R.mk_ctx(t, 1n+oc, 1n+nc), R.guard(R.KSt, _, 9n, R.guard(R.KSt, _, 10n, Done{R.KSt{List.append(&2, R.Line, t, ra), List.append(&2, R.Line, t, rb), 1n+oc, 1n+nc, 1n+ok, 1n+nk, ad, rm, ch}}))) == Done{R.KSt{ra, rb, 1n+Nat.add(lu, oc), 1n+Nat.add(lu, nc), 1n+Nat.add(lu, ok), 1n+Nat.add(lu, nk), ad, rm, ch}} : M}
+      rhs
+
+def klines_rem(+x: List<&2, R.Line>, +oc: Nat, +nc: Nat, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +ok: Nat, +nk: Nat, +ad: Nat, +rm: Nat, +ch: Bool) -> {R.klines(R.mk_rem(x, oc), Done{R.KSt{List.append(&2, R.Line, x, ra), rb, oc, nc, ok, nk, ad, rm, ch}}) == Done{R.KSt{ra, rb, Nat.add(List.length(&2, R.Line, x), oc), nc, Nat.add(List.length(&2, R.Line, x), ok), nk, ad, Nat.add(List.length(&2, R.Line, x), rm), Bool.or(R.nonempty(R.Line, x), ch)}} : Result<&2, &2, Nat, R.KSt>}:
+  match x:
+    case Nil{}:
+      {==}
+    case Con{+h, +t}:
+      -M = Result<&2, &2, Nat, R.KSt>
+      +lt = List.length(&2, R.Line, t)
+      +eo = Equal.sym(Bool, Nat.is_eq(1n+oc, 1n+oc), True{}, nat_eq_refl(1n+oc))
+      +el = Equal.sym(Bool, R.line_eq(h, h), True{}, line_eq_refl(h))
+      +ih = klines_rem(t, 1n+oc, nc, ra, rb, 1n+ok, nk, ad, 1n+rm, True{})
+      +s1 = Equal.cong(Nat, M, z => Done{R.KSt{ra, rb, z, nc, Nat.add(lt, 1n+ok), nk, ad, Nat.add(lt, 1n+rm), Bool.or(R.nonempty(R.Line, t), True{})}}, Nat.add(lt, 1n+oc), 1n+Nat.add(lt, oc), add_succ_r(lt, oc))
+      +s2 = Equal.cong(Nat, M, z => Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, z, nk, ad, Nat.add(lt, 1n+rm), Bool.or(R.nonempty(R.Line, t), True{})}}, Nat.add(lt, 1n+ok), 1n+Nat.add(lt, ok), add_succ_r(lt, ok))
+      +s3 = Equal.cong(Nat, M, z => Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, 1n+Nat.add(lt, ok), nk, ad, z, Bool.or(R.nonempty(R.Line, t), True{})}}, Nat.add(lt, 1n+rm), 1n+Nat.add(lt, rm), add_succ_r(lt, rm))
+      +s4 = Equal.cong(Bool, M, z => Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, 1n+Nat.add(lt, ok), nk, ad, 1n+Nat.add(lt, rm), z}}, Bool.or(R.nonempty(R.Line, t), True{}), True{}, or_true_r(R.nonempty(R.Line, t)))
+      +rhs = Equal.trans(M, R.klines(R.mk_rem(t, 1n+oc), Done{R.KSt{List.append(&2, R.Line, t, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}}), Done{R.KSt{ra, rb, Nat.add(lt, 1n+oc), nc, Nat.add(lt, 1n+ok), nk, ad, Nat.add(lt, 1n+rm), Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, 1n+Nat.add(lt, ok), nk, ad, 1n+Nat.add(lt, rm), True{}}}, ih, Equal.trans(M, Done{R.KSt{ra, rb, Nat.add(lt, 1n+oc), nc, Nat.add(lt, 1n+ok), nk, ad, Nat.add(lt, 1n+rm), Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, Nat.add(lt, 1n+ok), nk, ad, Nat.add(lt, 1n+rm), Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, 1n+Nat.add(lt, ok), nk, ad, 1n+Nat.add(lt, rm), True{}}}, s1, Equal.trans(M, Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, Nat.add(lt, 1n+ok), nk, ad, Nat.add(lt, 1n+rm), Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, 1n+Nat.add(lt, ok), nk, ad, Nat.add(lt, 1n+rm), Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, 1n+Nat.add(lt, ok), nk, ad, 1n+Nat.add(lt, rm), True{}}}, s2, Equal.trans(M, Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, 1n+Nat.add(lt, ok), nk, ad, Nat.add(lt, 1n+rm), Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, 1n+Nat.add(lt, ok), nk, ad, 1n+Nat.add(lt, rm), Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, 1n+Nat.add(lt, ok), nk, ad, 1n+Nat.add(lt, rm), True{}}}, s3, s4))))
+      %eo : {R.klines(R.mk_rem(t, 1n+oc), R.guard(R.KSt, _, 7n, R.guard(R.KSt, R.line_eq(h, h), 9n, Done{R.KSt{List.append(&2, R.Line, t, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}}))) == Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, 1n+Nat.add(lt, ok), nk, ad, 1n+Nat.add(lt, rm), True{}}} : M}
+      %el : {R.klines(R.mk_rem(t, 1n+oc), R.guard(R.KSt, _, 9n, Done{R.KSt{List.append(&2, R.Line, t, ra), rb, 1n+oc, nc, 1n+ok, nk, ad, 1n+rm, True{}}})) == Done{R.KSt{ra, rb, 1n+Nat.add(lt, oc), nc, 1n+Nat.add(lt, ok), nk, ad, 1n+Nat.add(lt, rm), True{}}} : M}
+      rhs
+
+def klines_add(+y: List<&2, R.Line>, +oc: Nat, +nc: Nat, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +ok: Nat, +nk: Nat, +ad: Nat, +rm: Nat, +ch: Bool) -> {R.klines(R.mk_add(y, nc), Done{R.KSt{ra, List.append(&2, R.Line, y, rb), oc, nc, ok, nk, ad, rm, ch}}) == Done{R.KSt{ra, rb, oc, Nat.add(List.length(&2, R.Line, y), nc), ok, Nat.add(List.length(&2, R.Line, y), nk), Nat.add(List.length(&2, R.Line, y), ad), rm, Bool.or(R.nonempty(R.Line, y), ch)}} : Result<&2, &2, Nat, R.KSt>}:
+  match y:
+    case Nil{}:
+      {==}
+    case Con{+h, +t}:
+      -M = Result<&2, &2, Nat, R.KSt>
+      +lt = List.length(&2, R.Line, t)
+      +en = Equal.sym(Bool, Nat.is_eq(1n+nc, 1n+nc), True{}, nat_eq_refl(1n+nc))
+      +el = Equal.sym(Bool, R.line_eq(h, h), True{}, line_eq_refl(h))
+      +ih = klines_add(t, oc, 1n+nc, ra, rb, ok, 1n+nk, 1n+ad, rm, True{})
+      +s1 = Equal.cong(Nat, M, z => Done{R.KSt{ra, rb, oc, z, ok, Nat.add(lt, 1n+nk), Nat.add(lt, 1n+ad), rm, Bool.or(R.nonempty(R.Line, t), True{})}}, Nat.add(lt, 1n+nc), 1n+Nat.add(lt, nc), add_succ_r(lt, nc))
+      +s2 = Equal.cong(Nat, M, z => Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, z, Nat.add(lt, 1n+ad), rm, Bool.or(R.nonempty(R.Line, t), True{})}}, Nat.add(lt, 1n+nk), 1n+Nat.add(lt, nk), add_succ_r(lt, nk))
+      +s3 = Equal.cong(Nat, M, z => Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, 1n+Nat.add(lt, nk), z, rm, Bool.or(R.nonempty(R.Line, t), True{})}}, Nat.add(lt, 1n+ad), 1n+Nat.add(lt, ad), add_succ_r(lt, ad))
+      +s4 = Equal.cong(Bool, M, z => Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, 1n+Nat.add(lt, nk), 1n+Nat.add(lt, ad), rm, z}}, Bool.or(R.nonempty(R.Line, t), True{}), True{}, or_true_r(R.nonempty(R.Line, t)))
+      +rhs = Equal.trans(M, R.klines(R.mk_add(t, 1n+nc), Done{R.KSt{ra, List.append(&2, R.Line, t, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}}), Done{R.KSt{ra, rb, oc, Nat.add(lt, 1n+nc), ok, Nat.add(lt, 1n+nk), Nat.add(lt, 1n+ad), rm, Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, 1n+Nat.add(lt, nk), 1n+Nat.add(lt, ad), rm, True{}}}, ih, Equal.trans(M, Done{R.KSt{ra, rb, oc, Nat.add(lt, 1n+nc), ok, Nat.add(lt, 1n+nk), Nat.add(lt, 1n+ad), rm, Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, Nat.add(lt, 1n+nk), Nat.add(lt, 1n+ad), rm, Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, 1n+Nat.add(lt, nk), 1n+Nat.add(lt, ad), rm, True{}}}, s1, Equal.trans(M, Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, Nat.add(lt, 1n+nk), Nat.add(lt, 1n+ad), rm, Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, 1n+Nat.add(lt, nk), Nat.add(lt, 1n+ad), rm, Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, 1n+Nat.add(lt, nk), 1n+Nat.add(lt, ad), rm, True{}}}, s2, Equal.trans(M, Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, 1n+Nat.add(lt, nk), Nat.add(lt, 1n+ad), rm, Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, 1n+Nat.add(lt, nk), 1n+Nat.add(lt, ad), rm, Bool.or(R.nonempty(R.Line, t), True{})}}, Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, 1n+Nat.add(lt, nk), 1n+Nat.add(lt, ad), rm, True{}}}, s3, s4))))
+      %en : {R.klines(R.mk_add(t, 1n+nc), R.guard(R.KSt, _, 8n, R.guard(R.KSt, R.line_eq(h, h), 10n, Done{R.KSt{ra, List.append(&2, R.Line, t, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}}))) == Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, 1n+Nat.add(lt, nk), 1n+Nat.add(lt, ad), rm, True{}}} : M}
+      %el : {R.klines(R.mk_add(t, 1n+nc), R.guard(R.KSt, _, 10n, Done{R.KSt{ra, List.append(&2, R.Line, t, rb), oc, 1n+nc, ok, 1n+nk, 1n+ad, rm, True{}}})) == Done{R.KSt{ra, rb, oc, 1n+Nat.add(lt, nc), ok, 1n+Nat.add(lt, nk), 1n+Nat.add(lt, ad), rm, True{}}} : M}
+      rhs
+
+def or_comm(+a: Bool, +b: Bool) -> {Bool.or(a, b) == Bool.or(b, a) : Bool}:
+  match a b:
+    case False{} False{}:
+      {==}
+    case False{} True{}:
+      {==}
+    case True{} False{}:
+      {==}
+    case True{} True{}:
+      {==}
+
+def check_one_hunk_parts(+p1: List<&2, R.Line>, +p2: List<&2, R.Line>, +x: List<&2, R.Line>, +y: List<&2, R.Line>, +t2: List<&2, R.Line>, +t3: List<&2, R.Line>, +hne: {Bool.or(R.nonempty(R.Line, x), R.nonempty(R.Line, y)) == True{} : Bool}) -> {R.check_hunks(List.append(&2, R.Line, p1, List.append(&2, R.Line, p2, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3)))), List.append(&2, R.Line, p1, List.append(&2, R.Line, p2, List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3)))), [mk_one_hunk(p1, p2, x, y, t2)], List.length(&2, R.Line, y), List.length(&2, R.Line, x)) == Done{Unit{}} : Result<&2, &2, Nat, Unit>}:
+  -L = List<&2, R.Line>
+  -M = Result<&2, &2, Nat, R.KSt>
+  -U = Result<&2, &2, Nat, Unit>
+  +n1 = List.length(&2, R.Line, p1)
+  +lp = List.length(&2, R.Line, p2)
+  +lx = List.length(&2, R.Line, x)
+  +ly = List.length(&2, R.Line, y)
+  +lt = List.length(&2, R.Line, t2)
+  +np = Nat.add(lp, n1)
+  +c1 = R.mk_ctx(p2, n1, n1)
+  +c2 = R.mk_rem(x, np)
+  +c3 = R.mk_add(y, np)
+  +c4 = R.mk_ctx(t2, Nat.add(lx, np), Nat.add(ly, np))
+  +ls = List.append(&2, R.DLine, c1, List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)))
+  +ol = R.count_old(ls)
+  +nl = R.count_new(ls)
+  +ra0 = List.append(&2, R.Line, p2, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3)))
+  +rb0 = List.append(&2, R.Line, p2, List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3)))
+  +ok1 = Nat.add(lp, 0n)
+  +ok2 = Nat.add(lx, ok1)
+  +ok3 = Nat.add(lt, ok2)
+  +nk1 = Nat.add(lp, 0n)
+  +nk2 = Nat.add(ly, nk1)
+  +nk3 = Nat.add(lt, nk2)
+  +rm1 = Nat.add(lx, 0n)
+  +ad1 = Nat.add(ly, 0n)
+  +ch1 = Bool.or(R.nonempty(R.Line, x), False{})
+  +ch2 = Bool.or(R.nonempty(R.Line, y), ch1)
+  +st0: M = Done{R.KSt{ra0, rb0, n1, n1, 0n, 0n, 0n, 0n, False{}}}
+  +st1: M = Done{R.KSt{List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3)), List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3)), np, np, ok1, nk1, 0n, 0n, False{}}}
+  +st2: M = Done{R.KSt{List.append(&2, R.Line, t2, t3), List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3)), Nat.add(lx, np), np, ok2, nk1, 0n, rm1, ch1}}
+  +st3: M = Done{R.KSt{List.append(&2, R.Line, t2, t3), List.append(&2, R.Line, t2, t3), Nat.add(lx, np), Nat.add(ly, np), ok2, nk2, ad1, rm1, ch2}}
+  +st4: M = Done{R.KSt{t3, t3, Nat.add(lt, Nat.add(lx, np)), Nat.add(lt, Nat.add(ly, np)), ok3, nk3, ad1, rm1, ch2}}
+  +g1 = klines_app(c1, List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), st0)
+  +g2 = Equal.cong(M, M, z => R.klines(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), z), R.klines(c1, st0), st1, klines_ctx(p2, n1, n1, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3)), List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3)), 0n, 0n, 0n, 0n, False{}))
+  +g3 = klines_app(c2, List.append(&2, R.DLine, c3, c4), st1)
+  +g4 = Equal.cong(M, M, z => R.klines(List.append(&2, R.DLine, c3, c4), z), R.klines(c2, st1), st2, klines_rem(x, np, np, List.append(&2, R.Line, t2, t3), List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3)), ok1, nk1, 0n, 0n, False{}))
+  +g5 = klines_app(c3, c4, st2)
+  +g6 = Equal.cong(M, M, z => R.klines(c4, z), R.klines(c3, st2), st3, klines_add(y, Nat.add(lx, np), np, List.append(&2, R.Line, t2, t3), List.append(&2, R.Line, t2, t3), ok2, nk1, 0n, rm1, ch1))
+  +g7 = klines_ctx(t2, Nat.add(lx, np), Nat.add(ly, np), t3, t3, ok2, nk2, ad1, rm1, ch2)
+  +gall = Equal.trans(M, R.klines(ls, st0), R.klines(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), R.klines(c1, st0)), st4, g1, Equal.trans(M, R.klines(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), R.klines(c1, st0)), R.klines(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), st1), st4, g2, Equal.trans(M, R.klines(List.append(&2, R.DLine, c2, List.append(&2, R.DLine, c3, c4)), st1), R.klines(List.append(&2, R.DLine, c3, c4), R.klines(c2, st1)), st4, g3, Equal.trans(M, R.klines(List.append(&2, R.DLine, c3, c4), R.klines(c2, st1)), R.klines(List.append(&2, R.DLine, c3, c4), st2), st4, g4, Equal.trans(M, R.klines(List.append(&2, R.DLine, c3, c4), st2), R.klines(c4, R.klines(c3, st2)), st4, g5, Equal.trans(M, R.klines(c4, R.klines(c3, st2)), R.klines(c4, st3), st4, g6, g7))))))
+  +sfo = Equal.sym(Maybe<&2, Nat>, R.side_first(R.header_start(n1, ol), ol), Some{n1}, side_first_header(n1, ol))
+  +sfn = Equal.sym(Maybe<&2, Nat>, R.side_first(R.header_start(n1, nl), nl), Some{n1}, side_first_header(n1, nl))
+  +lt0 = Equal.sym(Bool, Nat.is_lt(n1, 0n), False{}, lt_zero(n1))
+  +sz = Equal.sym(Nat, Nat.sub(n1, 0n), n1, sub_zero(n1))
+  +eqn1 = Equal.sym(Bool, Nat.is_eq(n1, n1), True{}, nat_eq_refl(n1))
+  +spa = Equal.sym(Maybe<&2, R.LL>, R.split(n1, List.append(&2, R.Line, p1, ra0)), Some{R.LL{p1, ra0}}, split_append(p1, ra0))
+  +spb = Equal.sym(Maybe<&2, R.LL>, R.split(n1, List.append(&2, R.Line, p1, rb0)), Some{R.LL{p1, rb0}}, split_append(p1, rb0))
+  +ep1 = Equal.sym(Bool, R.lines_eq(p1, p1), True{}, lines_eq_refl(p1))
+  +gfin = Equal.sym(M, R.klines(ls, st0), st4, gall)
+  +eol = Equal.sym(Nat, ol, ok3, one_hunk_count_old(p2, x, y, t2, n1, np))
+  +enl = Equal.sym(Nat, nl, nk3, one_hunk_count_new(p2, x, y, t2, n1, np))
+  +eok = Equal.sym(Bool, Nat.is_eq(ok3, ok3), True{}, nat_eq_refl(ok3))
+  +enk = Equal.sym(Bool, Nat.is_eq(nk3, nk3), True{}, nat_eq_refl(nk3))
+  +ech_f = Equal.cong(Bool, Bool, z => Bool.or(R.nonempty(R.Line, y), z), ch1, R.nonempty(R.Line, x), or_false_r(R.nonempty(R.Line, x)))
+  +ech_c = or_comm(R.nonempty(R.Line, y), R.nonempty(R.Line, x))
+  +ech = Equal.sym(Bool, ch2, True{}, Equal.trans(Bool, ch2, Bool.or(R.nonempty(R.Line, y), R.nonempty(R.Line, x)), True{}, ech_f, Equal.trans(Bool, Bool.or(R.nonempty(R.Line, y), R.nonempty(R.Line, x)), Bool.or(R.nonempty(R.Line, x), R.nonempty(R.Line, y)), True{}, ech_c, hne)))
+  +et3 = Equal.sym(Bool, R.lines_eq(t3, t3), True{}, lines_eq_refl(t3))
+  +ead0 = Equal.sym(Nat, ad1, ly, add_zero_r(ly))
+  +erm0 = Equal.sym(Nat, rm1, lx, add_zero_r(lx))
+  +ead = Equal.sym(Bool, Nat.is_eq(ly, ly), True{}, nat_eq_refl(ly))
+  +erm = Equal.sym(Bool, Nat.is_eq(lx, lx), True{}, nat_eq_refl(lx))
+  %sfo : {R.kend(R.kfirst(_, R.side_first(R.header_start(n1, nl), nl), ol, nl, ls, List.append(&2, R.Line, p1, ra0), List.append(&2, R.Line, p1, rb0), 0n, 0n, 0n, 0n), ly, lx) == Done{Unit{}} : U}
+  %sfn : {R.kend(R.kfirst(Some{n1}, _, ol, nl, ls, List.append(&2, R.Line, p1, ra0), List.append(&2, R.Line, p1, rb0), 0n, 0n, 0n, 0n), ly, lx) == Done{Unit{}} : U}
+  %lt0 : {R.kend(R.guard(R.CSt, Bool.and(Bool.not(_), Bool.not(_)), 3n, R.guard(R.CSt, Nat.is_eq(Nat.sub(n1, 0n), Nat.sub(n1, 0n)), 4n, R.kgap(R.split(Nat.sub(n1, 0n), List.append(&2, R.Line, p1, ra0)), R.split(Nat.sub(n1, 0n), List.append(&2, R.Line, p1, rb0)), n1, n1, ol, nl, ls, 0n, 0n))), ly, lx) == Done{Unit{}} : U}
+  %sz : {R.kend(R.guard(R.CSt, Nat.is_eq(_, _), 4n, R.kgap(R.split(_, List.append(&2, R.Line, p1, ra0)), R.split(_, List.append(&2, R.Line, p1, rb0)), n1, n1, ol, nl, ls, 0n, 0n)), ly, lx) == Done{Unit{}} : U}
+  %eqn1 : {R.kend(R.guard(R.CSt, _, 4n, R.kgap(R.split(n1, List.append(&2, R.Line, p1, ra0)), R.split(n1, List.append(&2, R.Line, p1, rb0)), n1, n1, ol, nl, ls, 0n, 0n)), ly, lx) == Done{Unit{}} : U}
+  %spa : {R.kend(R.kgap(_, R.split(n1, List.append(&2, R.Line, p1, rb0)), n1, n1, ol, nl, ls, 0n, 0n), ly, lx) == Done{Unit{}} : U}
+  %spb : {R.kend(R.kgap(Some{R.LL{p1, ra0}}, _, n1, n1, ol, nl, ls, 0n, 0n), ly, lx) == Done{Unit{}} : U}
+  %ep1 : {R.kend(R.guard(R.CSt, _, 6n, R.khunk_end(R.klines(ls, st0), ol, nl)), ly, lx) == Done{Unit{}} : U}
+  %gfin : {R.kend(R.khunk_end(_, ol, nl), ly, lx) == Done{Unit{}} : U}
+  %eol : {R.kend(R.guard(R.CSt, Nat.is_eq(ok3, _), 11n, R.guard(R.CSt, Nat.is_eq(nk3, nl), 12n, R.guard(R.CSt, ch2, 13n, Done{R.CSt{t3, t3, Nat.add(lt, Nat.add(lx, np)), Nat.add(lt, Nat.add(ly, np)), ad1, rm1}}))), ly, lx) == Done{Unit{}} : U}
+  %eok : {R.kend(R.guard(R.CSt, _, 11n, R.guard(R.CSt, Nat.is_eq(nk3, nl), 12n, R.guard(R.CSt, ch2, 13n, Done{R.CSt{t3, t3, Nat.add(lt, Nat.add(lx, np)), Nat.add(lt, Nat.add(ly, np)), ad1, rm1}}))), ly, lx) == Done{Unit{}} : U}
+  %enl : {R.kend(R.guard(R.CSt, Nat.is_eq(nk3, _), 12n, R.guard(R.CSt, ch2, 13n, Done{R.CSt{t3, t3, Nat.add(lt, Nat.add(lx, np)), Nat.add(lt, Nat.add(ly, np)), ad1, rm1}})), ly, lx) == Done{Unit{}} : U}
+  %enk : {R.kend(R.guard(R.CSt, _, 12n, R.guard(R.CSt, ch2, 13n, Done{R.CSt{t3, t3, Nat.add(lt, Nat.add(lx, np)), Nat.add(lt, Nat.add(ly, np)), ad1, rm1}})), ly, lx) == Done{Unit{}} : U}
+  %ech : {R.kend(R.guard(R.CSt, _, 13n, Done{R.CSt{t3, t3, Nat.add(lt, Nat.add(lx, np)), Nat.add(lt, Nat.add(ly, np)), ad1, rm1}}), ly, lx) == Done{Unit{}} : U}
+  %et3 : {R.guard(Unit, _, 14n, R.guard(Unit, Bool.and(Nat.is_eq(ad1, ly), Nat.is_eq(rm1, lx)), 15n, Done{Unit{}})) == Done{Unit{}} : U}
+  %ead0 : {R.guard(Unit, Bool.and(Nat.is_eq(_, ly), Nat.is_eq(rm1, lx)), 15n, Done{Unit{}}) == Done{Unit{}} : U}
+  %erm0 : {R.guard(Unit, Bool.and(Nat.is_eq(ly, ly), Nat.is_eq(_, lx)), 15n, Done{Unit{}}) == Done{Unit{}} : U}
+  %ead : {R.guard(Unit, Bool.and(_, Nat.is_eq(lx, lx)), 15n, Done{Unit{}}) == Done{Unit{}} : U}
+  %erm : {R.guard(Unit, _, 15n, Done{Unit{}}) == Done{Unit{}} : U}
+  {==}
+
+def check_one_hunk(+p: List<&2, R.Line>, +x: List<&2, R.Line>, +y: List<&2, R.Line>, +s: List<&2, R.Line>, +ctx: Nat, +hne: {Bool.or(R.nonempty(R.Line, x), R.nonempty(R.Line, y)) == True{} : Bool}) -> {R.check_hunks(List.append(&2, R.Line, p, List.append(&2, R.Line, x, s)), List.append(&2, R.Line, p, List.append(&2, R.Line, y, s)), [R.one_hunk(p, x, y, s, ctx)], List.length(&2, R.Line, y), List.length(&2, R.Line, x)) == Done{Unit{}} : Result<&2, &2, Nat, Unit>}:
+  -L = List<&2, R.Line>
+  -U = Result<&2, &2, Nat, Unit>
+  +p1 = R.rev(List.drop(&2, R.Line, R.rev(p), ctx))
+  +p2 = R.rev(List.take(&2, R.Line, R.rev(p), ctx))
+  +t2 = List.take(&2, R.Line, s, ctx)
+  +t3 = List.drop(&2, R.Line, s, ctx)
+  +ep = p_split(p, ctx)
+  +es = take_drop_app(R.Line, s, ctx)
+  +ea = Equal.trans(L, List.append(&2, R.Line, p1, List.append(&2, R.Line, p2, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3)))), List.append(&2, R.Line, List.append(&2, R.Line, p1, p2), List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, x, s)), reassoc5_r(p1, p2, x, t2, t3), Equal.trans(L, List.append(&2, R.Line, List.append(&2, R.Line, p1, p2), List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, x, s)), Equal.cong(L, L, z => List.append(&2, R.Line, z, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p1, p2), p, ep), Equal.cong(L, L, z => List.append(&2, R.Line, p, List.append(&2, R.Line, x, z)), List.append(&2, R.Line, t2, t3), s, es)))
+  +eb = Equal.trans(L, List.append(&2, R.Line, p1, List.append(&2, R.Line, p2, List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3)))), List.append(&2, R.Line, List.append(&2, R.Line, p1, p2), List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, y, s)), reassoc5_r(p1, p2, y, t2, t3), Equal.trans(L, List.append(&2, R.Line, List.append(&2, R.Line, p1, p2), List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p, List.append(&2, R.Line, y, s)), Equal.cong(L, L, z => List.append(&2, R.Line, z, List.append(&2, R.Line, y, List.append(&2, R.Line, t2, t3))), List.append(&2, R.Line, p1, p2), p, ep), Equal.cong(L, L, z => List.append(&2, R.Line, p, List.append(&2, R.Line, y, z)), List.append(&2, R.Line, t2, t3), s, es)))
+  +core = check_one_hunk_parts(p1, p2, x, y, t2, t3, hne)
+  %ea : {R.check_hunks(_, List.append(&2, R.Line, p, List.append(&2, R.Line, y, s)), [R.one_hunk(p, x, y, s, ctx)], List.length(&2, R.Line, y), List.length(&2, R.Line, x)) == Done{Unit{}} : U}
+  %eb : {R.check_hunks(List.append(&2, R.Line, p1, List.append(&2, R.Line, p2, List.append(&2, R.Line, x, List.append(&2, R.Line, t2, t3)))), _, [R.one_hunk(p, x, y, s, ctx)], List.length(&2, R.Line, y), List.length(&2, R.Line, x)) == Done{Unit{}} : U}
+  core
+
+def witness3_mid(+sp: R.Pre3, +p: List<&2, R.Line>, +ra: List<&2, R.Line>, +rb: List<&2, R.Line>, +ctx: Nat, +hne: {R.lines_eq(List.append(&2, R.Line, p, ra), List.append(&2, R.Line, p, rb)) == False{} : Bool}, +ha: {R.rev(ra) == List.append(&2, R.Line, sp_pre(sp), sp_ra(sp)) : List<&2, R.Line>}, +hb: {R.rev(rb) == List.append(&2, R.Line, sp_pre(sp), sp_rb(sp)) : List<&2, R.Line>}) -> {Laws.check_diff(List.append(&2, R.Line, p, ra), List.append(&2, R.Line, p, rb), R.ref_diff.mid(sp, p, ctx)) == Done{Unit{}} : Result<&2, &2, Nat, Unit>}:
+  match sp:
+    case R.Pre3{+q, +xr, +yr}:
+      -L = List<&2, R.Line>
+      -U = Result<&2, &2, Nat, Unit>
+      +da = rev_strip_decomp(ra, q, xr, ha)
+      +db = rev_strip_decomp(rb, q, yr, hb)
+      +ea = Equal.sym(L, ra, List.append(&2, R.Line, R.rev(xr), R.rev(q)), da)
+      +eb = Equal.sym(L, rb, List.append(&2, R.Line, R.rev(yr), R.rev(q)), db)
+      +hf = lines_eq_false_mid(R.lines_eq(R.rev(xr), R.rev(yr)), p, q, ra, rb, xr, yr, {==}, hne, da, db)
+      %ea : {R.check_hunks(List.append(&2, R.Line, p, _), List.append(&2, R.Line, p, rb), [R.one_hunk(p, R.rev(xr), R.rev(yr), R.rev(q), ctx)], List.length(&2, R.Line, R.rev(yr)), List.length(&2, R.Line, R.rev(xr))) == Done{Unit{}} : U}
+      %eb : {R.check_hunks(List.append(&2, R.Line, p, List.append(&2, R.Line, R.rev(xr), R.rev(q))), List.append(&2, R.Line, p, _), [R.one_hunk(p, R.rev(xr), R.rev(yr), R.rev(q), ctx)], List.length(&2, R.Line, R.rev(yr)), List.length(&2, R.Line, R.rev(xr))) == Done{Unit{}} : U}
+      check_one_hunk(p, R.rev(xr), R.rev(yr), R.rev(q), ctx, not_both_nil(R.rev(xr), R.rev(yr), hf))
+
+def witness3_split(+sp: R.Pre3, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +ctx: Nat, +hne: {R.lines_eq(a, b) == False{} : Bool}, +ha: {a == List.append(&2, R.Line, sp_pre(sp), sp_ra(sp)) : List<&2, R.Line>}, +hb: {b == List.append(&2, R.Line, sp_pre(sp), sp_rb(sp)) : List<&2, R.Line>}) -> {Laws.check_diff(a, b, R.ref_diff.split(sp, ctx)) == Done{Unit{}} : Result<&2, &2, Nat, Unit>}:
+  match sp:
+    case R.Pre3{+p, +ra, +rb}:
+      -L = List<&2, R.Line>
+      -U = Result<&2, &2, Nat, Unit>
+      +ea = Equal.sym(L, a, List.append(&2, R.Line, p, ra), ha)
+      +eb = Equal.sym(L, b, List.append(&2, R.Line, p, rb), hb)
+      +hn1 = Equal.trans(Bool, R.lines_eq(List.append(&2, R.Line, p, ra), List.append(&2, R.Line, p, rb)), R.lines_eq(a, List.append(&2, R.Line, p, rb)), False{}, Equal.cong(L, Bool, z => R.lines_eq(z, List.append(&2, R.Line, p, rb)), List.append(&2, R.Line, p, ra), a, ea), Equal.trans(Bool, R.lines_eq(a, List.append(&2, R.Line, p, rb)), R.lines_eq(a, b), False{}, Equal.cong(L, Bool, z => R.lines_eq(a, z), List.append(&2, R.Line, p, rb), b, eb), hne))
+      +sr = strip_pre_eq(R.rev(ra), R.rev(rb))
+      -P = {R.rev(ra) == List.append(&2, R.Line, sp_pre(R.strip_pre(R.rev(ra), R.rev(rb))), sp_ra(R.strip_pre(R.rev(ra), R.rev(rb)))) : L}
+      -Q = {R.rev(rb) == List.append(&2, R.Line, sp_pre(R.strip_pre(R.rev(ra), R.rev(rb))), sp_rb(R.strip_pre(R.rev(ra), R.rev(rb)))) : L}
+      %ea : {Laws.check_diff(_, b, R.ref_diff.mid(R.strip_pre(R.rev(ra), R.rev(rb)), p, ctx)) == Done{Unit{}} : U}
+      %eb : {Laws.check_diff(List.append(&2, R.Line, p, ra), _, R.ref_diff.mid(R.strip_pre(R.rev(ra), R.rev(rb)), p, ctx)) == Done{Unit{}} : U}
+      witness3_mid(R.strip_pre(R.rev(ra), R.rev(rb)), p, ra, rb, ctx, hn1, fst(P, Q, sr), snd(P, Q, sr))
+
+def witness3_budget(+over: Bool, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +ctx: Nat, +hne: {R.lines_eq(a, b) == False{} : Bool}) -> {Laws.check_diff(a, b, R.ref_diff.budget(over, a, b, ctx)) == Done{Unit{}} : Result<&2, &2, Nat, Unit>}:
+  match over:
+    case True{}:
+      -L = List<&2, R.Line>
+      -U = Result<&2, &2, Nat, Unit>
+      +ea = append_nil(R.Line, a)
+      +eb = append_nil(R.Line, b)
+      %ea : {R.check_hunks(_, b, [R.one_hunk([], a, b, [], ctx)], List.length(&2, R.Line, b), List.length(&2, R.Line, a)) == Done{Unit{}} : U}
+      %eb : {R.check_hunks(List.append(&2, R.Line, a, []), _, [R.one_hunk([], a, b, [], ctx)], List.length(&2, R.Line, b), List.length(&2, R.Line, a)) == Done{Unit{}} : U}
+      check_one_hunk([], a, b, [], ctx, not_both_nil(a, b, hne))
+    case False{}:
+      -L = List<&2, R.Line>
+      +sp = strip_pre_eq(a, b)
+      -P = {a == List.append(&2, R.Line, sp_pre(R.strip_pre(a, b)), sp_ra(R.strip_pre(a, b))) : L}
+      -Q = {b == List.append(&2, R.Line, sp_pre(R.strip_pre(a, b)), sp_rb(R.strip_pre(a, b))) : L}
+      witness3_split(R.strip_pre(a, b), a, b, ctx, hne, fst(P, Q, sp), snd(P, Q, sp))
+
+def witness3_eq(+same: Bool, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +ctx: Nat, +max_work: Nat, +hs: {R.lines_eq(a, b) == same : Bool}) -> {Laws.check_diff(a, b, R.ref_diff.eq(same, a, b, ctx, max_work)) == Done{Unit{}} : Result<&2, &2, Nat, Unit>}:
+  match same:
+    case True{}:
+      -U = Result<&2, &2, Nat, Unit>
+      +e = Equal.sym(Bool, R.lines_eq(a, b), True{}, hs)
+      %e : {R.guard(Unit, _, 14n, Done{Unit{}}) == Done{Unit{}} : U}
+      {==}
+    case False{}:
+      witness3_budget(Nat.is_gt(Nat.add(List.length(&2, R.Line, a), List.length(&2, R.Line, b)), max_work), a, b, ctx, hs)
+
+def Laws.law3_ref_diff_witness(a, b, ctx, max_work):
+  witness3_eq(R.lines_eq(a, b), a, b, ctx, max_work, {==})
