@@ -60,14 +60,14 @@ Across 5 areas and the 3 CI models, F1 proved **19 universal Bend laws** (kernel
 | D4 | D | G3 / U4 (same-content refresh false refusal) | Bend `refute_g3`, `refute_u4`: disproved | **confirmed** (`tasks/024` finding 1) | drop as invariant (policy choice) |
 | D5 | D | U1 `undo_restores_exactly_the_recorded_refs` | Bend `refute_u1`: disproved | **confirmed** (decoded malformed row) | invariant → Bend (`UndoEntry` wf) |
 | E1 | E | E-D1 `diff_same_is_empty` (Law 2) | Bend `refute_d1`: disproved | **confirmed** | invariant → Bend |
-| E2 | E | E-D2b `diff_apply_checks_context` | Bend `refute_d2b`: disproved | **confirmed** | invariant → Bend |
+| E2 | E | E-D2b `diff_apply_checks_context` | Bend `refute_d2b`: disproved | **confirmed** | spec question (F2) + invariant → Bend |
 | E3 | E | E-D2 / E-D3 (Laws 1 & 3, whitespace/blank) | Bend `refute_d2`, `refute_d3`: disproved | **confirmed** (Rust + `git apply --check`) | invariant → Bend (exact precondition) |
 | E4 | E | E-P3 `patch_stage_selection_is_exact` | Bend `refute_p3`: disproved | **confirmed** | invariant → Bend |
 | E5 | E | E-P4 `patch_discard_changes_only_selected` (Law 7) | Bend `refute_p4`: disproved | **confirmed** | spec/policy decision + invariant → Bend |
 | E6 | E | E-G3 `place_clears_placed_commit` (self-parent) | Bend `refute_g3`: disproved | **confirmed** | invariant → Bend (acyclic precondition) |
-| E7 | E | E-G8 `place_outs_have_no_duplicate_columns` | Bend `refute_g8`: disproved | **confirmed** | policy / minor invariant → Bend |
+| E7 | E | E-G8 `place_outs_have_no_duplicate_columns` | Bend `refute_g8`: disproved | **confirmed** | invariant → Bend (distinct-parents precondition) |
 | E8 | E | E-G9 `layout_walk_valid_unconditional` (Law 14) | Bend `refute_g9_*`: disproved | **confirmed** | drop unconditional (keep step laws) |
-| M2-1 | Model 2 | `forcePushLeasesOnTheReviewedValue` (Law 10) | Code audit of Model 2 | confirmed by reading (`step.rs`, `sync_view.rs`) | policy → Quint (pin lease in `confirm_force`) |
+| M2-1 | Model 2 | `forcePushLeasesOnTheReviewedValue` (Model 2 vs Law 10) | Code audit of Model 2 | confirmed by reading (`step.rs`, `sync_view.rs`) | policy → Quint (Model 2 / PRD alignment) |
 
 ---
 
@@ -336,13 +336,13 @@ Source details & proofs: `specs/bend/explore/e-data/FINDINGS.md`, `diff.bend`, `
 - **Proposed classification:** invariant → Bend (PRD Law 2; trivial short-circuit `if a == b` fix).
 
 #### E2. `TextDiff::apply` never verifies `Context` lines against the base text
-- **Law / invariant:** E-D2b `diff_apply_checks_context` (`apply.rs:11` doc: `ApplyError::Mismatch` when a context or removed line does not match).
+- **Law / invariant:** E-D2b `diff_apply_checks_context` (`apply.rs:11` `ApplyError::Mismatch` doc says "A context or removed line is not where the diff says it is", whereas `apply.rs:20-21` on `apply()` itself says only "Removed lines are checked against `a` byte for byte").
 - **Tool & status:** Bend (`refute_d2b`): disproved.
 - **Counterexample (code terms):** `apply` only compares `actual` when `line.kind == LineKind::Removed`; `Context` lines copy `actual` verbatim without comparing text/EOL. A pure-addition diff applies cleanly to completely unrelated text of the same line count.
-- **Rust:** `crates/diff/src/apply.rs:11`, `:54`–`:65`.
+- **Rust:** `crates/diff/src/apply.rs:11`, `:20`–`:21`, `:54`–`:65`.
 - **Replay:** **confirmed** (`d.apply("WRONG1\nb\nWRONG2\n") == Ok("WRONG1\nX\nWRONG2\n")`; pure-add diff applies to `"FOO\nBAR\n"`).
-- **User impact:** Low today (test/validation helper), but breaks documented safety if reused in-memory.
-- **Proposed classification:** invariant → Bend (soundness of `TextDiff::apply` on exact diffs).
+- **User impact:** Low today (test/validation helper); reflects a comment inconsistency between `:11` and `:20-21` rather than a confirmed user-facing bug.
+- **Proposed classification:** spec question for F2 (either tighten the `:11` doc comment or check context lines on exact diffs) + invariant → Bend once decided.
 
 #### E3. `Whitespace::IgnoreChange` / `IgnoreAll` equate `Eol::None` with `Eol::Lf`, breaking Laws 1 & 3 and emitting patches `git apply` rejects
 - **Law / invariant:** E-D2 `diff_apply_roundtrip` (Law 1) and E-D3 `hunk_context_matches_both_sides` (Law 3).
@@ -362,14 +362,14 @@ Source details & proofs: `specs/bend/explore/e-data/FINDINGS.md`, `diff.bend`, `
 - **User impact:** Medium — staging a newly appended line on a file without a trailing newline after editing the last line silently drops the original last line.
 - **Proposed classification:** invariant → Bend (bug in `widen(Stage)`: synthesize `+b\n` or reject rather than deleting unselected line).
 
-#### E5. `build_patch(Discard)` widens across unselected added lines, violating literal PRD Law 7
-- **Law / invariant:** E-P4 `patch_discard_changes_only_selected` (PRD Law 7; holds without `Removed` `Eol::None`, E-P5 proved `--verdict`; EOF well-formedness E-P6 proved `--verdict`).
+#### E5. `build_patch(Discard)` widens across unselected added lines, diverging from literal PRD Law 7
+- **Law / invariant:** E-P4 `patch_discard_changes_only_selected` (PRD Law 7: "Discarding a selection changes only the selected lines"; holds without `Removed` `Eol::None`, E-P5 proved `--verdict`; EOF well-formedness E-P6 proved `--verdict`).
 - **Tool & status:** Bend (`refute_p4`): disproved.
-- **Counterexample (code terms):** `old = "a\nb"` (`Eol::None`), `new = "a\nc\nb\n"`. User discards only `-b`. `widen(Discard)` selects every `Added` line after `at` (`+c\n` and `+b\n`), discarding unselected `c\n` even though `"a\nc\nb"` is valid. Even when no valid un-widened text exists (`"a\nb\nc\n"`), widening silently discards unselected lines without updating `app/src/discard.rs`'s confirmation count.
+- **Counterexample (code terms):** `old = "a\nb"` (`Eol::None`), `new = "a\nc\nb\n"`. User discards only `-b`. At the line level, keeping `b` without a trailing newline while keeping unselected `+c\n` and `+b\n` has no well-formed result (even keeping `c\n` before unterminated `b` would still drop unselected `+b\n`). `widen(Discard)` resolves this by selecting every `Added` line after `at` (`+c\n` and `+b\n`), discarding both unselected lines without reflecting the widened count in `app/src/discard.rs`'s confirmation prompt.
 - **Rust:** `crates/diff/src/patch.rs:255`–`:261`; `docs/spec/diff-engine.md:79`.
 - **Replay:** **confirmed** (emitted `-c\n-b\n+b\n\ No newline at end of file\n`).
-- **User impact:** Medium — discarding one removed EOF line can silently discard other added lines in the block.
-- **Proposed classification:** spec/policy decision (F2) + invariant → Bend (align PRD Law 7 with documented widening and report widened lines in UI, or refuse unwidenable selections).
+- **User impact:** Medium — discarding one removed EOF line also discards all trailing added lines in the block. The core discrepancy is between PRD Law 7's literal wording and the widening documented in `docs/spec/diff-engine.md:79`.
+- **Proposed classification:** spec/policy decision (F2) + invariant → Bend: aligning PRD Law 7 with documented EOF widening requires explicit user approval and a `docs/DECISIONS.md` entry (per change control); alternatively, refuse unwidenable selections or surface widened lines in the confirmation UI.
 
 #### E6. `Layout::place` leaves a lane waiting for `c.id` on a self-parent commit
 - **Law / invariant:** E-G3 `place_clears_placed_commit` (holds for acyclic commits: E-G3b proved `--verdict`).
@@ -387,7 +387,7 @@ Source details & proofs: `specs/bend/explore/e-data/FINDINGS.md`, `diff.bend`, `
 - **Rust:** `crates/graph/src/layout.rs:155`–`:188`; `crates/shell/src/history.rs:197`, `:288`.
 - **Replay:** **confirmed** (`merge=true`, two identical edges to column 0).
 - **User impact:** Rare (historical git commits with duplicate `parent` headers); visual artifact only — lane invariants E-G1/G2/G4/G5/G6 still hold.
-- **Proposed classification:** policy / minor invariant → Bend (deduplicate parents at `Layout::place` or `history.rs`, or accept explicitly).
+- **Proposed classification:** invariant → Bend (add distinct-parents precondition or deduplicate parents at the `Layout::place` / `history.rs` boundary).
 
 #### E8. `Layout` relies on an unchecked caller contract for topological order and unique commit IDs (Law 14)
 - **Law / invariant:** E-G9 `layout_walk_valid_unconditional` (PRD Law 14).
@@ -402,14 +402,14 @@ Source details & proofs: `specs/bend/explore/e-data/FINDINGS.md`, `diff.bend`, `
 
 ### Model 2 Audit (`specs/quint/fetch_vs_local.qnt`)
 
-#### M2-1. `confirm_force` does not pin the reviewed remote OID across an outside fetch (Law 10)
-- **Law / invariant:** `forcePushLeasesOnTheReviewedValue` — a force push leases against the remote value the user reviewed (Law 10).
+#### M2-1. Mismatch between Model 2's `reviewed` lease invariant and PRD Law 10 / `confirm_force`
+- **Law / invariant:** `forcePushLeasesOnTheReviewedValue` in `specs/quint/fetch_vs_local.qnt` (which leases against the earlier `reviewed` value) vs PRD Law 10 (`docs/PRD.md:267`: "`--force-with-lease` against the last fetched remote value").
 - **Tool & status:** Code audit of `specs/quint/fetch_vs_local.qnt` against `core`/`shell`/`app` (not yet modelled in `explore/`).
-- **Counterexample (code terms):** Push is rejected (`Notice::PushRejected`), and the user clicks "Force push…" (`SyncStrip::confirm_force = true`, seeing `refs/remotes/origin/main = R0`). An outside `git fetch` updates `refs/remotes/origin/main` to `R1`, and the watcher delivers `StateRead`. `apply_read` (`step.rs:603-623`) updates `state.snapshot` without clearing `state.notice`, so `SyncStrip::session_changed` (`sync_view.rs:348-352`) keeps `confirm_force = true`. When the user clicks `"force-yes"`, `plan.push(true)` sends `Event::PushRequested { to, force_with_lease: true, set_upstream }` with no expected OID, and `request_push` (`step.rs:1707-1715`) silently constructs `Lease` from `R1` instead of `R0`. (By contrast, reflog reset explicitly binds its confirmation to the seen HEAD/index — `DECISIONS 2026-11-23`.)
+- **Counterexample (code terms):** The code **satisfies PRD Law 10 as written** (`request_push` at `step.rs:1707-1715` takes the last fetched tracking ref from `disk.refs.refs.get(&tracking)`). However, `fetch_vs_local.qnt` enforces a stricter `reviewed` variable separated from `tracking`. In the app, `SyncStrip::confirm_force` (`sync_view.rs:446-461`) shows the remote branch name (not its commit id) and stays open across watcher `StateRead` updates (`apply_read` never clears `Notice::PushRejected`), and `PushRequested` carries `force_with_lease: bool` rather than an expected OID. Thus an outside `git fetch` + watcher refresh while `confirm_force` is open updates `tracking` and `request_push` leases against the newly fetched value rather than the value present when the rejection occurred.
 - **Rust:** `crates/core/src/event.rs` (`PushRequested`), `crates/core/src/step.rs:603`–`:623` (`apply_read`), `:1699`–`:1728` (`request_push`), `crates/app/src/sync_view.rs:348`–`:352`, `:446`–`:461`.
-- **Replay:** confirmed by reading (`crates/app` not run on headless Linux; `apply_read` + `request_push` behavior verified directly in `step.rs`).
-- **User impact:** If an outside tool (or future background fetch) fetches while the user is reading the force-push confirmation banner, clicking "Force push" overwrites commits the user never saw.
-- **Proposed classification:** policy → Quint (carry expected OID on `PushRequested` or reset `confirm_force` when the tracking ref changes).
+- **Replay:** confirmed by reading (`crates/app` not run on headless Linux; `apply_read` + `request_push` verified directly in `step.rs`).
+- **User impact:** Low/moderate: if an outside tool (or a future automatic background fetch) updates the remote-tracking ref while `confirm_force` is open, force push uses the new fetched value. Note that tightening PRD Law 10 to match Model 2's stricter "reviewed value" wording would require change control (user approval + `docs/DECISIONS.md` entry).
+- **Proposed classification:** policy → Quint (decide in F2 whether to align Model 2 to PRD Law 10 or tighten `confirm_force` / `PushRequested` and PRD Law 10 via change control).
 
 ---
 
@@ -431,7 +431,7 @@ None of the three CI models had its `sync:` advanced because none matches the co
 
 - **Bend (`--verdict` kernel-verified via Lean `4.34.0`, 19 universal proofs):**
   - **Area D (6 proved):** `G1` guard accepts only when lock free + HEAD & index id match; `G2c` / `U2c` default-checksum guard and undo never accept over real index changes; `G4` `IndexLock::acquire` decides identically to `check`; `W1n` first-attempt whole-file stage never overwrites another process's change; `U3b` `restore_index_bytes` is exact.
-  - **Area E (13 proved):** `E-D1b` Law 2 holds within `max_work`; `E-P1` patch header lengths match body counts; `E-P2` `-`-before-`+` run sort preserves semantics; `E-P5` selection → patch is exact for all directions when no `Removed` line has `Eol::None`; `E-P6` `widen` keeps single-change EOF hunks well-formed; `E-P7` `header_start` and multi-hunk delta track emitted lines; `E-G1`, `E-G2`, `E-G3b`, `E-G4`, `E-G5`, `E-G6`, `E-G7` all core graph lane invariants, checkpoint replay equivalence, and paging associativity hold universally.
+  - **Area E (13 proved — 11 substantive + 2 structural sanity checks):** `E-D1b` Law 2 holds within `max_work` *for the prefix/suffix abstraction in `diff.bend`* (full Myers/Histogram/unique-line-filtering equivalence remains with proptest until F3); `E-P1` *(structural sanity check)* patch header lengths match body counts; `E-P2` `-`-before-`+` run sort preserves semantics; `E-P5` selection → patch is exact for all directions when no `Removed` line has `Eol::None`; `E-P6` `widen` keeps single-change EOF hunks well-formed; `E-P7` `header_start` and multi-hunk delta track emitted lines; `E-G1`, `E-G2`, `E-G3b`, `E-G4`, `E-G5`, `E-G6` core graph lane invariants and checkpoint replay equivalence hold universally; `E-G7` *(structural sanity check)* paging fold associativity.
 - **Quint (held within explored bounds):**
   - **Area A:** `noWriteUnderForeignLock` (Law 12, except via A7's foreign-lock rename) and `retryAtMostOnce` (20 000 × 30 sim; 5-step verify); `runningMatches` (10 000 × 30 sim; 5-step verify).
   - **Area B:** `nothingRunsAfterOutcome` (`cancel_updated.qnt`, proved within bound 14); `law11PhaseIsDisk`, `pausedOnlyIfDiskPaused`, `runningHasOp`, `readingHasRead`, `queuedHasRequest`, `abortNotLost` (`rebase_flow.qnt`, held across all 4 starts at 2 000 × 30).
@@ -470,6 +470,12 @@ Because F1 ran on a headless Linux VPS, the following items require Windows veri
   - Verdict: **minor issues only (no blockers)** — all 3 minor items fixed (`C1` narrowed to `policy → Quint` only to keep the Bend ↔ Quint boundary clean; `d-decisions/FINDINGS.md` corrected from "14 laws" to "13 laws" and updated with the completed Lean `4.34.0` `--verdict` recheck; `c-notices/notices.qnt` aligned to `sync: unconfirmed` and `runningMatches` sim count fixed to `10 000 × 30`).
   - Fidelity spot-checks across `core`, `shell`, and `app` confirmed atomic step splits match code, zero forbidden Bend constructs or weakened laws, and keeping `sync: unconfirmed` on CI Models 1–3 is justified.
   - Note for F2/F4: `A7`, `B-C1/B-C4`, `B-C2`, and `B-R1` have both a one-step decision (Bend) and an interleaving/policy surface (Quint) and should receive explicit entries in the "Bend ↔ Quint map" (`docs/spec/verification.md`).
-- **Area E & Model 2 audit (authored by Gemini 4 Neon `high` during the Claude 5-hour rate limit):**
-  - Re-verified by the orchestrator: BendTT `--verdict` (`ALL PROOFS CHECK` on all 13 proved laws + 10 `refute_*` facts), zero forbidden constructs, and direct Rust source checks on `lib.rs`, `apply.rs`, `patch.rs`, `layout.rs`, `step.rs`, `sync_view.rs`. Cross-family review by Claude Opus 5.5 was unavailable while Claude quota was exhausted (resets 15:40 Asia/Jakarta); can be run in F1 review if desired.
+- **Area E & Model 2 audit (read-only cross-model review by Claude Opus 5.5 `medium`, different family from Gemini 4 Neon author of Area E & consolidation):**
+  - Verdict: **minor issues only (no blockers)** — E1–E8 confirmed as real Rust behaviors, zero forbidden Bend constructs, zero weakened laws. All 6 review items addressed:
+    1. `M2-1` reframed accurately as a mismatch between Model 2's stricter `reviewed` invariant and PRD Law 10 (`docs/PRD.md:267` specifies "last fetched remote value", which `request_push` satisfies; tightening PRD Law 10 requires change control).
+    2. `E-D1b` qualified as holding for `diff.bend`'s prefix/suffix abstraction within `max_work` (full Myers/Histogram guarantee stays with proptest).
+    3. `E5` counterexample corrected (no valid un-widened line-level result exists; real issue is PRD Law 7 vs `diff-engine.md:79` widening, requiring user approval + `DECISIONS.md` entry if Law 7 is reworded).
+    4. `E2` marked as a spec question for F2 due to the doc inconsistency between `apply.rs:11` and `apply.rs:20-21`.
+    5. `E7` classification made crisp (`invariant → Bend`, distinct-parents precondition).
+    6. `E-P1` and `E-G7` labelled as structural sanity checks (11 of 13 Area E proofs are substantive).
 
