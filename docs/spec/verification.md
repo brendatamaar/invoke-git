@@ -36,7 +36,7 @@ Crate names such as `crates/harness` appear only as names or paths, never as a v
 
 ## Laws mapped to tests
 
-Each of the PRD's 14 laws has exactly one owning test; a law is done when its test runs in CI and has caught at least one planted bug.
+Each of the PRD's 15 laws has exactly one owning test (or a `Pending` placeholder naming its target phase); a law is done when its test runs in CI and has caught at least one planted bug.
 
 | Law | Property | Test kind | Module |
 | --- | --- | --- | --- |
@@ -54,45 +54,54 @@ Each of the PRD's 14 laws has exactly one owning test; a law is done when its te
 | 12 | No write while another process holds `index.lock` | integration test + Quint model | shell |
 | 13 | Cancel leaves repo unchanged or resumable | integration test, cancel at random points | shell |
 | 14 | Every commit placed once, edges point down | proptest, random DAGs | graph |
+| 15 | Partial staging changes only selected lines in the index, never deleting unselected lines | pending (F4): Bend proof + conformance + twin git | diff + core + shell |
 
 "Caught a planted bug" means: break the code on purpose (for example drop the end-of-file marker in patch building) and confirm the test fails. This proves each test can fail. The owning tests are registered in `crates/harness/src/laws.rs` and checked by `cargo test -p harness --test laws_registry`.
 
 ## Reference per law
 
-What each law is checked against (`specs/BRIEF.md`, "Acuan"): a Bend reference for data functions and decisions, the git oracle (twin) for concrete repo contents, and the Quint models through trace validation for ordering and policy. "Now" is the state at F0; "target" is reached in the phase named.
+What each law is checked against (`specs/BRIEF.md`, "Acuan"): a Bend reference for data functions and decisions, the git oracle (twin) for concrete repo contents, and the Quint models through trace validation for ordering and policy. "Now" is the state after F2 (classification in `specs/CLASSIFICATION.md`); "target" is reached in the phase named.
 
 | Law | Now | Target |
 | --- | --- | --- |
-| Law 1 | proptest on `diff::diff_text` and `diff::build_patch` (`crates/diff/tests/laws.rs`) | Bend proof + function-level conformance against the Bend reference (F3); the direct proptest is removed once its replacement has been seen to fail |
-| Law 2 | proptest on `diff::diff_text` | as law 1 (F3) |
-| Law 3 | proptest on hunk building (`crates/diff/src/hunks.rs`) | as law 1 (F3) |
-| Law 4 | twin git oracle in the sequence-level conformance test | twin git oracle (contents) + Bend reference for the stage decision (F4) |
-| Law 5 | twin git oracle | twin git oracle + Bend reference for the stage decision (F4) |
-| Law 6 | twin git oracle | twin git oracle + Bend reference for the stage/unstage decision (F4) |
-| Law 7 | proptest on `diff::build_patch` (diff side) + real git (`crates/shell/tests/discard.rs`) + twin | diff side: Bend proof + function-level conformance (F3); shell side: twin git oracle |
-| Law 8 | twin git oracle + hand-written undo model in `crates/harness/src/world.rs` | twin git oracle for contents; Bend reference for "undo allowed or refused" replaces the hand-written undo model (F4) |
-| Law 9 | twin git oracle | twin git oracle + Bend reference for which refs an operation may move (F4) |
-| Law 10 | unit test on push argument building (`crates/shell/src/git.rs`) + integration test with a local bare remote; Model 2 simulated | Bend reference for the lease decision (F4); Model 2 through trace validation (F5) |
-| Law 11 | fresh read from disk compared with the app's `RepoState` after every step | same, plus Model 1 through trace validation (F5) and model-to-code replay (F6) |
-| Law 12 | integration test + Model 1 simulated | Bend reference for the write-accept decision (`shell::precondition::check`) (F4); Model 1 through trace validation (F5) and replay of rare interleavings (F6) |
-| Law 13 | integration test (`crates/shell/tests/runner.rs`) + Model 3 simulated | Model 3 through trace validation (F5) and replay (F6) |
-| Law 14 | proptest on random DAGs (`crates/graph`) | Bend proof of the lane placement step + function-level conformance (F3); the direct proptest is removed once its replacement has been seen to fail |
+| Law 1 | proptest on `diff::diff_text` and `diff::build_patch` (`crates/diff/tests/laws.rs`) | Bend proof (`R28`, `R29`: exact diff, explicit `InputTooLarge`, `apply` checks `Context`) + function-level conformance against the Bend reference (F3; after P19); direct proptest removed once replacement has failed on a planted bug |
+| Law 2 | proptest on `diff::diff_text` | Bend proof (`R27`: including `2 * len(a) > max_work`, after P19) + function-level conformance (F3); direct proptest removed once replacement has failed on a planted bug |
+| Law 3 | proptest on hunk building (`crates/diff/src/hunks.rs`) | Bend proof (`R28`, `R29`: exact diff + `build_patch` rejects non-exact diffs, after P19) + function-level conformance (F3) |
+| Law 4 | twin git oracle in the sequence-level conformance test | twin git oracle (contents) + Bend reference for the write guard (`R01`, `R02`) and staging patch (`R30`) (F4) |
+| Law 5 | twin git oracle | twin git oracle + Bend reference for the write guard (`R01`, `R02`) and staging patch (`R30`) (F4) |
+| Law 6 | twin git oracle | twin git oracle + Bend reference for the write guard (`R01`, `R02`) and stage/unstage patch (`R30`, `R31`) (F4) |
+| Law 7 | proptest on `diff::build_patch` (diff side) + real git (`crates/shell/tests/discard.rs`) + twin | Kept literal (`R31`, F2 decision: reject unwidenable `Eol::None` discard, after P19); diff side: Bend proof + function-level conformance (F3); shell side: twin git oracle |
+| Law 8 | twin git oracle + hand-written undo model in `crates/harness/src/world.rs` | twin git oracle for contents; Bend reference for `undo::plan`, `UndoEntry` decode (`R03`, `R02`), and `finish_undo` (`R04`) replaces the hand-written undo model (F4; after P15a, P16, P18) |
+| Law 9 | twin git oracle | twin git oracle + Bend reference for conflict/rebase operation-origin check (`R05`: `conflict::check_operation` / `rebase::check`) (F4; after P17) |
+| Law 10 | unit test on push argument building (`crates/shell/src/git.rs`) + integration test with a local bare remote; Model 2 simulated | Kept as "last fetched remote value" (F2 decision); Bend reference for the lease decision (`R06`: `request_push` + `GitArgs::Push`) (F4); Model 2 (`R07`, aligned to PRD) through trace validation (F5) |
+| Law 11 | fresh read from disk compared with the app's `RepoState` after every step | Same (remains a PRD law, verified in Quint as an interleaving property `R08`), plus Model 1 / `rebase_flow` through trace validation (F5) and model-to-code replay (F6) |
+| Law 12 | integration test + Model 1 simulated | Bend reference for the write-accept decision (`R01`, `R02`: `shell::precondition::check` + `index_id`) (F4; after P15a); Quint interleaving (`R09`, `R12`, `R13`) through trace validation (F5) and replay of rare interleavings (F6) |
+| Law 13 | integration test (`crates/shell/tests/runner.rs`) + Model 3 simulated | Bend reference for coarse non-killable request decision (`R10`: `may_kill`) and undo retention (`R04`: `finish_undo`) (F4; after P16); Model 3 (`cancel_updated`, `R11`: lost-race completion reports `Succeeded`) through trace validation (F5) and replay (F6) |
+| Law 14 | proptest on random DAGs (`crates/graph`) | Bend proof of the single-step lane placement & checkpoint invariants (`R32`, under acyclic/topological caller contract) + function-level conformance (F3); direct proptest removed once replacement has failed on a planted bug |
+| Law 15 | pending (`F4`) in `crates/harness/src/laws.rs`; exploratory Bend law `E-P3` in `specs/bend/explore/e-data/` | Bend proof (`R30`: `widen(Stage)` / `build_hunk_patch`, after P19) + function-level conformance (F3) + decision/twin conformance owner (F4) |
 
 **Bend targets** (the functions where a bug corrupts data; before F0 they were planned as bounded proofs):
 
 | Function | Property | Phase |
 | --- | --- | --- |
-| Hunk header recount (`crates/diff/src/patch.rs`, `build_patch`) | Header lengths always equal the counted `+`, `-` and context lines | F3 |
-| Selection → patch rewrite (`crates/diff/src/patch.rs`, `build_patch`) | Output patch applied to the source gives exactly the selected change | F3 |
-| End-of-file marker handling (`Eol` in `crates/diff/src/model.rs`) | `Eol::None` survives stage, unstage and discard | F3 |
-| Lane placement step (`crates/graph/src/layout.rs`, `place`) | No lane holds two commits; every parent of a placed commit stays waited for by at least one lane until it is placed | F3 |
+| Hunk header recount (`crates/diff/src/patch.rs`, `build_patch`) | Header lengths always equal the counted `+`, `-` and context lines (`R30`) | F3 |
+| Selection → patch rewrite (`crates/diff/src/patch.rs`, `build_patch`) | Output patch applied to the source gives exactly the selected change (`R30`, `R31`, Laws 7 & 15) | F3 |
+| End-of-file marker handling (`Eol` in `crates/diff/src/model.rs`) | `Eol::None` survives stage, unstage and discard without deleting unselected lines (`R30`, `R31`) | F3 |
+| Exact diff, `InputTooLarge` & `TextDiff::apply` (`crates/diff/src/{lib,hunks,apply,patch}.rs`) | `diff(a, a)` empty past `max_work` (`R27`), explicit `InputTooLarge` & `build_patch` exact precondition (`R28`), `apply` checks `Context` (`R29`) | F3 |
+| Lane placement step (`crates/graph/src/layout.rs`, `place`, `apply`) | No lane holds two commits; every parent of a placed commit stays waited for until placed; checkpoint replay matches (`R32`, Law 14) | F3 |
 
 ## Bend ↔ Quint map
 
-A Quint action that relies on a decision proved in Bend is listed here, so the two never model the same thing. Filled from F4.
+A Quint action that relies on a decision proved in Bend is listed here, so the two never model the same thing. Populated from F2 decisions (`specs/CLASSIFICATION.md`); proofs land in F4 and trace validation in F5.
 
 | Quint action | Bend law it relies on | Status |
 | --- | --- | --- |
+| Model 1 / `queue_guard`: `shCheckLock`, `shCheckValues`, `shAcquire`; `rebase_flow`: `shellCheck`, `shellRecheck` | `R01` (write guard: lock free + expected `HEAD`/index) & `R02` (`index_id` soundness incl. `index.skipHash`) | classified (F2); proof in F4 |
+| Sequence-level conformance undo step (`crates/harness/src/world.rs`, F4) | `R03` (`undo::plan`, `UndoEntry` decode, exact byte restore) & `R02` (`index_id` soundness) | classified (F2); proof in F4 |
+| Model 3 / `cancel_updated`: `opFinished` (undo retention after cancel) | `R04` (`finish_undo`: prune undo only when disk is confirmed unchanged) | classified (F2); proof in F4 |
+| `rebase_flow`: `userControl`, `shellCheck` | `R05` (`conflict::check_operation` / `rebase::check` origin match; Law 9) | classified (F2); proof in F4 |
+| Model 2 / `fetch_vs_local`: `userForcePush` | `R06` (`request_push` + `GitArgs::Push`: `--force-with-lease=<ref>:<expected>` only; Law 10) | classified (F2); proof in F4 |
+| Model 3 / `cancel_updated`: `userCancel`, `shellCheckCancel` | `R10` (`may_kill`: non-atomic local-mutation requests such as `Pull` are never `Killable`; Law 13) | classified (F2); proof in F4 |
 
 ## Change control
 

@@ -1,7 +1,7 @@
-//! The law-ownership table: for each of the 14 laws in `docs/PRD.md`, the
+//! The law-ownership table: for each of the 15 laws in `docs/PRD.md`, the
 //! one test that owns it (`docs/spec/verification.md`, "Laws mapped to
-//! tests"). [`check`] fails when an owning test no longer exists, so a law
-//! cannot silently lose its test. A law whose backlog task is not merged yet
+//! tests"). [`check_laws`] fails when an owning test no longer exists, so a law
+//! cannot silently lose its test. A law whose owning phase is not merged yet
 //! has a clearly named placeholder instead; the check fails the day the real
 //! test appears under that name, so the entry is promoted.
 
@@ -27,9 +27,12 @@ pub struct Marker {
 pub enum Owner {
     /// The law's owning test, which runs in CI today.
     Test(TestRef),
-    /// The backlog task that adds the owner is not merged: the test that
-    /// will own the law, by the name it must have.
-    Pending { task: u8, will_be: TestRef },
+    /// The phase that adds the owner is not merged yet: the test that will
+    /// own the law, by the name it must have.
+    Pending {
+        phase: &'static str,
+        will_be: TestRef,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -59,7 +62,7 @@ const fn marker(text: &'static str) -> Marker {
     }
 }
 
-pub const LAWS: [Law; 14] = [
+pub const LAWS: [Law; 15] = [
     Law {
         number: 1,
         summary: "apply(diff(a, b), a) == b",
@@ -278,6 +281,19 @@ pub const LAWS: [Law; 14] = [
         also: &[],
         markers: &[],
     },
+    Law {
+        number: 15,
+        summary: "partial staging changes only the selected lines",
+        owner: Owner::Pending {
+            phase: "F4",
+            will_be: test(
+                "crates/harness/tests/decision_conformance.rs",
+                "law_15_partial_staging_changes_only_selected_lines",
+            ),
+        },
+        also: &[],
+        markers: &[],
+    },
 ];
 
 /// Looks for `fn <name>(` in `source`; true when it is a test (a `#[test]`
@@ -319,11 +335,12 @@ pub struct Report {
 /// Checks `laws` against the source tree under `root`.
 pub fn check_laws(root: &Path, laws: &[Law]) -> Report {
     let mut report = Report::default();
+    let total = LAWS.len() as u8;
     let numbers: Vec<u8> = laws.iter().map(|law| law.number).collect();
-    let expected: Vec<u8> = (1..=14).collect();
+    let expected: Vec<u8> = (1..=total).collect();
     if numbers != expected {
         report.errors.push(format!(
-            "the table must list laws 1 to 14 in order, it has {numbers:?}"
+            "the table must list laws 1 to {total} in order, it has {numbers:?}"
         ));
     }
     for law in laws {
@@ -341,17 +358,17 @@ pub fn check_laws(root: &Path, laws: &[Law]) -> Report {
         };
         match &law.owner {
             Owner::Test(owner) => live(owner, &mut report, "owning test"),
-            Owner::Pending { task, will_be } => {
+            Owner::Pending { phase, will_be } => {
                 let present = read(root, will_be.file)
                     .is_some_and(|source| is_live_test(&source, will_be.name));
                 if present {
                     report.errors.push(format!(
-                        "{at}: task {task} has landed its test {} in {}; make it the owner",
+                        "{at}: phase {phase} has landed its test {} in {}; make it the owner",
                         will_be.name, will_be.file
                     ));
                 } else {
                     report.notes.push(format!(
-                        "{at} ({}) waits for task {task}: {} in {}",
+                        "{at} ({}) waits for phase {phase}: {} in {}",
                         law.summary, will_be.name, will_be.file
                     ));
                 }
@@ -374,9 +391,11 @@ pub fn check_laws(root: &Path, laws: &[Law]) -> Report {
 }
 
 /// The numbered laws under "## Laws" in the PRD and the rows of the table in
-/// the verification spec: both must still say 14.
+/// the verification spec: both must match `LAWS.len()`.
 pub fn check_docs(root: &Path) -> Vec<String> {
     let mut errors = Vec::new();
+    let total = LAWS.len() as u8;
+    let expected: Vec<u8> = (1..=total).collect();
     match read(root, "docs/PRD.md") {
         Some(prd) => {
             let section = prd
@@ -388,7 +407,7 @@ pub fn check_docs(root: &Path) -> Vec<String> {
                 .lines()
                 .filter_map(|line| line.split_once(". ")?.0.parse().ok())
                 .collect();
-            if numbers != (1..=14).collect::<Vec<u8>>() {
+            if numbers != expected {
                 errors.push(format!(
                     "docs/PRD.md lists laws {numbers:?}; add the new law to crates/harness/src/laws.rs"
                 ));
@@ -402,9 +421,9 @@ pub fn check_docs(root: &Path) -> Vec<String> {
                 .lines()
                 .filter_map(|line| line.strip_prefix("| ")?.split(" |").next()?.parse().ok())
                 .collect();
-            if rows != (1..=14).collect::<Vec<u8>>() {
+            if rows != expected {
                 errors.push(format!(
-                    "docs/spec/verification.md maps laws {rows:?}, not 1 to 14"
+                    "docs/spec/verification.md maps laws {rows:?}, not 1 to {total}"
                 ));
             }
         }

@@ -1,5 +1,5 @@
-//! The law-ownership table (backlog task 24): every one of the 14 laws has
-//! its owning test, and the test is still there.
+//! The law-ownership table: every law in `docs/PRD.md` has its owning test
+//! (or a `Pending` placeholder naming the phase that will add it).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,15 +28,15 @@ fn the_table_matches_the_docs() {
 
 #[test]
 fn pending_laws_are_the_ones_whose_tasks_are_not_merged() {
-    let pending: Vec<(u8, u8)> = LAWS
+    let pending: Vec<(u8, &str)> = LAWS
         .iter()
         .filter_map(|law| match law.owner {
-            Owner::Pending { task, .. } => Some((law.number, task)),
+            Owner::Pending { phase, .. } => Some((law.number, phase)),
             Owner::Test(_) => None,
         })
         .collect();
-    // Every backlog task that owns a law is merged (law 7 came with task 13).
-    assert!(pending.is_empty(), "laws still pending: {pending:?}");
+    // Law 15 was approved in F2 and awaits its owning conformance test in F4.
+    assert_eq!(pending, vec![(15, "F4")], "unexpected pending laws");
 }
 
 // The checks themselves, run on a small fake source tree, so the registry
@@ -115,7 +115,7 @@ fn a_dropped_inline_check_is_found() {
 #[test]
 fn a_placeholder_must_be_promoted_when_its_test_lands() {
     let pending = Owner::Pending {
-        task: 99,
+        phase: "F99",
         will_be: OWNER,
     };
     let absent = fixture(&[("t.rs", "")]);
@@ -128,7 +128,7 @@ fn a_placeholder_must_be_promoted_when_its_test_lands() {
 
 #[test]
 fn a_table_that_loses_a_law_is_found() {
-    let report = check_laws(&repo_root(), &LAWS[..13]);
+    let report = check_laws(&repo_root(), &LAWS[..LAWS.len() - 1]);
     assert!(
         report
             .errors

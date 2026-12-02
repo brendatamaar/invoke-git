@@ -276,6 +276,10 @@ Laws are invariants the system must never break. Each one is an executable prope
 
 14. Every commit appears exactly once in the graph, and every parent edge points to a row below its child.
 
+**Partial staging**
+
+15. Staging a hunk or line selection changes only the selected lines in the index, and never deletes unselected lines.
+
 ## Verification plan
 
 Rigor matches risk: the pure core gets the heaviest checks, the UI gets the lightest.
