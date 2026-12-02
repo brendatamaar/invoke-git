@@ -128,6 +128,74 @@ fn apply_refuses_the_wrong_base() {
 }
 
 #[test]
+fn p19_e1_identical_text_is_empty_even_above_max_work() {
+    let text = "1\n2\n3\n4\n5\n";
+    for algo in [Algorithm::Histogram, Algorithm::Myers] {
+        let d = diff_text(
+            text,
+            text,
+            &DiffOptions {
+                algorithm: algo,
+                max_work: 3,
+                ..opts()
+            },
+        );
+        assert!(d.is_empty(), "{algo:?}: identical input must be empty");
+        assert_eq!(
+            d.note, None,
+            "{algo:?}: identical input must not hit TooExpensive"
+        );
+        assert_eq!((d.stats.added, d.stats.removed), (0, 0));
+
+        // Identical after whitespace normalization must also short-circuit before max_work.
+        let spaced = " 1 \n 2 \n 3 \n 4 \n 5 \n";
+        let d_ws = diff_text(
+            text,
+            spaced,
+            &DiffOptions {
+                algorithm: algo,
+                whitespace: Whitespace::IgnoreAll,
+                max_work: 3,
+                ..opts()
+            },
+        );
+        assert!(
+            d_ws.is_empty(),
+            "{algo:?}: whitespace-equal input must be empty"
+        );
+        assert_eq!(d_ws.note, None);
+    }
+}
+
+#[test]
+fn p19_e2_apply_rejects_mismatched_context_line() {
+    let d = diff_text("a\nb\nc\n", "a\nX\nc\n", &opts());
+    assert!(matches!(
+        d.apply("Z\nb\nc\n"),
+        Err(ApplyError::Mismatch { hunk: 0, old_no: 1 })
+    ));
+    assert!(matches!(
+        d.apply("a\nb\nZ\n"),
+        Err(ApplyError::Mismatch { hunk: 0, old_no: 3 })
+    ));
+    assert!(matches!(
+        d.apply("a\r\nb\nc\n"),
+        Err(ApplyError::Mismatch { hunk: 0, old_no: 1 })
+    ));
+    // Non-exact whitespace diffs keep applying against their own base text
+    // even when context lines differ in whitespace between old and new.
+    let d_ws = diff_text(
+        "  a\nb\nc\n",
+        "a\nX\nc\n",
+        &DiffOptions {
+            whitespace: Whitespace::IgnoreAll,
+            ..opts()
+        },
+    );
+    assert_eq!(d_ws.apply("  a\nb\nc\n"), Ok("  a\nX\nc\n".to_string()));
+}
+
+#[test]
 fn whitespace_options() {
     let a = "fn  a() {\n    x\n}\n";
     let b = "fn a() {\n  x  \n}\n";

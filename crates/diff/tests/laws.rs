@@ -218,12 +218,14 @@ proptest! {
             Just(Whitespace::IgnoreAll),
         ],
         blank in any::<bool>(),
+        tight_budget in any::<bool>(),
     ) {
         let a = a.render();
         let opts = DiffOptions {
             algorithm: algo,
             whitespace: ws,
             ignore_blank_lines: blank,
+            max_work: if tight_budget { 3 } else { DiffOptions::default().max_work },
             ..DiffOptions::default()
         };
         let diff = diff_text(a.as_str(), a.as_str(), &opts);

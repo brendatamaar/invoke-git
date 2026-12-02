@@ -11,16 +11,17 @@
 //!
 //! The diff must have been made with exact whitespace comparison and
 //! without `ignore_blank_lines`: a context line then is the same bytes on
-//! both sides, which the rewrite relies on.
+//! both sides, which the rewrite relies on. [`build_patch`] rejects non-exact
+//! diffs with [`PatchError::NonExactDiff`] and oversized diffs with
+//! [`PatchError::InputTooLarge`].
 //!
 //! A line without a final newline is only valid as the last line of a
 //! file. Selecting part of a change at the end of such a file can ask for
 //! something no text can say (a line without newline followed by another
-//! line), so the selection is widened just enough to stay valid; see
-//! [`widen`].
+//! line); see [`widen`].
 
 use crate::lines::{line_count, line_starts};
-use crate::model::{DiffLine, Eol, Hunk, LineKind, TextDiff};
+use crate::model::{DiffLine, DiffNote, Eol, Hunk, LineKind, TextDiff};
 
 /// Which way the patch moves the index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,8 +86,19 @@ pub struct PatchSpec<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchError {
-    NoSuchHunk { hunk: usize },
-    NoSuchLine { hunk: usize, line: usize },
+    NoSuchHunk {
+        hunk: usize,
+    },
+    NoSuchLine {
+        hunk: usize,
+        line: usize,
+    },
+    /// The diff could not be computed because an input exceeded the size limit.
+    InputTooLarge,
+    /// Patches require an exact diff (`Whitespace::Exact` and `!ignore_blank_lines`).
+    NonExactDiff,
+    /// The selection cannot produce a valid text file without changing unselected lines.
+    UnexpressibleSelection,
 }
 
 /// Builds the patch for `pick`, or `None` when the selection changes
@@ -96,6 +108,12 @@ pub fn build_patch(
     spec: &PatchSpec<'_>,
     pick: &Pick<'_>,
 ) -> Result<Option<String>, PatchError> {
+    if diff.note == Some(DiffNote::InputTooLarge) {
+        return Err(PatchError::InputTooLarge);
+    }
+    if !diff.is_exact() {
+        return Err(PatchError::NonExactDiff);
+    }
     let mut selected = mask(diff, pick)?;
     let (source, source_exists, result_exists) = if spec.direction.reverts() {
         (&diff.new, spec.new_exists, spec.old_exists)
@@ -111,7 +129,7 @@ pub fn build_patch(
         if !selected[h].iter().any(|on| *on) {
             continue;
         }
-        widen(spec.direction, diff, hunk, &mut selected[h]);
+        widen(spec.direction, diff, hunk, &mut selected[h])?;
         let lines = rewrite(spec.direction, diff, hunk, &selected[h]);
         let old_len = lines.iter().filter(|l| l.sign != '+').count() as i64;
         let new_len = lines.iter().filter(|l| l.sign != '-').count() as i64;
@@ -218,48 +236,65 @@ fn mask(diff: &TextDiff, pick: &Pick<'_>) -> Result<Vec<Vec<bool>>, PatchError> 
     Ok(selected)
 }
 
-/// Widens a selection that no text could express.
+/// Widens or refuses a selection that no text could express.
 ///
 /// A line without a final newline can only be the last line of a file.
 ///
 /// * Stage: the old file's last line `b` has no newline and stays in (not
 ///   selected), yet a selected `+` line follows it. The new line would come
 ///   after `b`, so `b` must get its newline: select the removal of `b` and
-///   the addition of its newline-terminated twin (the first added line with
-///   the same text).
-/// * Unstage and discard: the removal of the diff's last old line `b` (no newline in
+///   the addition of its same-text twin. If no twin exists, refuse the
+///   selection rather than deleting the unselected `b` (Law 15).
+/// * Unstage: the removal of the diff's last old line `b` (no newline in
 ///   HEAD) is selected, so `b` returns without a newline, yet an added line
 ///   after it stays in the index. Nothing may follow it, so every added line
 ///   after it is selected too.
-fn widen(direction: Direction, diff: &TextDiff, hunk: &Hunk, selected: &mut [bool]) {
+/// * Discard: if the removal of the diff's last old line `b` (no newline in
+///   the index) is selected while any added line after it stays unselected,
+///   refuse the selection rather than discarding unselected worktree lines
+///   (Law 7).
+fn widen(
+    direction: Direction,
+    diff: &TextDiff,
+    hunk: &Hunk,
+    selected: &mut [bool],
+) -> Result<(), PatchError> {
     let Some(at) = hunk
         .lines
         .iter()
         .position(|l| l.kind == LineKind::Removed && l.eol == Eol::None)
     else {
-        return;
+        return Ok(());
     };
     let after = || (at + 1)..hunk.lines.len();
     let added = |i: usize| hunk.lines[i].kind == LineKind::Added;
     match direction {
         Direction::Stage => {
             if !selected[at] && after().any(|i| added(i) && selected[i]) {
-                selected[at] = true;
                 let text = diff.line_text(&hunk.lines[at]);
-                let twin = after().find(|&i| added(i) && diff.line_text(&hunk.lines[i]) == text);
-                if let Some(twin) = twin {
-                    selected[twin] = true;
-                }
+                let Some(twin) =
+                    after().find(|&i| added(i) && diff.line_text(&hunk.lines[i]) == text)
+                else {
+                    return Err(PatchError::UnexpressibleSelection);
+                };
+                selected[at] = true;
+                selected[twin] = true;
             }
         }
-        Direction::Unstage | Direction::Discard => {
+        Direction::Unstage => {
             if selected[at] {
                 for i in after().filter(|&i| added(i)) {
                     selected[i] = true;
                 }
             }
         }
+        Direction::Discard => {
+            if selected[at] && after().any(|i| added(i) && !selected[i]) {
+                return Err(PatchError::UnexpressibleSelection);
+            }
+        }
     }
+    Ok(())
 }
 
 struct Out<'a> {

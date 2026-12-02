@@ -64,6 +64,13 @@ pub enum DiffNote {
     InputTooLarge,
 }
 
+/// Why [`crate::try_diff_text`] refused to diff two buffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffError {
+    /// A buffer is over 4 GiB and cannot be indexed with `u32` byte offsets.
+    InputTooLarge,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
     Context,
@@ -165,13 +172,34 @@ pub struct TextDiff {
     pub(crate) changes: Vec<Change>,
     pub(crate) old_starts: Vec<u32>,
     pub(crate) new_starts: Vec<u32>,
+    pub(crate) whitespace: Whitespace,
     pub(crate) ignore_blank_lines: bool,
 }
 
 impl TextDiff {
-    /// True when the two texts are identical (no hunks).
+    /// True when the two texts have no differences.
+    ///
+    /// Returns `false` when the diff could not be computed
+    /// (`DiffNote::InputTooLarge`) so an oversized file is never mistaken for
+    /// an identical one.
     pub fn is_empty(&self) -> bool {
-        self.hunks.is_empty()
+        self.note != Some(DiffNote::InputTooLarge) && self.hunks.is_empty()
+    }
+
+    /// The whitespace mode this diff was computed with.
+    pub fn whitespace(&self) -> Whitespace {
+        self.whitespace
+    }
+
+    /// Whether blank-line-only hunks were dropped when computing this diff.
+    pub fn ignore_blank_lines(&self) -> bool {
+        self.ignore_blank_lines
+    }
+
+    /// True when the diff compares lines byte-for-byte with no ignored
+    /// whitespace or blank lines (required to build patches).
+    pub fn is_exact(&self) -> bool {
+        self.whitespace == Whitespace::Exact && !self.ignore_blank_lines
     }
 
     /// The text of a line (without its ending), from the right buffer.

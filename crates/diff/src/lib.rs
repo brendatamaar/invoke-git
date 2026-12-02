@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 pub use apply::ApplyError;
 pub use model::{
-    Algorithm, Change, DiffLine, DiffNote, DiffOptions, Eol, Hunk, InlineSpans, LineKind, Stats,
-    TextDiff, TextRange, Whitespace,
+    Algorithm, Change, DiffError, DiffLine, DiffNote, DiffOptions, Eol, Hunk, InlineSpans,
+    LineKind, Stats, TextDiff, TextRange, Whitespace,
 };
 pub use patch::{Direction, Mode, PatchError, PatchSpec, Pick, build_patch};
 pub use word::word_diff;
@@ -31,15 +31,40 @@ use myers::{Ctx, TooExpensive};
 
 /// Diffs two texts. Accepts `&str`, `String` or `Arc<str>`; an `Arc` is
 /// shared, not copied.
+///
+/// Inputs over `u32::MAX` bytes return a [`TextDiff`] marked with
+/// [`DiffNote::InputTooLarge`] whose [`TextDiff::is_empty`] is `false` and
+/// which [`TextDiff::apply`] and [`build_patch`] refuse explicitly. Callers
+/// that want a `Result` directly can use [`try_diff_text`].
 pub fn diff_text(
     old: impl Into<Arc<str>>,
     new: impl Into<Arc<str>>,
     options: &DiffOptions,
 ) -> TextDiff {
+    diff_text_with_limit(old, new, options, u32::MAX as usize)
+}
+
+/// Diffs two texts, returning [`Err(DiffError::InputTooLarge)`] if either
+/// buffer exceeds `u32::MAX` bytes.
+pub fn try_diff_text(
+    old: impl Into<Arc<str>>,
+    new: impl Into<Arc<str>>,
+    options: &DiffOptions,
+) -> Result<TextDiff, DiffError> {
+    try_diff_text_with_limit(old, new, options, u32::MAX as usize)
+}
+
+fn diff_text_with_limit(
+    old: impl Into<Arc<str>>,
+    new: impl Into<Arc<str>>,
+    options: &DiffOptions,
+    max_bytes: usize,
+) -> TextDiff {
     let old: Arc<str> = old.into();
     let new: Arc<str> = new.into();
-    if u32::try_from(old.len()).is_err() || u32::try_from(new.len()).is_err() {
-        return finish(
+    match try_diff_text_with_limit(Arc::clone(&old), Arc::clone(&new), options, max_bytes) {
+        Ok(diff) => diff,
+        Err(DiffError::InputTooLarge) => finish(
             old,
             new,
             Vec::new(),
@@ -47,13 +72,48 @@ pub fn diff_text(
             Vec::new(),
             options,
             Some(DiffNote::InputTooLarge),
-        );
+        ),
+    }
+}
+
+fn try_diff_text_with_limit(
+    old: impl Into<Arc<str>>,
+    new: impl Into<Arc<str>>,
+    options: &DiffOptions,
+    max_bytes: usize,
+) -> Result<TextDiff, DiffError> {
+    let old: Arc<str> = old.into();
+    let new: Arc<str> = new.into();
+    if old.len() > max_bytes || new.len() > max_bytes {
+        return Err(DiffError::InputTooLarge);
+    }
+    if *old == *new {
+        return Ok(finish(
+            old,
+            new,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            options,
+            None,
+        ));
     }
     let old_starts = line_starts(&old);
     let new_starts = line_starts(&new);
     let (n, m) = (line_count(&old_starts), line_count(&new_starts));
 
     let (a, b) = intern(&old, &old_starts, &new, &new_starts, options.whitespace);
+    if a == b {
+        return Ok(finish(
+            old,
+            new,
+            old_starts,
+            new_starts,
+            Vec::new(),
+            options,
+            None,
+        ));
+    }
     let mut ca = vec![false; n];
     let mut cb = vec![false; m];
     let mut cx = Ctx::new(options.max_work);
@@ -77,7 +137,9 @@ pub fn diff_text(
             (changes, Some(DiffNote::TooExpensive))
         }
     };
-    finish(old, new, old_starts, new_starts, changes, options, note)
+    Ok(finish(
+        old, new, old_starts, new_starts, changes, options, note,
+    ))
 }
 
 /// Flags changed lines. Lines whose id occurs only on one side can never be
@@ -91,6 +153,9 @@ fn run(
     cb: &mut [bool],
     cx: &mut Ctx,
 ) -> Result<(), TooExpensive> {
+    if a == b {
+        return Ok(());
+    }
     let ids = a.iter().chain(b).max().map_or(0, |max| *max as usize + 1);
     let mut in_a = vec![false; ids];
     let mut in_b = vec![false; ids];
@@ -143,6 +208,7 @@ fn finish(
         changes,
         old_starts,
         new_starts,
+        whitespace: options.whitespace,
         ignore_blank_lines: options.ignore_blank_lines,
     };
     let (hunks, stats) = diff.hunks_for(options.context as usize);
@@ -166,5 +232,45 @@ impl TextDiff {
             new_starts: &self.new_starts,
         };
         build_hunks(&self.changes, &buffers, context, self.ignore_blank_lines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p19_input_too_large_is_not_silently_empty() {
+        assert_eq!(
+            try_diff_text_with_limit("a\n", "b\n", &DiffOptions::default(), 1).unwrap_err(),
+            DiffError::InputTooLarge
+        );
+        assert_eq!(
+            try_diff_text_with_limit("aa", "aa", &DiffOptions::default(), 1).unwrap_err(),
+            DiffError::InputTooLarge
+        );
+        let diff = diff_text_with_limit("a\n", "b\n", &DiffOptions::default(), 1);
+        assert_eq!(diff.note, Some(DiffNote::InputTooLarge));
+        assert!(
+            !diff.is_empty(),
+            "InputTooLarge must not masquerade as an empty diff"
+        );
+        assert_eq!(
+            diff.apply("a\n"),
+            Err(ApplyError::InputTooLarge),
+            "apply must reject InputTooLarge instead of returning Ok(old)"
+        );
+        let spec = PatchSpec {
+            path: "f.txt",
+            direction: Direction::Stage,
+            old_exists: true,
+            new_exists: true,
+            mode: Mode::Regular,
+        };
+        assert_eq!(
+            build_patch(&diff, &spec, &Pick::File),
+            Err(PatchError::InputTooLarge),
+            "build_patch must reject InputTooLarge instead of returning Ok(None)"
+        );
     }
 }

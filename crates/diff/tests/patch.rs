@@ -8,7 +8,8 @@
 //! start of every hunk agrees with the lines already produced.
 
 use diff::{
-    DiffOptions, Direction, LineKind, Mode, PatchSpec, Pick, TextDiff, build_patch, diff_text,
+    DiffOptions, Direction, LineKind, Mode, PatchError, PatchSpec, Pick, TextDiff, Whitespace,
+    build_patch, diff_text,
 };
 use proptest::prelude::*;
 
@@ -324,8 +325,10 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
     /// A line selection applied to the source gives the table's result;
-    /// when no text can say that (a newline-less line in the middle) the
-    /// patch still applies and leaves a valid file.
+    /// when no text can say that (a newline-less line in the middle), `Stage`
+    /// without a twin and `Discard` refuse with `UnexpressibleSelection`, while
+    /// widened selections (`Stage` with twin, `Unstage`) still apply and leave
+    /// a valid file.
     #[test]
     fn line_selection_gives_exactly_the_selected_change(
         (old, new) in pair(),
@@ -343,25 +346,48 @@ proptest! {
         for (h, hunk) in diff.hunks.iter().enumerate() {
             let pick = |hh: usize, i: usize| hh == h && on[i % on.len()];
             let lines: Vec<usize> = (0..hunk.lines.len()).filter(|&i| pick(h, i)).collect();
-            let result = build_patch(
+            let expected = oracle(&diff, direction, &pick);
+            let result = match build_patch(
                 &diff,
                 &spec(direction, &old, &new),
                 &Pick::Lines { hunk: h, lines: &lines },
-            )
-            .unwrap();
+            ) {
+                Ok(patch) => patch,
+                Err(PatchError::UnexpressibleSelection) => {
+                    prop_assert!(
+                        !well_formed(&expected),
+                        "refused a well-formed {direction:?} selection"
+                    );
+                    continue;
+                }
+                Err(err) => panic!("unexpected patch error: {err:?}"),
+            };
             let any_changed = lines.iter().any(|&i| hunk.lines[i].kind != LineKind::Context);
             let Some(patch) = result else {
                 prop_assert!(!any_changed, "a change was selected but no patch came back");
                 continue;
             };
-            let expected = oracle(&diff, direction, &pick);
             let applied = apply(&patch, &source_text)
                 .unwrap_or_else(|e| panic!("{e}\npatch:\n{patch}\nsource: {source_text:?}"));
-            if well_formed(&expected) {
+            if direction == Direction::Discard {
+                // Law 7: Discard never widens; every accepted patch matches the oracle exactly.
+                prop_assert!(well_formed(&expected));
                 prop_assert_eq!(applied, expected.concat(), "patch:\n{}", patch);
+            } else if well_formed(&expected) {
+                prop_assert_eq!(applied, expected.concat(), "patch:\n{}", patch);
+            } else if direction == Direction::Stage {
+                // Law 15: widening Stage with a twin must keep the unselected EOF line's text.
+                let eof_removed = hunk
+                    .lines
+                    .iter()
+                    .find(|l| l.kind == LineKind::Removed && l.eol == diff::Eol::None)
+                    .expect("ill-formed stage selection must come from an Eol::None removal");
+                let text = diff.line_text(eof_removed);
+                prop_assert!(
+                    applied.lines().any(|l| l == text),
+                    "widened stage deleted unselected EOF line {text:?}:\n{patch}"
+                );
             }
-            // Otherwise the selection was widened (see build_patch docs);
-            // `apply` already checked the patch fits and leaves a valid file.
         }
     }
 
@@ -470,11 +496,11 @@ proptest! {
         };
         for (h, hunk) in diff.hunks.iter().enumerate() {
             let lines: Vec<usize> = (0..hunk.lines.len()).filter(|&i| on[i % on.len()]).collect();
-            if let Some(patch) = build_patch(
+            if let Ok(Some(patch)) = build_patch(
                 &diff,
                 &spec(direction, &old, &new),
                 &Pick::Lines { hunk: h, lines: &lines },
-            ).unwrap() {
+            ) {
                 for hunk in parse(&patch) {
                     let old_n = hunk.lines.iter().filter(|(s, _)| *s != '+').count();
                     let new_n = hunk.lines.iter().filter(|(s, _)| *s != '-').count();
@@ -687,4 +713,87 @@ fn odd_names_are_quoted() {
         ),
         "{patch}"
     );
+}
+
+#[test]
+fn p19_e3_build_patch_rejects_non_exact_diffs() {
+    for (old, new) in [("a\nb", "a\nb\n"), ("a\n  x\nb\n", "a\n x\nc\n\n")] {
+        for opts in [
+            DiffOptions {
+                whitespace: Whitespace::IgnoreChange,
+                ..DiffOptions::default()
+            },
+            DiffOptions {
+                whitespace: Whitespace::IgnoreAll,
+                ..DiffOptions::default()
+            },
+            DiffOptions {
+                ignore_blank_lines: true,
+                ..DiffOptions::default()
+            },
+        ] {
+            let diff = diff_text(old, new, &opts);
+            let result = build_patch(&diff, &spec(Direction::Stage, old, new), &Pick::File);
+            assert_eq!(
+                result,
+                Err(PatchError::NonExactDiff),
+                "non-exact diff ({opts:?}) must be rejected by build_patch"
+            );
+        }
+    }
+}
+
+#[test]
+fn p19_e4_staging_appended_line_without_twin_never_deletes_unselected_eof_line() {
+    let old = "a\nb";
+    let new = "a\nc\nd\n";
+    let diff = make(old, new);
+    let added_d = diff.hunks[0]
+        .lines
+        .iter()
+        .position(|l| l.kind == LineKind::Added && diff.line_text(l) == "d")
+        .unwrap();
+    let result = build_patch(
+        &diff,
+        &spec(Direction::Stage, old, new),
+        &Pick::Lines {
+            hunk: 0,
+            lines: &[added_d],
+        },
+    );
+    assert_eq!(
+        result,
+        Err(PatchError::UnexpressibleSelection),
+        "staging +d without twin must refuse instead of deleting unselected b"
+    );
+}
+
+#[test]
+fn p19_e5_discarding_eof_removal_with_unselected_additions_is_refused() {
+    let old = "a\nb";
+    let new = "a\nc\nb\n";
+    let diff = make(old, new);
+    let removed_b = diff.hunks[0]
+        .lines
+        .iter()
+        .position(|l| l.kind == LineKind::Removed && diff.line_text(l) == "b")
+        .unwrap();
+    let result = build_patch(
+        &diff,
+        &spec(Direction::Discard, old, new),
+        &Pick::Lines {
+            hunk: 0,
+            lines: &[removed_b],
+        },
+    );
+    assert_eq!(
+        result,
+        Err(PatchError::UnexpressibleSelection),
+        "discarding -b while +c/+b stay unselected must refuse under Law 7"
+    );
+    // Selecting the whole hunk (including all trailing additions) still succeeds.
+    let whole = build_patch(&diff, &spec(Direction::Discard, old, new), &Pick::Hunk(0))
+        .unwrap()
+        .unwrap();
+    assert_eq!(apply(&whole, new).unwrap(), old);
 }

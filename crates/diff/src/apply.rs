@@ -2,25 +2,32 @@
 //! that a diff still fits the text it will be applied to.
 
 use crate::lines::{full_line, line_count, line_starts};
-use crate::model::{LineKind, TextDiff};
+use crate::model::{DiffNote, LineKind, TextDiff, Whitespace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyError {
     /// A hunk starts before the end of the previous one, or past the text.
     OutOfOrder { hunk: usize },
-    /// A context or removed line is not where the diff says it is.
+    /// A context or removed line does not match `a` at the expected line number.
     Mismatch { hunk: usize, old_no: u32 },
     /// A hunk's line numbers do not match its header.
     BadHeader { hunk: usize },
+    /// The diff or base text exceeded the `u32::MAX` byte limit.
+    InputTooLarge,
 }
 
 impl TextDiff {
     /// Applies the hunks to `a` and returns the new text.
     ///
-    /// Removed lines are checked against `a` byte for byte, line endings
-    /// included; added lines come from the new buffer. Fails instead of
-    /// guessing when the diff does not fit `a`.
+    /// Removed lines are always checked against `a` byte for byte, line
+    /// endings included; context lines are checked the same way on
+    /// exact-whitespace diffs. Added lines come from the new buffer. Fails
+    /// instead of guessing when the diff does not fit `a` or when the diff
+    /// could not be computed (`DiffNote::InputTooLarge`).
     pub fn apply(&self, a: &str) -> Result<String, ApplyError> {
+        if self.note == Some(DiffNote::InputTooLarge) || u32::try_from(a.len()).is_err() {
+            return Err(ApplyError::InputTooLarge);
+        }
         let starts = line_starts(a);
         let total = line_count(&starts);
         let mut out = String::with_capacity(self.new.len());
@@ -51,7 +58,9 @@ impl TextDiff {
                             return Err(ApplyError::Mismatch { hunk: h, old_no });
                         }
                         let actual = full_line(a, &starts, cursor);
-                        if line.kind == LineKind::Removed {
+                        let check_bytes =
+                            line.kind == LineKind::Removed || self.whitespace == Whitespace::Exact;
+                        if check_bytes {
                             let expected_ok = actual.len()
                                 == line.text.as_range().len() + line.eol.as_str().len()
                                 && actual.starts_with(self.line_text(line))
@@ -59,7 +68,8 @@ impl TextDiff {
                             if !expected_ok {
                                 return Err(ApplyError::Mismatch { hunk: h, old_no });
                             }
-                        } else {
+                        }
+                        if line.kind == LineKind::Context {
                             out.push_str(actual);
                         }
                         cursor += 1;
