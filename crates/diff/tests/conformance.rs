@@ -1062,7 +1062,13 @@ fn build_patch_case(law: u8, v: &Case7, corrupt: bool) -> Built {
         }
         Ok(Some(patch)) => {
             tags.push("patch");
-            if patch.contains(MARKER) {
+            // From the input, not the patch: a hunk holds a line without
+            // a final newline, so the patch needs a marker.
+            if diff
+                .hunks
+                .iter()
+                .any(|h| h.lines.iter().any(|l| l.eol == Eol::None))
+            {
                 tags.push("marker");
             }
             let mut toks = tokenize(&patch)
