@@ -1,5 +1,5 @@
 # F3 - Function-level conformance
-Status: todo
+Status: in-progress
 Depends on: F1, P19
 Parallel-safe with: P13, P14, P15a, P15b, P16, P17, P18, P20
 
