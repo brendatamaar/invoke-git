@@ -7,9 +7,10 @@
 //! every row of `layout.rows()` (column, colour, flags, width, `edges_in`,
 //! `edges_out`, `passing`) and `lane_targets()` with ids interned to small
 //! numbers, and sends the batch to `RUN.bend` in one process (wire format:
-//! `WIRE.bend`). Safeguards: a canary case that must fail, coverage
+//! `WIRE.bend`). Safeguards: two canary cases that must fail, every frame
+//! read back in Rust before it is sent, coverage
 //! thresholds, `pre` verdicts fail the test, golden vectors with known
-//! verdicts, and an echo round trip. See `common/bend.rs` for `INVOKE_BEND`,
+//! verdicts, and an echo round trip (at most 40 cases). See `common/bend.rs` for `INVOKE_BEND`,
 //! `INVOKE_BEND_TIMEOUT`; `INVOKE_BEND_CASES` sets the batch size (default
 //! 256) and `PROPTEST_RNG_SEED` fixes the seed.
 
@@ -309,10 +310,124 @@ fn canary(cases: &[WCase]) -> WCase {
     bad
 }
 
+/// A second known-bad copy: one passing lane gets another colour, so a
+/// translator that loses colours (every lane looks alike) is caught.
+fn colour_canary(cases: &[WCase]) -> WCase {
+    let mut bad = cases
+        .iter()
+        .find(|k| k.rows.iter().any(|r| !r.passing.is_empty()))
+        .cloned()
+        .unwrap_or_else(|| rust_case(&merge_dag()));
+    let row = bad
+        .rows
+        .iter_mut()
+        .find(|r| !r.passing.is_empty())
+        .expect("colour canary source has a passing lane");
+    row.passing[0].color += 1;
+    bad
+}
+
+// ---------------------------------------------------------------- decode check
+
+/// Reads a frame back in Rust, independently of `frame`/`put_case`
+/// (translator safeguard: the bytes say exactly what the case says).
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Reader<'_> {
+    fn nat(&mut self) -> u64 {
+        let mut n = 0u64;
+        let mut shift = 0;
+        loop {
+            let b = *self.bytes.get(self.at).unwrap_or_else(|| {
+                panic!("law 14: frame ends inside a number at byte {}", self.at)
+            });
+            self.at += 1;
+            n |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return n;
+            }
+            shift += 7;
+        }
+    }
+
+    fn flag(&mut self) -> bool {
+        match self.nat() {
+            0 => false,
+            1 => true,
+            other => panic!("law 14: flag {other} at byte {}", self.at),
+        }
+    }
+
+    fn edges(&mut self) -> Vec<WEdge> {
+        (0..self.nat())
+            .map(|_| WEdge {
+                col: self.nat(),
+                color: self.nat(),
+            })
+            .collect()
+    }
+
+    fn case(&mut self) -> WCase {
+        let commits = (0..self.nat())
+            .map(|_| WCommit {
+                id: self.nat(),
+                parents: (0..self.nat()).map(|_| self.nat()).collect(),
+                truncated: self.flag(),
+            })
+            .collect();
+        let rows = (0..self.nat())
+            .map(|_| WRow {
+                col: self.nat(),
+                color: self.nat(),
+                merge: self.flag(),
+                truncated: self.flag(),
+                width: self.nat(),
+                ins: self.edges(),
+                outs: self.edges(),
+                passing: self.edges(),
+            })
+            .collect();
+        let lanes = (0..self.nat())
+            .map(|_| self.flag().then(|| self.nat()))
+            .collect();
+        WCase {
+            commits,
+            rows,
+            lanes,
+        }
+    }
+}
+
+/// Encode, read back, and require the same cases.
+fn checked_frame(mode: u64, cases: &[WCase]) -> Vec<u8> {
+    let bytes = frame(mode, cases);
+    let mut r = Reader {
+        bytes: &bytes,
+        at: 0,
+    };
+    let magic: Vec<u64> = (0..4).map(|_| r.nat()).collect();
+    assert_eq!(magic, [73, 71, 67, 70], "law 14: frame magic");
+    assert_eq!((r.nat(), r.nat()), (1, mode), "law 14: frame version/mode");
+    let n = r.nat() as usize;
+    assert_eq!(n, cases.len(), "law 14: frame case count");
+    for (i, k) in cases.iter().enumerate() {
+        let back = r.case();
+        assert!(
+            &back == k,
+            "law 14: case {i} does not survive encoding (translator bug)"
+        );
+    }
+    assert_eq!(r.at, bytes.len(), "law 14: bytes left after the last case");
+    bytes
+}
+
 fn verdicts(mode_cases: &[WCase]) -> Vec<Verdict> {
     bend::run(
         &run_file(),
-        &frame(MODE_LAW14, mode_cases),
+        &checked_frame(MODE_LAW14, mode_cases),
         mode_cases.len(),
     )
 }
@@ -380,20 +495,27 @@ fn law_14_every_commit_placed_once_edges_point_down_per_bend() {
         }
     }
     check_coverage(&cases);
+    let colour = colour_canary(&cases);
     cases.push(canary(&cases));
+    cases.push(colour);
     let start = std::time::Instant::now();
     let got = verdicts(&cases);
     println!(
-        "law 14: {} cases + 1 canary, {} rows, one Bend call: {:?}",
+        "law 14: {} cases + 2 canaries, {} rows, one Bend call: {:?}",
         sent.len(),
         cases.iter().map(|k| k.rows.len()).sum::<usize>(),
         start.elapsed()
     );
-    match got.last() {
-        Some(Verdict::Fail(_)) => {}
+    let n_sent = sent.len();
+    match &got[n_sent] {
+        Verdict::Fail(_) => {}
         other => {
             panic!("law 14: canary (edge moved to another column) got {other:?}, expected fail")
         }
+    }
+    match &got[n_sent + 1] {
+        Verdict::Fail(_) => {}
+        other => panic!("law 14: canary (passing lane recoloured) got {other:?}, expected fail"),
     }
     for (&i, verdict) in sent.iter().zip(got) {
         match verdict {
@@ -436,7 +558,7 @@ fn echo_round_trips_every_batch() {
         .iter()
         .map(|t| rust_case(&t.current()))
         .collect();
-    let sent = frame(MODE_ECHO, &cases);
+    let sent = checked_frame(MODE_ECHO, &cases);
     let back = bend::run_echo(&run_file(), &sent);
     assert!(
         back == sent,
