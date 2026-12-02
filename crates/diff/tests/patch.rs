@@ -376,17 +376,26 @@ proptest! {
             } else if well_formed(&expected) {
                 prop_assert_eq!(applied, expected.concat(), "patch:\n{}", patch);
             } else if direction == Direction::Stage {
-                // Law 15: widening Stage with a twin must keep the unselected EOF line's text.
-                let eof_removed = hunk
+                // Law 15: widening Stage only ever adds the unselected Eol::None
+                // removal and its same-text twin, matching the widened oracle
+                // byte for byte and never deleting the unselected line's text.
+                let at = hunk
                     .lines
                     .iter()
-                    .find(|l| l.kind == LineKind::Removed && l.eol == diff::Eol::None)
+                    .position(|l| l.kind == LineKind::Removed && l.eol == diff::Eol::None)
                     .expect("ill-formed stage selection must come from an Eol::None removal");
-                let text = diff.line_text(eof_removed);
-                prop_assert!(
-                    applied.lines().any(|l| l == text),
-                    "widened stage deleted unselected EOF line {text:?}:\n{patch}"
-                );
+                let text = diff.line_text(&hunk.lines[at]);
+                let twin = ((at + 1)..hunk.lines.len())
+                    .find(|&i| {
+                        hunk.lines[i].kind == LineKind::Added
+                            && diff.line_text(&hunk.lines[i]) == text
+                    })
+                    .expect("widened stage must have a same-text twin");
+                let widened = oracle(&diff, Direction::Stage, &|hh, i| {
+                    pick(hh, i) || (hh == h && (i == at || i == twin))
+                });
+                prop_assert!(well_formed(&widened));
+                prop_assert_eq!(applied, widened.concat(), "patch:\n{}", patch);
             }
         }
     }
@@ -496,16 +505,20 @@ proptest! {
         };
         for (h, hunk) in diff.hunks.iter().enumerate() {
             let lines: Vec<usize> = (0..hunk.lines.len()).filter(|&i| on[i % on.len()]).collect();
-            if let Ok(Some(patch)) = build_patch(
+            match build_patch(
                 &diff,
                 &spec(direction, &old, &new),
                 &Pick::Lines { hunk: h, lines: &lines },
             ) {
-                for hunk in parse(&patch) {
-                    let old_n = hunk.lines.iter().filter(|(s, _)| *s != '+').count();
-                    let new_n = hunk.lines.iter().filter(|(s, _)| *s != '-').count();
-                    prop_assert_eq!((old_n, new_n), (hunk.old_len, hunk.new_len));
+                Ok(Some(patch)) => {
+                    for hunk in parse(&patch) {
+                        let old_n = hunk.lines.iter().filter(|(s, _)| *s != '+').count();
+                        let new_n = hunk.lines.iter().filter(|(s, _)| *s != '-').count();
+                        prop_assert_eq!((old_n, new_n), (hunk.old_len, hunk.new_len));
+                    }
                 }
+                Ok(None) | Err(PatchError::UnexpressibleSelection) => {}
+                Err(err) => panic!("unexpected patch error: {err:?}"),
             }
         }
     }
