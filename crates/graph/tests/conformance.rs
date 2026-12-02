@@ -137,6 +137,17 @@ fn rust_case(commits: &[Commit<u32>]) -> WCase {
     wire_case(commits, &layout_pages(commits, PAGE))
 }
 
+/// `rust_case`, with a panic inside `Layout` (laying out, or reading rows,
+/// edges and `passing` back) turned into an error for that case only.
+fn try_case(commits: &[Commit<u32>]) -> Result<WCase, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rust_case(commits))).map_err(|e| {
+        e.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_else(|| "non-string panic".to_string())
+    })
+}
+
 fn put_bool(out: &mut Vec<u8>, b: bool) {
     bend::leb128(out, u64::from(b));
 }
@@ -319,8 +330,13 @@ fn shrink(
     }
     while calls < SHRINK_CALLS {
         let candidate = tree.current();
-        calls += 1;
-        let got = verdicts(&[rust_case(&candidate)]).remove(0);
+        let got = match try_case(&candidate) {
+            Ok(case) => {
+                calls += 1;
+                verdicts(&[case]).remove(0)
+            }
+            Err(e) => Verdict::Fail(format!("layout panicked: {e}")),
+        };
         let next = if got == Verdict::Ok {
             tree.complicate()
         } else {
@@ -347,26 +363,39 @@ fn law_14_every_commit_placed_once_edges_point_down_per_bend() {
     }
     let seed = seed();
     let n = batch_size();
-    let trees = batch(seed, n);
+    let mut trees = batch(seed, n);
     let dags: Vec<Vec<Commit<u32>>> = trees.iter().map(ValueTree::current).collect();
-    let mut cases: Vec<WCase> = dags.iter().map(|d| rust_case(d)).collect();
+    // A case whose layout panics in Rust is reported after Bend has judged
+    // the others, so one crash does not hide what Bend says.
+    let mut sent = Vec::new();
+    let mut cases = Vec::new();
+    let mut panicked = Vec::new();
+    for (i, d) in dags.iter().enumerate() {
+        match try_case(d) {
+            Ok(case) => {
+                sent.push(i);
+                cases.push(case);
+            }
+            Err(e) => panicked.push((i, e)),
+        }
+    }
     check_coverage(&cases);
     cases.push(canary(&cases));
     let start = std::time::Instant::now();
     let got = verdicts(&cases);
     println!(
-        "law 14: {n} cases + 1 canary, {} rows, one Bend call: {:?}",
+        "law 14: {} cases + 1 canary, {} rows, one Bend call: {:?}",
+        sent.len(),
         cases.iter().map(|k| k.rows.len()).sum::<usize>(),
         start.elapsed()
     );
-    match &got[n] {
-        Verdict::Fail(_) => {}
+    match got.last() {
+        Some(Verdict::Fail(_)) => {}
         other => {
             panic!("law 14: canary (edge moved to another column) got {other:?}, expected fail")
         }
     }
-    let mut trees = trees;
-    for (i, verdict) in got.into_iter().take(n).enumerate() {
+    for (&i, verdict) in sent.iter().zip(got) {
         match verdict {
             Verdict::Ok => {}
             Verdict::Pre(code) => panic!(
@@ -386,17 +415,24 @@ fn law_14_every_commit_placed_once_edges_point_down_per_bend() {
             }
         }
     }
+    if let Some((i, e)) = panicked.into_iter().next() {
+        panic!(
+            "law 14: Layout panicked on case {i} ({e}); seed {seed} (PROPTEST_RNG_SEED):\n{:?}",
+            dags[i]
+        );
+    }
 }
 
-/// Translator safeguard 4: Bend decodes the whole batch and encodes it
-/// again; the bytes must be the ones sent.
+/// Translator safeguard 4: Bend decodes a batch and encodes it again; the
+/// bytes must be the ones sent. Capped at 40 cases (matches diff's echo) so
+/// holding both decoded and re-encoded byte lists stays well within VPS RAM.
 #[test]
 fn echo_round_trips_every_batch() {
     if bend::bend_available().is_none() {
         return;
     }
     let seed = seed();
-    let cases: Vec<WCase> = batch(seed, batch_size())
+    let cases: Vec<WCase> = batch(seed, batch_size().min(40))
         .iter()
         .map(|t| rust_case(&t.current()))
         .collect();

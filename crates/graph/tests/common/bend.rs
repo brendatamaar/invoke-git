@@ -14,7 +14,13 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// One Bend process at a time per test binary: each Bend runtime uses every
+/// core, and concurrent runs (the test harness runs tests in parallel)
+/// slow each other down far past the timeout.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// Bend's answer for one case.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +105,9 @@ fn timeout() -> Duration {
 /// error on stderr.
 fn spawn_bend(bend_file: &Path, input: &[u8]) -> String {
     let bend = find_bend().unwrap_or_else(|| panic!("bend: `bend` not found"));
+    let _turn = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut child = Command::new(&bend)
         .arg(bend_file)
         .env("BEND_NO_TELEMETRY", "1")
