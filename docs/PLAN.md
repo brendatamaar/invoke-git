@@ -30,7 +30,7 @@
 | P11 | Bundled MinGit Fallback (Windows) | done | P1 | P2, P3, P4a, P4b, P5, P6, P7, P8, P9, P10 |
 | P12a | Daily-driver UI and UX overhaul | done | P1b, P3, P4b, P5, P6, P7, P9, P10, P11 | - |
 | P12 | Pre-Release Dogfood & Public Release Gate | todo | P12a | - |
-| F0 | Verification foundation | todo | - | - |
+| F0 | Verification foundation | in-progress | - | - |
 | F1 | Exploratory formalization | todo | F0 | - |
 | F2 | Invariant vs policy classification | todo | F1 | F3 |
 | F3 | Function-level conformance | todo | F1 | F2 |
