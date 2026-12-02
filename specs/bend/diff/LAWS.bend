@@ -283,3 +283,98 @@ law law7_patch_result_sound:
   {Bool.and(olds(R.sel_hunks(dir, hs, ms), src), R.lines_eq(r, splice(R.sel_hunks(dir, hs, ms), src, 0n))) == True{} : Bool}
 # (h1 is the patch applied by RUN.bend; the conclusion already follows from
 # h2 and h3, so the law holds whatever patch produced `r`.)
+
+# R30 (Law 15, owned by F4): widening a Stage or Unstage selection, by
+# position: `ms` is the user's selection of a hunk's lines, `ws` the
+# selection after `widen`.
+
+def implies(a: Bool, b: Bool) -> Bool:
+  Bool.or(Bool.not(a), b)
+
+# Nothing is deselected, and every line selected only after widening is an
+# added line with text `x`.
+def only_adds_with(ls: List<&2, R.DLine>, ms: List<&2, Bool>, ws: List<&2, Bool>, +x: Nat) -> Bool:
+  match ls:
+    case Con{+dl, t}:
+      match ms:
+        case Con{+m, mt}:
+          match ws:
+            case Con{+w, wt}:
+              Bool.and(implies(m, w), Bool.and(implies(Bool.and(Bool.not(m), w), Bool.and(R.is_add(dl), Nat.is_eq(R.line_text(dl), x))), only_adds_with(t, mt, wt, x)))
+            case Nil{}:
+              True{}
+        case Nil{}:
+          True{}
+    case Nil{}:
+      True{}
+
+# Some added line with text `x` is selected in `ws`.
+def sel_twin(ls: List<&2, R.DLine>, ws: List<&2, Bool>, +x: Nat) -> Bool:
+  match ls:
+    case Con{+dl, t}:
+      match ws:
+        case Con{w, wt}:
+          Bool.or(Bool.and(w, Bool.and(R.is_add(dl), Nat.is_eq(R.line_text(dl), x))), sel_twin(t, wt, x))
+        case Nil{}:
+          False{}
+    case Nil{}:
+      False{}
+
+# Stage widening keeps every unselected line's text: nothing is
+# deselected, and the only removal it adds is of a line without a final
+# newline whose text an added line, selected too, puts back; every other
+# line it adds is such an added line.
+def stage_ok(ls: List<&2, R.DLine>, ms: List<&2, Bool>, ws: List<&2, Bool>) -> Bool:
+  match ls:
+    case Con{+dl, +t}:
+      match ms:
+        case Con{+m, +mt}:
+          match ws:
+            case Con{+w, +wt}:
+              Bool.and(implies(m, w), Bool.pick(Bool, Bool.and(Bool.not(m), w), Bool.and(R.is_rem_no_eol(dl), Bool.and(sel_twin(t, wt, R.line_text(dl)), only_adds_with(t, mt, wt, R.line_text(dl)))), stage_ok(t, mt, wt)))
+            case Nil{}:
+              True{}
+        case Nil{}:
+          True{}
+    case Nil{}:
+      True{}
+
+# Nothing is deselected and every line selected only after widening is an
+# added line.
+def adds_only(ls: List<&2, R.DLine>, ms: List<&2, Bool>, ws: List<&2, Bool>) -> Bool:
+  match ls:
+    case Con{+dl, t}:
+      match ms:
+        case Con{+m, mt}:
+          match ws:
+            case Con{+w, wt}:
+              Bool.and(implies(m, w), Bool.and(implies(Bool.and(Bool.not(m), w), R.is_add(dl)), adds_only(t, mt, wt)))
+            case Nil{}:
+              True{}
+        case Nil{}:
+          True{}
+    case Nil{}:
+      True{}
+
+# R30: Stage widening never deletes an unselected line without a final
+# newline (it is removed only together with a selected same-text twin).
+law r30_stage_widen_keeps_text:
+  for +ls: List<&2, R.DLine>
+  for +ms: List<&2, Bool>
+  for +ws: List<&2, Bool>
+  for +h: {R.widen(R.Stage{}, ls, ms) == Some{ws} : Maybe<&2, List<&2, Bool>>}
+  {stage_ok(ls, ms, ws) == True{} : Bool}
+
+# R30: Unstage widening only adds added lines to the selection.
+law r30_unstage_widen_only_adds:
+  for +ls: List<&2, R.DLine>
+  for +ms: List<&2, Bool>
+  for +ws: List<&2, Bool>
+  for +h: {R.widen(R.Unstage{}, ls, ms) == Some{ws} : Maybe<&2, List<&2, Bool>>}
+  {adds_only(ls, ms, ws) == True{} : Bool}
+
+# R30: Unstage never refuses a selection.
+law r30_unstage_never_refuses:
+  for +ls: List<&2, R.DLine>
+  for +ms: List<&2, Bool>
+  {Maybe.is_some(&2, List<&2, Bool>, R.widen(R.Unstage{}, ls, ms)) == True{} : Bool}

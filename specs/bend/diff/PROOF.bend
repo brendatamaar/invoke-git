@@ -2155,3 +2155,283 @@ def witness3_eq(+same: Bool, +a: List<&2, R.Line>, +b: List<&2, R.Line>, +ctx: N
 
 def Laws.law3_ref_diff_witness(a, b, ctx, max_work):
   witness3_eq(R.lines_eq(a, b), a, b, ctx, max_work, {==})
+
+# ================================================================ R30
+
+def implies_refl(+m: Bool) -> {Laws.implies(m, m) == True{} : Bool}:
+  match m:
+    case False{}:
+      {==}
+    case True{}:
+      {==}
+
+def and_not_self(+m: Bool) -> {Bool.and(Bool.not(m), m) == False{} : Bool}:
+  match m:
+    case False{}:
+      {==}
+    case True{}:
+      {==}
+
+def implies_true_r(+a: Bool) -> {Laws.implies(a, True{}) == True{} : Bool}:
+  match a:
+    case False{}:
+      {==}
+    case True{}:
+      {==}
+
+def impl_or_false(+a: Bool) -> {Laws.implies(Bool.or(a, False{}), a) == True{} : Bool}:
+  match a:
+    case False{}:
+      {==}
+    case True{}:
+      {==}
+
+def bcons_inv(+m: Bool, r: Maybe<&2, List<&2, Bool>>, +ws: List<&2, Bool>, +h: {R.bcons(m, r) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> Both<{r == Some{List.tail(&2, Bool, ws)} : Maybe<&2, List<&2, Bool>>}, {ws == m <> List.tail(&2, Bool, ws) : List<&2, Bool>}>:
+  match r:
+    case None{}:
+      absurd(Both<{None{} == Some{List.tail(&2, Bool, ws)} : Maybe<&2, List<&2, Bool>>}, {ws == m <> List.tail(&2, Bool, ws) : List<&2, Bool>}>, none_ne_some(List<&2, Bool>, ws, h))
+    case Some{+w}:
+      +e = some_inj(List<&2, Bool>, m <> w, ws, h)
+      %e : Both<{Some{w} == Some{List.tail(&2, Bool, _)} : Maybe<&2, List<&2, Bool>>}, {_ == m <> List.tail(&2, Bool, _) : List<&2, Bool>}>
+      Both{{==}, {==}}
+
+def only_adds_refl(ls: List<&2, R.DLine>, +ms: List<&2, Bool>, +x: Nat) -> {Laws.only_adds_with(ls, ms, ms, x) == True{} : Bool}:
+  match ls:
+    case Nil{}:
+      {==}
+    case Con{+dl, +t}:
+      match ms:
+        case Nil{}:
+          {==}
+        case Con{+m, +mt}:
+          +e1 = Equal.sym(Bool, Laws.implies(m, m), True{}, implies_refl(m))
+          +e2 = Equal.sym(Bool, Bool.and(Bool.not(m), m), False{}, and_not_self(m))
+          %e1 : {Bool.and(_, Bool.and(Laws.implies(Bool.and(Bool.not(m), m), Bool.and(R.is_add(dl), Nat.is_eq(R.line_text(dl), x))), Laws.only_adds_with(t, mt, mt, x))) == True{} : Bool}
+          %e2 : {Bool.and(Laws.implies(_, Bool.and(R.is_add(dl), Nat.is_eq(R.line_text(dl), x))), Laws.only_adds_with(t, mt, mt, x)) == True{} : Bool}
+          only_adds_refl(t, mt, x)
+
+def stage_ok_refl(ls: List<&2, R.DLine>, +ms: List<&2, Bool>) -> {Laws.stage_ok(ls, ms, ms) == True{} : Bool}:
+  match ls:
+    case Nil{}:
+      {==}
+    case Con{+dl, +t}:
+      match ms:
+        case Nil{}:
+          {==}
+        case Con{+m, +mt}:
+          +X = Bool.and(R.is_rem_no_eol(dl), Bool.and(Laws.sel_twin(t, mt, R.line_text(dl)), Laws.only_adds_with(t, mt, mt, R.line_text(dl))))
+          +e1 = Equal.sym(Bool, Laws.implies(m, m), True{}, implies_refl(m))
+          +e2 = Equal.sym(Bool, Bool.and(Bool.not(m), m), False{}, and_not_self(m))
+          %e1 : {Bool.and(_, Bool.pick(Bool, Bool.and(Bool.not(m), m), X, Laws.stage_ok(t, mt, mt))) == True{} : Bool}
+          %e2 : {Bool.pick(Bool, _, X, Laws.stage_ok(t, mt, mt)) == True{} : Bool}
+          stage_ok_refl(t, mt)
+
+def adds_only_refl(ls: List<&2, R.DLine>, +ms: List<&2, Bool>) -> {Laws.adds_only(ls, ms, ms) == True{} : Bool}:
+  match ls:
+    case Nil{}:
+      {==}
+    case Con{+dl, +t}:
+      match ms:
+        case Nil{}:
+          {==}
+        case Con{+m, +mt}:
+          +e1 = Equal.sym(Bool, Laws.implies(m, m), True{}, implies_refl(m))
+          +e2 = Equal.sym(Bool, Bool.and(Bool.not(m), m), False{}, and_not_self(m))
+          %e1 : {Bool.and(_, Bool.and(Laws.implies(Bool.and(Bool.not(m), m), R.is_add(dl)), Laws.adds_only(t, mt, mt))) == True{} : Bool}
+          %e2 : {Bool.and(Laws.implies(_, R.is_add(dl)), Laws.adds_only(t, mt, mt)) == True{} : Bool}
+          adds_only_refl(t, mt)
+
+def twin_at(b: Bool, +dl: R.DLine, +t: List<&2, R.DLine>, +m: Bool, +mt: List<&2, Bool>, +x: Nat, +ws: List<&2, Bool>, +hb: {Bool.and(R.is_add(dl), Nat.is_eq(R.line_text(dl), x)) == b : Bool}, ih: @w: List<&2, Bool> -> {R.twin(t, mt, x) == Some{w} : Maybe<&2, List<&2, Bool>>} -> Both<{Laws.sel_twin(t, w, x) == True{} : Bool}, {Laws.only_adds_with(t, mt, w, x) == True{} : Bool}>, +h: {Bool.pick(Maybe<&2, List<&2, Bool>>, b, Some{True{} <> mt}, R.bcons(m, R.twin(t, mt, x))) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> Both<{Laws.sel_twin(dl <> t, ws, x) == True{} : Bool}, {Laws.only_adds_with(dl <> t, m <> mt, ws, x) == True{} : Bool}>:
+  match b:
+    case True{}:
+      +C = Bool.and(R.is_add(dl), Nat.is_eq(R.line_text(dl), x))
+      +ew = some_inj(List<&2, Bool>, True{} <> mt, ws, h)
+      +sc = Equal.sym(Bool, C, True{}, hb)
+      +i1 = Equal.sym(Bool, Laws.implies(m, True{}), True{}, implies_true_r(m))
+      +i2 = Equal.sym(Bool, Laws.implies(Bool.and(Bool.not(m), True{}), True{}), True{}, implies_true_r(Bool.and(Bool.not(m), True{})))
+      %ew : Both<{Laws.sel_twin(dl <> t, _, x) == True{} : Bool}, {Laws.only_adds_with(dl <> t, m <> mt, _, x) == True{} : Bool}>
+      %sc : Both<{Bool.or(_, Laws.sel_twin(t, mt, x)) == True{} : Bool}, {Bool.and(Laws.implies(m, True{}), Bool.and(Laws.implies(Bool.and(Bool.not(m), True{}), _), Laws.only_adds_with(t, mt, mt, x))) == True{} : Bool}>
+      %i1 : Both<{True{} == True{} : Bool}, {Bool.and(_, Bool.and(Laws.implies(Bool.and(Bool.not(m), True{}), True{}), Laws.only_adds_with(t, mt, mt, x))) == True{} : Bool}>
+      %i2 : Both<{True{} == True{} : Bool}, {Bool.and(_, Laws.only_adds_with(t, mt, mt, x)) == True{} : Bool}>
+      Both{{==}, only_adds_refl(t, mt, x)}
+    case False{}:
+      +tw = List.tail(&2, Bool, ws)
+      -B1 = {R.twin(t, mt, x) == Some{tw} : Maybe<&2, List<&2, Bool>>}
+      -B2 = {ws == m <> tw : List<&2, Bool>}
+      +bi = bcons_inv(m, R.twin(t, mt, x), ws, h)
+      +r = ih(tw, fst(B1, B2, bi))
+      -S1 = {Laws.sel_twin(t, tw, x) == True{} : Bool}
+      -S2 = {Laws.only_adds_with(t, mt, tw, x) == True{} : Bool}
+      +C = Bool.and(R.is_add(dl), Nat.is_eq(R.line_text(dl), x))
+      +ew = Equal.sym(List<&2, Bool>, ws, m <> tw, snd(B1, B2, bi))
+      +s1 = Equal.sym(Bool, Laws.sel_twin(t, tw, x), True{}, fst(S1, S2, r))
+      +e1 = Equal.sym(Bool, Laws.implies(m, m), True{}, implies_refl(m))
+      +e2 = Equal.sym(Bool, Bool.and(Bool.not(m), m), False{}, and_not_self(m))
+      +o = or_true_r(Bool.and(m, C))
+      %ew : Both<{Laws.sel_twin(dl <> t, _, x) == True{} : Bool}, {Laws.only_adds_with(dl <> t, m <> mt, _, x) == True{} : Bool}>
+      %s1 : Both<{Bool.or(Bool.and(m, C), _) == True{} : Bool}, {Bool.and(Laws.implies(m, m), Bool.and(Laws.implies(Bool.and(Bool.not(m), m), C), Laws.only_adds_with(t, mt, tw, x))) == True{} : Bool}>
+      %e1 : Both<{Bool.or(Bool.and(m, C), True{}) == True{} : Bool}, {Bool.and(_, Bool.and(Laws.implies(Bool.and(Bool.not(m), m), C), Laws.only_adds_with(t, mt, tw, x))) == True{} : Bool}>
+      %e2 : Both<{Bool.or(Bool.and(m, C), True{}) == True{} : Bool}, {Bool.and(Laws.implies(_, C), Laws.only_adds_with(t, mt, tw, x)) == True{} : Bool}>
+      Both{o, snd(S1, S2, r)}
+
+def twin_ok(ls: List<&2, R.DLine>, ms: List<&2, Bool>, +x: Nat, +ws: List<&2, Bool>, +h: {R.twin(ls, ms, x) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> Both<{Laws.sel_twin(ls, ws, x) == True{} : Bool}, {Laws.only_adds_with(ls, ms, ws, x) == True{} : Bool}>:
+  match ls:
+    case Nil{}:
+      absurd(Both<{Laws.sel_twin([], ws, x) == True{} : Bool}, {Laws.only_adds_with([], ms, ws, x) == True{} : Bool}>, none_ne_some(List<&2, Bool>, ws, h))
+    case Con{+dl, +t}:
+      match ms:
+        case Nil{}:
+          absurd(Both<{Laws.sel_twin(dl <> t, ws, x) == True{} : Bool}, {Laws.only_adds_with(dl <> t, [], ws, x) == True{} : Bool}>, none_ne_some(List<&2, Bool>, ws, h))
+        case Con{+m, +mt}:
+          twin_at(Bool.and(R.is_add(dl), Nat.is_eq(R.line_text(dl), x)), dl, t, m, mt, x, ws, {==}, w => hw => twin_ok(t, mt, x, w, hw), h)
+
+def sw_rule(b2: Bool, +dl: R.DLine, +t: List<&2, R.DLine>, +m: Bool, +mt: List<&2, Bool>, +ws: List<&2, Bool>, +hb: {R.is_rem_no_eol(dl) == True{} : Bool}, +hb2: {Bool.and(Bool.not(m), R.any_added_on(t, mt)) == b2 : Bool}, +h: {Bool.pick(Maybe<&2, List<&2, Bool>>, b2, R.bcons(True{}, R.twin(t, mt, R.line_text(dl))), Some{m <> mt}) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {Laws.stage_ok(dl <> t, m <> mt, ws) == True{} : Bool}:
+  match b2:
+    case False{}:
+      +ew = some_inj(List<&2, Bool>, m <> mt, ws, h)
+      %ew : {Laws.stage_ok(dl <> t, m <> mt, _) == True{} : Bool}
+      stage_ok_refl(dl <> t, m <> mt)
+    case True{}:
+      +x = R.line_text(dl)
+      +tw = List.tail(&2, Bool, ws)
+      -B1 = {R.twin(t, mt, x) == Some{tw} : Maybe<&2, List<&2, Bool>>}
+      -B2 = {ws == True{} <> tw : List<&2, Bool>}
+      +bi = bcons_inv(True{}, R.twin(t, mt, x), ws, h)
+      -S1 = {Laws.sel_twin(t, tw, x) == True{} : Bool}
+      -S2 = {Laws.only_adds_with(t, mt, tw, x) == True{} : Bool}
+      +tk = twin_ok(t, mt, x, tw, fst(B1, B2, bi))
+      +em = Equal.sym(Bool, m, False{}, not_true_is_false(m, and_l(Bool.not(m), R.any_added_on(t, mt), hb2)))
+      +ew = Equal.sym(List<&2, Bool>, ws, True{} <> tw, snd(B1, B2, bi))
+      +er = Equal.sym(Bool, R.is_rem_no_eol(dl), True{}, hb)
+      +e1 = Equal.sym(Bool, Laws.sel_twin(t, tw, x), True{}, fst(S1, S2, tk))
+      +e2 = Equal.sym(Bool, Laws.only_adds_with(t, mt, tw, x), True{}, snd(S1, S2, tk))
+      %ew : {Laws.stage_ok(dl <> t, m <> mt, _) == True{} : Bool}
+      %em : {Laws.stage_ok(dl <> t, _ <> mt, True{} <> tw) == True{} : Bool}
+      %er : {Bool.and(_, Bool.and(Laws.sel_twin(t, tw, x), Laws.only_adds_with(t, mt, tw, x))) == True{} : Bool}
+      %e1 : {Bool.and(_, Laws.only_adds_with(t, mt, tw, x)) == True{} : Bool}
+      %e2 : {_ == True{} : Bool}
+      {==}
+
+def sw_at(b: Bool, +dl: R.DLine, +t: List<&2, R.DLine>, +m: Bool, +mt: List<&2, Bool>, +ws: List<&2, Bool>, +hb: {R.is_rem_no_eol(dl) == b : Bool}, ih: @w: List<&2, Bool> -> {R.widen(R.Stage{}, t, mt) == Some{w} : Maybe<&2, List<&2, Bool>>} -> {Laws.stage_ok(t, mt, w) == True{} : Bool}, +h: {Bool.pick(Maybe<&2, List<&2, Bool>>, b, R.widen.rule(R.Stage{}, dl, m, t, mt), R.bcons(m, R.widen(R.Stage{}, t, mt))) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {Laws.stage_ok(dl <> t, m <> mt, ws) == True{} : Bool}:
+  match b:
+    case True{}:
+      sw_rule(Bool.and(Bool.not(m), R.any_added_on(t, mt)), dl, t, m, mt, ws, hb, {==}, h)
+    case False{}:
+      +tw = List.tail(&2, Bool, ws)
+      -B1 = {R.widen(R.Stage{}, t, mt) == Some{tw} : Maybe<&2, List<&2, Bool>>}
+      -B2 = {ws == m <> tw : List<&2, Bool>}
+      +bi = bcons_inv(m, R.widen(R.Stage{}, t, mt), ws, h)
+      +X = Bool.and(R.is_rem_no_eol(dl), Bool.and(Laws.sel_twin(t, tw, R.line_text(dl)), Laws.only_adds_with(t, mt, tw, R.line_text(dl))))
+      +ew = Equal.sym(List<&2, Bool>, ws, m <> tw, snd(B1, B2, bi))
+      +e1 = Equal.sym(Bool, Laws.implies(m, m), True{}, implies_refl(m))
+      +e2 = Equal.sym(Bool, Bool.and(Bool.not(m), m), False{}, and_not_self(m))
+      %ew : {Laws.stage_ok(dl <> t, m <> mt, _) == True{} : Bool}
+      %e1 : {Bool.and(_, Bool.pick(Bool, Bool.and(Bool.not(m), m), X, Laws.stage_ok(t, mt, tw))) == True{} : Bool}
+      %e2 : {Bool.pick(Bool, _, X, Laws.stage_ok(t, mt, tw)) == True{} : Bool}
+      ih(tw, fst(B1, B2, bi))
+
+def stage_widen(ls: List<&2, R.DLine>, ms: List<&2, Bool>, +ws: List<&2, Bool>, +h: {R.widen(R.Stage{}, ls, ms) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {Laws.stage_ok(ls, ms, ws) == True{} : Bool}:
+  match ls:
+    case Nil{}:
+      {==}
+    case Con{+dl, +t}:
+      match ms:
+        case Nil{}:
+          {==}
+        case Con{+m, +mt}:
+          sw_at(R.is_rem_no_eol(dl), dl, t, m, mt, ws, {==}, w => hw => stage_widen(t, mt, w, hw), h)
+
+def Laws.r30_stage_widen_keeps_text(ls, ms, ws, h):
+  stage_widen(ls, ms, ws, h)
+
+def all_added_ok(ls: List<&2, R.DLine>, ms: List<&2, Bool>) -> {Laws.adds_only(ls, ms, R.all_added(ls, ms)) == True{} : Bool}:
+  match ls:
+    case Nil{}:
+      {==}
+    case Con{+dl, +t}:
+      match ms:
+        case Nil{}:
+          {==}
+        case Con{+m, +mt}:
+          match m:
+            case True{}:
+              +A = R.is_add(dl)
+              +o = Equal.sym(Bool, Bool.or(A, True{}), True{}, or_true_r(A))
+              %o : {Bool.and(_, Laws.adds_only(t, mt, R.all_added(t, mt))) == True{} : Bool}
+              all_added_ok(t, mt)
+            case False{}:
+              +A = R.is_add(dl)
+              +o = Equal.sym(Bool, Laws.implies(Bool.or(A, False{}), A), True{}, impl_or_false(A))
+              %o : {Bool.and(_, Laws.adds_only(t, mt, R.all_added(t, mt))) == True{} : Bool}
+              all_added_ok(t, mt)
+
+def uw_rule(m: Bool, +dl: R.DLine, +t: List<&2, R.DLine>, +mt: List<&2, Bool>, +ws: List<&2, Bool>, +h: {R.widen.rule(R.Unstage{}, dl, m, t, mt) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {Laws.adds_only(dl <> t, m <> mt, ws) == True{} : Bool}:
+  match m:
+    case False{}:
+      +ew = some_inj(List<&2, Bool>, False{} <> mt, ws, h)
+      %ew : {Laws.adds_only(dl <> t, False{} <> mt, _) == True{} : Bool}
+      adds_only_refl(dl <> t, False{} <> mt)
+    case True{}:
+      +ew = some_inj(List<&2, Bool>, True{} <> R.all_added(t, mt), ws, h)
+      %ew : {Laws.adds_only(dl <> t, True{} <> mt, _) == True{} : Bool}
+      all_added_ok(t, mt)
+
+def uw_at(b: Bool, +dl: R.DLine, +t: List<&2, R.DLine>, +m: Bool, +mt: List<&2, Bool>, +ws: List<&2, Bool>, ih: @w: List<&2, Bool> -> {R.widen(R.Unstage{}, t, mt) == Some{w} : Maybe<&2, List<&2, Bool>>} -> {Laws.adds_only(t, mt, w) == True{} : Bool}, +h: {Bool.pick(Maybe<&2, List<&2, Bool>>, b, R.widen.rule(R.Unstage{}, dl, m, t, mt), R.bcons(m, R.widen(R.Unstage{}, t, mt))) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {Laws.adds_only(dl <> t, m <> mt, ws) == True{} : Bool}:
+  match b:
+    case True{}:
+      uw_rule(m, dl, t, mt, ws, h)
+    case False{}:
+      +tw = List.tail(&2, Bool, ws)
+      -B1 = {R.widen(R.Unstage{}, t, mt) == Some{tw} : Maybe<&2, List<&2, Bool>>}
+      -B2 = {ws == m <> tw : List<&2, Bool>}
+      +bi = bcons_inv(m, R.widen(R.Unstage{}, t, mt), ws, h)
+      +ew = Equal.sym(List<&2, Bool>, ws, m <> tw, snd(B1, B2, bi))
+      +e1 = Equal.sym(Bool, Laws.implies(m, m), True{}, implies_refl(m))
+      +e2 = Equal.sym(Bool, Bool.and(Bool.not(m), m), False{}, and_not_self(m))
+      %ew : {Laws.adds_only(dl <> t, m <> mt, _) == True{} : Bool}
+      %e1 : {Bool.and(_, Bool.and(Laws.implies(Bool.and(Bool.not(m), m), R.is_add(dl)), Laws.adds_only(t, mt, tw))) == True{} : Bool}
+      %e2 : {Bool.and(Laws.implies(_, R.is_add(dl)), Laws.adds_only(t, mt, tw)) == True{} : Bool}
+      ih(tw, fst(B1, B2, bi))
+
+def unstage_widen(ls: List<&2, R.DLine>, ms: List<&2, Bool>, +ws: List<&2, Bool>, +h: {R.widen(R.Unstage{}, ls, ms) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {Laws.adds_only(ls, ms, ws) == True{} : Bool}:
+  match ls:
+    case Nil{}:
+      {==}
+    case Con{+dl, +t}:
+      match ms:
+        case Nil{}:
+          {==}
+        case Con{+m, +mt}:
+          uw_at(R.is_rem_no_eol(dl), dl, t, m, mt, ws, w => hw => unstage_widen(t, mt, w, hw), h)
+
+def Laws.r30_unstage_widen_only_adds(ls, ms, ws, h):
+  unstage_widen(ls, ms, ws, h)
+
+def bcons_some(+m: Bool, r: Maybe<&2, List<&2, Bool>>, +h: {Maybe.is_some(&2, List<&2, Bool>, r) == True{} : Bool}) -> {Maybe.is_some(&2, List<&2, Bool>, R.bcons(m, r)) == True{} : Bool}:
+  match r:
+    case None{}:
+      absurd({False{} == True{} : Bool}, false_ne_true(h))
+    case Some{_}:
+      {==}
+
+def un_at(b: Bool, +dl: R.DLine, +t: List<&2, R.DLine>, m: Bool, +mt: List<&2, Bool>, +ih: {Maybe.is_some(&2, List<&2, Bool>, R.widen(R.Unstage{}, t, mt)) == True{} : Bool}) -> {Maybe.is_some(&2, List<&2, Bool>, Bool.pick(Maybe<&2, List<&2, Bool>>, b, R.widen.rule(R.Unstage{}, dl, m, t, mt), R.bcons(m, R.widen(R.Unstage{}, t, mt)))) == True{} : Bool}:
+  match b:
+    case True{}:
+      match m:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      bcons_some(m, R.widen(R.Unstage{}, t, mt), ih)
+
+def Laws.r30_unstage_never_refuses(ls, ms):
+  match ls:
+    case Nil{}:
+      {==}
+    case Con{+dl, +t}:
+      match ms:
+        case Nil{}:
+          {==}
+        case Con{+m, +mt}:
+          un_at(R.is_rem_no_eol(dl), dl, t, m, mt, Laws.r30_unstage_never_refuses(t, mt))
