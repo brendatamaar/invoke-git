@@ -10,10 +10,10 @@ Law 1, 2, 3, sisi diff law 7, dan law 14 terbukti di Bend; fungsi Rust diuji ter
 Bagian 1 (desain, hanya dokumen):
 - [x] Desain di bawah ("Desain") + entri `docs/DECISIONS.md` berstatus usulan.
 - [x] Review silang read-only oleh keluarga model lain; temuan terverifikasi masuk desain, yang ditolak dicatat dengan alasan.
-- [ ] **Berhenti** menunggu persetujuan user.
+- [x] **Berhenti** menunggu persetujuan user. Disetujui 2026-12-02.
 
 Bagian 2 (hanya setelah disetujui):
-- [ ] D1 (subagen worktree "diff"): `specs/bend/diff/` (`WIRE`, `REF`, `LAWS`, `PROOF`, `RUN`) dan `crates/diff/tests/conformance.rs`.
+- [ ] D1 (subagen worktree "diff"): `specs/bend/diff/` (`WIRE`, `REF`, `LAWS`, `PROOF`, `RUN`) dan `crates/diff/tests/conformance.rs`, termasuk Stage/Unstage (`R30`) sebagai `also` Law 15.
 - [ ] G1 (subagen worktree "graph"): `specs/bend/graph/` (file sama) dan `crates/graph/tests/conformance.rs`.
 - [ ] Planted bug per area (lihat "Planted bug"), hasilnya dicatat di Handoff notes.
 - [ ] Orkestrator: `crates/harness/src/laws.rs`, `docs/spec/verification.md` (tabel law, reference per law, Bend targets, Fixtures and CI), CI Bend, `specs/bend/README.md`.
@@ -22,7 +22,7 @@ Bagian 2 (hanya setelah disetujui):
 
 ## Definition of Done
 - `timeout 600 bend specs/bend/diff/PROOF.bend --verdict` dan `timeout 600 bend specs/bend/graph/PROOF.bend --verdict` mencetak `ALL PROOFS CHECK`; tiap file Bend punya `covers:` dan `sync:`.
-- `INVOKE_BEND=required cargo xtask check --core` lulus di VPS dengan Bend terpasang. **Usulan pengecualian (butuh persetujuan user):** sama seperti F1/F2, boleh gagal hanya pada tiga tes pre-existing P13/P14 (`linked_worktree_with_relative_git_file_pointer_is_discovered_independently`, `app_folder_match_ignores_case_when_asked`, `the_apps_own_mingit_on_path_is_not_a_system_git`).
+- `INVOKE_BEND=required cargo xtask check --core` lulus di VPS dengan Bend terpasang. **Pengecualian (disetujui user):** sama seperti F1/F2, boleh gagal hanya pada tiga tes pre-existing P13/P14 (`linked_worktree_with_relative_git_file_pointer_is_discovered_independently`, `app_folder_match_ignores_case_when_asked`, `the_apps_own_mingit_on_path_is_not_a_system_git`).
 - `cargo test -p harness --test laws_registry` lulus.
 - Setiap planted bug terlihat gagal di conformance test yang tepat, dicatat di Handoff notes, lalu dikembalikan.
 - Di CI Linux conformance gagal jika Bend tidak ada (`INVOKE_BEND=required`); di Windows/macOS skip dengan pesan jelas.
@@ -32,7 +32,7 @@ Kode produk, kecuali prompt fase memintanya (`specs/BRIEF.md`, "Aturan kesetiaan
 
 ## Desain
 
-Status: **usulan**, menunggu persetujuan user.
+Status: **disetujui user** (2026-12-02), termasuk ketiga usulan di Handoff notes.
 
 ### Dua pendekatan reference
 
@@ -153,3 +153,7 @@ Satu per kasus, di worktree, dikembalikan setelah terlihat gagal:
   2. Proptest law 7/header (`line_selection_gives_exactly_the_selected_change`, `discarding_a_hunk_keeps_the_other_hunks`, `header_counts_match_the_body`) tetap di F3 dan ditinjau ulang di F4? Usulan: ya.
   3. Conformance `R30` (Stage/Unstage, Law 15) ikut F3 sebagai `also` Law 15 (owner tetap F4), sesuai `verification.md`? Usulan: ya. Alternatif: potong scope ke Discard saja dan pindahkan baris `verification.md` 81 dan 87–89 ke F4.
 - Review silang (Gemini 4 Neon, read-only): 7 temuan, semua diverifikasi di kode dan diterima: (1) paritas `TextDiff::apply` Rust / R29; (2) diff dikirim lengkap (`old_no`/`new_no`/`stats`/`note`), `Nat.sub` jenuh, cek `hunks_with_context`; (3) tokenizer patch: `\r` sebelum penanda EOF, cek `new_start`, header file ketat; (4) `check_layout` satu lintasan dengan `edges_in`/`passing` persis, semua baris, pernyataan semantik terpisah untuk lemma *sound*; (5) `INVOKE_BEND` nilai tak dikenal, telemetry + timeout di runner, gating matrix CI, grep `@unsafe`, `markers` registry; (6) `note == None` law 2, `InputTooLarge` tetap unit test; (7) `POOL` tanpa `\0`/`\r`, flake `UnexpressibleSelection`, alasan `R30` keliru. Tidak ada yang ditolak. Planted bug ditambah (7, 8).
+
+### 2026-12-02 — Persetujuan
+
+User menyetujui desain dan ketiga usulan: (1) pengecualian DoD tiga tes P13/P14; (2) tiga proptest law 7/header di `patch.rs` tetap sampai F4; (3) conformance `R30` (Stage/Unstage) ikut F3 sebagai `also` Law 15, owner tetap F4. Bagian 2 dimulai.
