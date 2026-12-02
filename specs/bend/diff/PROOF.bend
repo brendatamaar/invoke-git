@@ -2435,3 +2435,138 @@ def Laws.r30_unstage_never_refuses(ls, ms):
           {==}
         case Con{+m, +mt}:
           un_at(R.is_rem_no_eol(dl), dl, t, m, mt, Laws.r30_unstage_never_refuses(t, mt))
+
+def ndisc(n: Nat) -> Type:
+  match n:
+    case 0n:
+      Unit
+    case 1n+_:
+      Empty
+
+def zero_ne_succ(+n: Nat, +h: {0n == 1n+n : Nat}) -> Empty:
+  %h : ndisc(_)
+  Unit{}
+
+def succ_ne_zero(+n: Nat, +h: {1n+n == 0n : Nat}) -> Empty:
+  zero_ne_succ(n, Equal.sym(Nat, 1n+n, 0n, h))
+
+def npred(n: Nat) -> Nat:
+  match n:
+    case 0n:
+      0n
+    case 1n+p:
+      p
+
+def succ_inj(+a: Nat, +b: Nat, +h: {1n+a == 1n+b : Nat}) -> {a == b : Nat}:
+  Equal.cong(Nat, Nat, x => npred(x), 1n+a, 1n+b, h)
+
+def twin_len_at(b: Bool, +m: Bool, +mt: List<&2, Bool>, +t: List<&2, R.DLine>, +x: Nat, +ws: List<&2, Bool>, ih: @w: List<&2, Bool> -> {R.twin(t, mt, x) == Some{w} : Maybe<&2, List<&2, Bool>>} -> {List.length(&2, Bool, w) == List.length(&2, Bool, mt) : Nat}, +h: {Bool.pick(Maybe<&2, List<&2, Bool>>, b, Some{True{} <> mt}, R.bcons(m, R.twin(t, mt, x))) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {List.length(&2, Bool, ws) == 1n+List.length(&2, Bool, mt) : Nat}:
+  match b:
+    case True{}:
+      +ew = some_inj(List<&2, Bool>, True{} <> mt, ws, h)
+      %ew : {List.length(&2, Bool, _) == 1n+List.length(&2, Bool, mt) : Nat}
+      {==}
+    case False{}:
+      +tw = List.tail(&2, Bool, ws)
+      -B1 = {R.twin(t, mt, x) == Some{tw} : Maybe<&2, List<&2, Bool>>}
+      -B2 = {ws == m <> tw : List<&2, Bool>}
+      +bi = bcons_inv(m, R.twin(t, mt, x), ws, h)
+      +ew = Equal.sym(List<&2, Bool>, ws, m <> tw, snd(B1, B2, bi))
+      %ew : {List.length(&2, Bool, _) == 1n+List.length(&2, Bool, mt) : Nat}
+      Equal.cong(Nat, Nat, n => 1n+n, List.length(&2, Bool, tw), List.length(&2, Bool, mt), ih(tw, fst(B1, B2, bi)))
+
+def twin_len(ls: List<&2, R.DLine>, ms: List<&2, Bool>, +x: Nat, +ws: List<&2, Bool>, +h: {R.twin(ls, ms, x) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {List.length(&2, Bool, ws) == List.length(&2, Bool, ms) : Nat}:
+  match ls:
+    case Nil{}:
+      absurd({List.length(&2, Bool, ws) == List.length(&2, Bool, ms) : Nat}, none_ne_some(List<&2, Bool>, ws, h))
+    case Con{+dl, +t}:
+      match ms:
+        case Nil{}:
+          absurd({List.length(&2, Bool, ws) == 0n : Nat}, none_ne_some(List<&2, Bool>, ws, h))
+        case Con{+m, +mt}:
+          twin_len_at(Bool.and(R.is_add(dl), Nat.is_eq(R.line_text(dl), x)), m, mt, t, x, ws, w => hw => twin_len(t, mt, x, w, hw), h)
+
+def all_added_len(ls: List<&2, R.DLine>, ms: List<&2, Bool>, +hl: {List.length(&2, R.DLine, ls) == List.length(&2, Bool, ms) : Nat}) -> {List.length(&2, Bool, R.all_added(ls, ms)) == List.length(&2, R.DLine, ls) : Nat}:
+  match ls:
+    case Nil{}:
+      match ms:
+        case Nil{}:
+          {==}
+        case Con{_, +mt}:
+          absurd({0n == 0n : Nat}, zero_ne_succ(List.length(&2, Bool, mt), hl))
+    case Con{_, +t}:
+      match ms:
+        case Nil{}:
+          absurd({0n == 1n+List.length(&2, R.DLine, t) : Nat}, succ_ne_zero(List.length(&2, R.DLine, t), hl))
+        case Con{_, +mt}:
+          +ht = succ_inj(List.length(&2, R.DLine, t), List.length(&2, Bool, mt), hl)
+          Equal.cong(Nat, Nat, n => 1n+n, List.length(&2, Bool, R.all_added(t, mt)), List.length(&2, R.DLine, t), all_added_len(t, mt, ht))
+
+def wl_stage_rule(b2: Bool, +dl: R.DLine, +t: List<&2, R.DLine>, +m: Bool, +mt: List<&2, Bool>, +ws: List<&2, Bool>, +ht: {List.length(&2, R.DLine, t) == List.length(&2, Bool, mt) : Nat}, +h: {Bool.pick(Maybe<&2, List<&2, Bool>>, b2, R.bcons(True{}, R.twin(t, mt, R.line_text(dl))), Some{m <> mt}) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {List.length(&2, Bool, ws) == 1n+List.length(&2, R.DLine, t) : Nat}:
+  match b2:
+    case False{}:
+      +ew = some_inj(List<&2, Bool>, m <> mt, ws, h)
+      %ew : {List.length(&2, Bool, _) == 1n+List.length(&2, R.DLine, t) : Nat}
+      Equal.cong(Nat, Nat, n => 1n+n, List.length(&2, Bool, mt), List.length(&2, R.DLine, t), Equal.sym(Nat, List.length(&2, R.DLine, t), List.length(&2, Bool, mt), ht))
+    case True{}:
+      +tw = List.tail(&2, Bool, ws)
+      -B1 = {R.twin(t, mt, R.line_text(dl)) == Some{tw} : Maybe<&2, List<&2, Bool>>}
+      -B2 = {ws == True{} <> tw : List<&2, Bool>}
+      +bi = bcons_inv(True{}, R.twin(t, mt, R.line_text(dl)), ws, h)
+      +ew = Equal.sym(List<&2, Bool>, ws, True{} <> tw, snd(B1, B2, bi))
+      +etw = Equal.trans(Nat, List.length(&2, Bool, tw), List.length(&2, Bool, mt), List.length(&2, R.DLine, t), twin_len(t, mt, R.line_text(dl), tw, fst(B1, B2, bi)), Equal.sym(Nat, List.length(&2, R.DLine, t), List.length(&2, Bool, mt), ht))
+      %ew : {List.length(&2, Bool, _) == 1n+List.length(&2, R.DLine, t) : Nat}
+      Equal.cong(Nat, Nat, n => 1n+n, List.length(&2, Bool, tw), List.length(&2, R.DLine, t), etw)
+
+def wl_rule(dir: R.Dir, +dl: R.DLine, +t: List<&2, R.DLine>, +m: Bool, +mt: List<&2, Bool>, +ws: List<&2, Bool>, +ht: {List.length(&2, R.DLine, t) == List.length(&2, Bool, mt) : Nat}, +h: {R.widen.rule(dir, dl, m, t, mt) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {List.length(&2, Bool, ws) == 1n+List.length(&2, R.DLine, t) : Nat}:
+  match dir:
+    case R.Stage{}:
+      wl_stage_rule(Bool.and(Bool.not(m), R.any_added_on(t, mt)), dl, t, m, mt, ws, ht, h)
+    case R.Unstage{}:
+      match m:
+        case False{}:
+          +ew = some_inj(List<&2, Bool>, False{} <> mt, ws, h)
+          %ew : {List.length(&2, Bool, _) == 1n+List.length(&2, R.DLine, t) : Nat}
+          Equal.cong(Nat, Nat, n => 1n+n, List.length(&2, Bool, mt), List.length(&2, R.DLine, t), Equal.sym(Nat, List.length(&2, R.DLine, t), List.length(&2, Bool, mt), ht))
+        case True{}:
+          +ew = some_inj(List<&2, Bool>, True{} <> R.all_added(t, mt), ws, h)
+          %ew : {List.length(&2, Bool, _) == 1n+List.length(&2, R.DLine, t) : Nat}
+          Equal.cong(Nat, Nat, n => 1n+n, List.length(&2, Bool, R.all_added(t, mt)), List.length(&2, R.DLine, t), all_added_len(t, mt, ht))
+    case R.Discard{}:
+      +ew = some_inj(List<&2, Bool>, m <> mt, ws, h)
+      %ew : {List.length(&2, Bool, _) == 1n+List.length(&2, R.DLine, t) : Nat}
+      Equal.cong(Nat, Nat, n => 1n+n, List.length(&2, Bool, mt), List.length(&2, R.DLine, t), Equal.sym(Nat, List.length(&2, R.DLine, t), List.length(&2, Bool, mt), ht))
+
+def wl_at(b: Bool, +dir: R.Dir, +dl: R.DLine, +t: List<&2, R.DLine>, +m: Bool, +mt: List<&2, Bool>, +ws: List<&2, Bool>, +ht: {List.length(&2, R.DLine, t) == List.length(&2, Bool, mt) : Nat}, ih: @w: List<&2, Bool> -> {R.widen(dir, t, mt) == Some{w} : Maybe<&2, List<&2, Bool>>} -> {List.length(&2, Bool, w) == List.length(&2, R.DLine, t) : Nat}, +h: {Bool.pick(Maybe<&2, List<&2, Bool>>, b, R.widen.rule(dir, dl, m, t, mt), R.bcons(m, R.widen(dir, t, mt))) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {List.length(&2, Bool, ws) == 1n+List.length(&2, R.DLine, t) : Nat}:
+  match b:
+    case True{}:
+      wl_rule(dir, dl, t, m, mt, ws, ht, h)
+    case False{}:
+      +tw = List.tail(&2, Bool, ws)
+      -B1 = {R.widen(dir, t, mt) == Some{tw} : Maybe<&2, List<&2, Bool>>}
+      -B2 = {ws == m <> tw : List<&2, Bool>}
+      +bi = bcons_inv(m, R.widen(dir, t, mt), ws, h)
+      +ew = Equal.sym(List<&2, Bool>, ws, m <> tw, snd(B1, B2, bi))
+      %ew : {List.length(&2, Bool, _) == 1n+List.length(&2, R.DLine, t) : Nat}
+      Equal.cong(Nat, Nat, n => 1n+n, List.length(&2, Bool, tw), List.length(&2, R.DLine, t), ih(tw, fst(B1, B2, bi)))
+
+def widen_len(+dir: R.Dir, ls: List<&2, R.DLine>, ms: List<&2, Bool>, +ws: List<&2, Bool>, +hl: {List.length(&2, R.DLine, ls) == List.length(&2, Bool, ms) : Nat}, +h: {R.widen(dir, ls, ms) == Some{ws} : Maybe<&2, List<&2, Bool>>}) -> {List.length(&2, Bool, ws) == List.length(&2, R.DLine, ls) : Nat}:
+  match ls:
+    case Nil{}:
+      match ms:
+        case Nil{}:
+          +ew = some_inj(List<&2, Bool>, [], ws, h)
+          %ew : {List.length(&2, Bool, _) == 0n : Nat}
+          {==}
+        case Con{_, +mt}:
+          absurd({List.length(&2, Bool, ws) == 0n : Nat}, zero_ne_succ(List.length(&2, Bool, mt), hl))
+    case Con{+dl, +t}:
+      match ms:
+        case Nil{}:
+          absurd({List.length(&2, Bool, ws) == 1n+List.length(&2, R.DLine, t) : Nat}, succ_ne_zero(List.length(&2, R.DLine, t), hl))
+        case Con{+m, +mt}:
+          +ht = succ_inj(List.length(&2, R.DLine, t), List.length(&2, Bool, mt), hl)
+          wl_at(R.is_rem_no_eol(dl), dir, dl, t, m, mt, ws, ht, w => hw => widen_len(dir, t, mt, w, ht, hw), h)
+
+def Laws.r30_widen_keeps_length(dir, ls, ms, ws, hl, h):
+  widen_len(dir, ls, ms, ws, hl, h)

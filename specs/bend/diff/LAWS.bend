@@ -378,3 +378,14 @@ law r30_unstage_never_refuses:
   for +ls: List<&2, R.DLine>
   for +ms: List<&2, Bool>
   {Maybe.is_some(&2, List<&2, Bool>, R.widen(R.Unstage{}, ls, ms)) == True{} : Bool}
+
+# R30: widening keeps the selection the same length as the hunk (so the
+# per-position laws above cannot hold vacuously on a shortened mask).
+law r30_widen_keeps_length:
+  for +dir: R.Dir
+  for +ls: List<&2, R.DLine>
+  for +ms: List<&2, Bool>
+  for +ws: List<&2, Bool>
+  for +hl: {List.length(&2, R.DLine, ls) == List.length(&2, Bool, ms) : Nat}
+  for +h: {R.widen(dir, ls, ms) == Some{ws} : Maybe<&2, List<&2, Bool>>}
+  {List.length(&2, Bool, ws) == List.length(&2, R.DLine, ls) : Nat}
