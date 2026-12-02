@@ -77,7 +77,7 @@ def law14(cs: List<&2, R.Commit>, rows: List<&2, R.Row>) -> Bool:
   match cs rows:
     case Nil{} Nil{}:
       True{}
-    case Con{+c, ct} Con{+r, rt}:
+    case Con{+c, +ct} Con{+r, +rt}:
       Bool.and(flags_ok(c, r), Bool.and(outs_reach(R.eff(c), R.Row.outs(r), ct, rt), law14(ct, rt)))
     case _ _:
       False{}

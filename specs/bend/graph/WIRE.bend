@@ -198,15 +198,21 @@ def p_bool(ts: List<&2, Nat>) -> Pr<Bool>:
 
 # ---- list of Nat (parents)
 
+def s_nat(n: Nat, rest: List<&2, Nat>) -> List<&2, Nat>:
+  n <> rest
+
 def s_nats.go(xs: List<&2, Nat>, rest: List<&2, Nat>) -> List<&2, Nat>:
   match xs:
     case Nil{}:
       rest
     case Con{x, t}:
-      x <> s_nats.go(t, rest)
+      s_nat(x, s_nats.go(t, rest))
 
 def s_nats(+xs: List<&2, Nat>, rest: List<&2, Nat>) -> List<&2, Nat>:
   List.length(&2, Nat, xs) <> s_nats.go(xs, rest)
+
+def p_nats.cons(+x: Pr<Nat>, +r: Pr<List<&2, Nat>>) -> Pr<List<&2, Nat>>:
+  Pr{Pr.val(Nat, x) <> Pr.val(List<&2, Nat>, r), Pr.rest(List<&2, Nat>, r), Bool.and(Pr.ok(Nat, x), Pr.ok(List<&2, Nat>, r))}
 
 def p_nats.go(k: Nat, ts: List<&2, Nat>) -> Pr<List<&2, Nat>>:
   match k:
@@ -214,13 +220,16 @@ def p_nats.go(k: Nat, ts: List<&2, Nat>) -> Pr<List<&2, Nat>>:
       Pr{[], ts, True{}}
     case 1n+j:
       +x = p_nat(ts)
-      +r = p_nats.go(j, Pr.rest(Nat, x))
-      Pr{Pr.val(Nat, x) <> Pr.val(List<&2, Nat>, r), Pr.rest(List<&2, Nat>, r), Bool.and(Pr.ok(Nat, x), Pr.ok(List<&2, Nat>, r))}
+      p_nats.cons(x, p_nats.go(j, Pr.rest(Nat, x)))
+
+def p_nats.fin(ok: Bool, +r: Pr<List<&2, Nat>>) -> Pr<List<&2, Nat>>:
+  Pr{Pr.val(List<&2, Nat>, r), Pr.rest(List<&2, Nat>, r), Bool.and(ok, Pr.ok(List<&2, Nat>, r))}
+
+def p_nats.k(+n: Pr<Nat>) -> Pr<List<&2, Nat>>:
+  p_nats.fin(Pr.ok(Nat, n), p_nats.go(Pr.val(Nat, n), Pr.rest(Nat, n)))
 
 def p_nats(ts: List<&2, Nat>) -> Pr<List<&2, Nat>>:
-  +n = p_nat(ts)
-  +r = p_nats.go(Pr.val(Nat, n), Pr.rest(Nat, n))
-  Pr{Pr.val(List<&2, Nat>, r), Pr.rest(List<&2, Nat>, r), Bool.and(Pr.ok(Nat, n), Pr.ok(List<&2, Nat>, r))}
+  p_nats.k(p_nat(ts))
 
 # ---- Edge and list of Edge
 
@@ -244,19 +253,25 @@ def s_edges.go(xs: List<&2, R.Edge>, rest: List<&2, Nat>) -> List<&2, Nat>:
 def s_edges(+xs: List<&2, R.Edge>, rest: List<&2, Nat>) -> List<&2, Nat>:
   List.length(&2, R.Edge, xs) <> s_edges.go(xs, rest)
 
+def p_edges.cons(+x: Pr<R.Edge>, +r: Pr<List<&2, R.Edge>>) -> Pr<List<&2, R.Edge>>:
+  Pr{Pr.val(R.Edge, x) <> Pr.val(List<&2, R.Edge>, r), Pr.rest(List<&2, R.Edge>, r), Bool.and(Pr.ok(R.Edge, x), Pr.ok(List<&2, R.Edge>, r))}
+
 def p_edges.go(k: Nat, ts: List<&2, Nat>) -> Pr<List<&2, R.Edge>>:
   match k:
     case 0n:
       Pr{[], ts, True{}}
     case 1n+j:
       +x = p_edge(ts)
-      +r = p_edges.go(j, Pr.rest(R.Edge, x))
-      Pr{Pr.val(R.Edge, x) <> Pr.val(List<&2, R.Edge>, r), Pr.rest(List<&2, R.Edge>, r), Bool.and(Pr.ok(R.Edge, x), Pr.ok(List<&2, R.Edge>, r))}
+      p_edges.cons(x, p_edges.go(j, Pr.rest(R.Edge, x)))
+
+def p_edges.fin(ok: Bool, +r: Pr<List<&2, R.Edge>>) -> Pr<List<&2, R.Edge>>:
+  Pr{Pr.val(List<&2, R.Edge>, r), Pr.rest(List<&2, R.Edge>, r), Bool.and(ok, Pr.ok(List<&2, R.Edge>, r))}
+
+def p_edges.k(+n: Pr<Nat>) -> Pr<List<&2, R.Edge>>:
+  p_edges.fin(Pr.ok(Nat, n), p_edges.go(Pr.val(Nat, n), Pr.rest(Nat, n)))
 
 def p_edges(ts: List<&2, Nat>) -> Pr<List<&2, R.Edge>>:
-  +n = p_nat(ts)
-  +r = p_edges.go(Pr.val(Nat, n), Pr.rest(Nat, n))
-  Pr{Pr.val(List<&2, R.Edge>, r), Pr.rest(List<&2, R.Edge>, r), Bool.and(Pr.ok(Nat, n), Pr.ok(List<&2, R.Edge>, r))}
+  p_edges.k(p_nat(ts))
 
 # ---- Commit and list of Commit
 
@@ -265,11 +280,15 @@ def s_commit(c: R.Commit, rest: List<&2, Nat>) -> List<&2, Nat>:
     case R.Commit{id, ps, tr}:
       id <> s_nats(ps, s_bool(tr, rest))
 
+def p_commit.c(id: Nat, ps: List<&2, Nat>, ok: Bool, +c: Pr<Bool>) -> Pr<R.Commit>:
+  Pr{R.Commit{id, ps, Pr.val(Bool, c)}, Pr.rest(Bool, c), Bool.and(ok, Pr.ok(Bool, c))}
+
+def p_commit.b(id: Nat, ok: Bool, +b: Pr<List<&2, Nat>>) -> Pr<R.Commit>:
+  p_commit.c(id, Pr.val(List<&2, Nat>, b), Bool.and(ok, Pr.ok(List<&2, Nat>, b)), p_bool(Pr.rest(List<&2, Nat>, b)))
+
 def p_commit(ts: List<&2, Nat>) -> Pr<R.Commit>:
   +a = p_nat(ts)
-  +b = p_nats(Pr.rest(Nat, a))
-  +c = p_bool(Pr.rest(List<&2, Nat>, b))
-  Pr{R.Commit{Pr.val(Nat, a), Pr.val(List<&2, Nat>, b), Pr.val(Bool, c)}, Pr.rest(Bool, c), Bool.and(Pr.ok(Nat, a), Bool.and(Pr.ok(List<&2, Nat>, b), Pr.ok(Bool, c)))}
+  p_commit.b(Pr.val(Nat, a), Pr.ok(Nat, a), p_nats(Pr.rest(Nat, a)))
 
 def s_commits.go(xs: List<&2, R.Commit>, rest: List<&2, Nat>) -> List<&2, Nat>:
   match xs:
@@ -281,19 +300,25 @@ def s_commits.go(xs: List<&2, R.Commit>, rest: List<&2, Nat>) -> List<&2, Nat>:
 def s_commits(+xs: List<&2, R.Commit>, rest: List<&2, Nat>) -> List<&2, Nat>:
   List.length(&2, R.Commit, xs) <> s_commits.go(xs, rest)
 
+def p_commits.cons(+x: Pr<R.Commit>, +r: Pr<List<&2, R.Commit>>) -> Pr<List<&2, R.Commit>>:
+  Pr{Pr.val(R.Commit, x) <> Pr.val(List<&2, R.Commit>, r), Pr.rest(List<&2, R.Commit>, r), Bool.and(Pr.ok(R.Commit, x), Pr.ok(List<&2, R.Commit>, r))}
+
 def p_commits.go(k: Nat, ts: List<&2, Nat>) -> Pr<List<&2, R.Commit>>:
   match k:
     case 0n:
       Pr{[], ts, True{}}
     case 1n+j:
       +x = p_commit(ts)
-      +r = p_commits.go(j, Pr.rest(R.Commit, x))
-      Pr{Pr.val(R.Commit, x) <> Pr.val(List<&2, R.Commit>, r), Pr.rest(List<&2, R.Commit>, r), Bool.and(Pr.ok(R.Commit, x), Pr.ok(List<&2, R.Commit>, r))}
+      p_commits.cons(x, p_commits.go(j, Pr.rest(R.Commit, x)))
+
+def p_commits.fin(ok: Bool, +r: Pr<List<&2, R.Commit>>) -> Pr<List<&2, R.Commit>>:
+  Pr{Pr.val(List<&2, R.Commit>, r), Pr.rest(List<&2, R.Commit>, r), Bool.and(ok, Pr.ok(List<&2, R.Commit>, r))}
+
+def p_commits.k(+n: Pr<Nat>) -> Pr<List<&2, R.Commit>>:
+  p_commits.fin(Pr.ok(Nat, n), p_commits.go(Pr.val(Nat, n), Pr.rest(Nat, n)))
 
 def p_commits(ts: List<&2, Nat>) -> Pr<List<&2, R.Commit>>:
-  +n = p_nat(ts)
-  +r = p_commits.go(Pr.val(Nat, n), Pr.rest(Nat, n))
-  Pr{Pr.val(List<&2, R.Commit>, r), Pr.rest(List<&2, R.Commit>, r), Bool.and(Pr.ok(Nat, n), Pr.ok(List<&2, R.Commit>, r))}
+  p_commits.k(p_nat(ts))
 
 # ---- Row and list of Row
 
@@ -302,17 +327,28 @@ def s_row(r: R.Row, rest: List<&2, Nat>) -> List<&2, Nat>:
     case R.Row{col, color, merge, tr, w, ins, outs, ps}:
       col <> (color <> s_bool(merge, s_bool(tr, w <> s_edges(ins, s_edges(outs, s_edges(ps, rest))))))
 
+def p_row.h(col: Nat, color: Nat, merge: Bool, tr: Bool, w: Nat, ins: List<&2, R.Edge>, outs: List<&2, R.Edge>, ok: Bool, +h: Pr<List<&2, R.Edge>>) -> Pr<R.Row>:
+  Pr{R.Row{col, color, merge, tr, w, ins, outs, Pr.val(List<&2, R.Edge>, h)}, Pr.rest(List<&2, R.Edge>, h), Bool.and(ok, Pr.ok(List<&2, R.Edge>, h))}
+
+def p_row.g(col: Nat, color: Nat, merge: Bool, tr: Bool, w: Nat, ins: List<&2, R.Edge>, ok: Bool, +g: Pr<List<&2, R.Edge>>) -> Pr<R.Row>:
+  p_row.h(col, color, merge, tr, w, ins, Pr.val(List<&2, R.Edge>, g), Bool.and(ok, Pr.ok(List<&2, R.Edge>, g)), p_edges(Pr.rest(List<&2, R.Edge>, g)))
+
+def p_row.f(col: Nat, color: Nat, merge: Bool, tr: Bool, w: Nat, ok: Bool, +f: Pr<List<&2, R.Edge>>) -> Pr<R.Row>:
+  p_row.g(col, color, merge, tr, w, Pr.val(List<&2, R.Edge>, f), Bool.and(ok, Pr.ok(List<&2, R.Edge>, f)), p_edges(Pr.rest(List<&2, R.Edge>, f)))
+
+def p_row.e(col: Nat, color: Nat, merge: Bool, tr: Bool, ok: Bool, +e: Pr<Nat>) -> Pr<R.Row>:
+  p_row.f(col, color, merge, tr, Pr.val(Nat, e), Bool.and(ok, Pr.ok(Nat, e)), p_edges(Pr.rest(Nat, e)))
+
+def p_row.d(col: Nat, color: Nat, merge: Bool, ok: Bool, +d: Pr<Bool>) -> Pr<R.Row>:
+  p_row.e(col, color, merge, Pr.val(Bool, d), Bool.and(ok, Pr.ok(Bool, d)), p_nat(Pr.rest(Bool, d)))
+
+def p_row.c(col: Nat, color: Nat, ok: Bool, +c: Pr<Bool>) -> Pr<R.Row>:
+  p_row.d(col, color, Pr.val(Bool, c), Bool.and(ok, Pr.ok(Bool, c)), p_bool(Pr.rest(Bool, c)))
+
 def p_row(ts: List<&2, Nat>) -> Pr<R.Row>:
   +a = p_nat(ts)
   +b = p_nat(Pr.rest(Nat, a))
-  +c = p_bool(Pr.rest(Nat, b))
-  +d = p_bool(Pr.rest(Bool, c))
-  +e = p_nat(Pr.rest(Bool, d))
-  +f = p_edges(Pr.rest(Nat, e))
-  +g = p_edges(Pr.rest(List<&2, R.Edge>, f))
-  +h = p_edges(Pr.rest(List<&2, R.Edge>, g))
-  +ok = Bool.and(Pr.ok(Nat, a), Bool.and(Pr.ok(Nat, b), Bool.and(Pr.ok(Bool, c), Bool.and(Pr.ok(Bool, d), Bool.and(Pr.ok(Nat, e), Bool.and(Pr.ok(List<&2, R.Edge>, f), Bool.and(Pr.ok(List<&2, R.Edge>, g), Pr.ok(List<&2, R.Edge>, h))))))))
-  Pr{R.Row{Pr.val(Nat, a), Pr.val(Nat, b), Pr.val(Bool, c), Pr.val(Bool, d), Pr.val(Nat, e), Pr.val(List<&2, R.Edge>, f), Pr.val(List<&2, R.Edge>, g), Pr.val(List<&2, R.Edge>, h)}, Pr.rest(List<&2, R.Edge>, h), ok}
+  p_row.c(Pr.val(Nat, a), Pr.val(Nat, b), Bool.and(Pr.ok(Nat, a), Pr.ok(Nat, b)), p_bool(Pr.rest(Nat, b)))
 
 def s_rows.go(xs: List<&2, R.Row>, rest: List<&2, Nat>) -> List<&2, Nat>:
   match xs:
@@ -324,19 +360,25 @@ def s_rows.go(xs: List<&2, R.Row>, rest: List<&2, Nat>) -> List<&2, Nat>:
 def s_rows(+xs: List<&2, R.Row>, rest: List<&2, Nat>) -> List<&2, Nat>:
   List.length(&2, R.Row, xs) <> s_rows.go(xs, rest)
 
+def p_rows.cons(+x: Pr<R.Row>, +r: Pr<List<&2, R.Row>>) -> Pr<List<&2, R.Row>>:
+  Pr{Pr.val(R.Row, x) <> Pr.val(List<&2, R.Row>, r), Pr.rest(List<&2, R.Row>, r), Bool.and(Pr.ok(R.Row, x), Pr.ok(List<&2, R.Row>, r))}
+
 def p_rows.go(k: Nat, ts: List<&2, Nat>) -> Pr<List<&2, R.Row>>:
   match k:
     case 0n:
       Pr{[], ts, True{}}
     case 1n+j:
       +x = p_row(ts)
-      +r = p_rows.go(j, Pr.rest(R.Row, x))
-      Pr{Pr.val(R.Row, x) <> Pr.val(List<&2, R.Row>, r), Pr.rest(List<&2, R.Row>, r), Bool.and(Pr.ok(R.Row, x), Pr.ok(List<&2, R.Row>, r))}
+      p_rows.cons(x, p_rows.go(j, Pr.rest(R.Row, x)))
+
+def p_rows.fin(ok: Bool, +r: Pr<List<&2, R.Row>>) -> Pr<List<&2, R.Row>>:
+  Pr{Pr.val(List<&2, R.Row>, r), Pr.rest(List<&2, R.Row>, r), Bool.and(ok, Pr.ok(List<&2, R.Row>, r))}
+
+def p_rows.k(+n: Pr<Nat>) -> Pr<List<&2, R.Row>>:
+  p_rows.fin(Pr.ok(Nat, n), p_rows.go(Pr.val(Nat, n), Pr.rest(Nat, n)))
 
 def p_rows(ts: List<&2, Nat>) -> Pr<List<&2, R.Row>>:
-  +n = p_nat(ts)
-  +r = p_rows.go(Pr.val(Nat, n), Pr.rest(Nat, n))
-  Pr{Pr.val(List<&2, R.Row>, r), Pr.rest(List<&2, R.Row>, r), Bool.and(Pr.ok(Nat, n), Pr.ok(List<&2, R.Row>, r))}
+  p_rows.k(p_nat(ts))
 
 # ---- lane target and list of lane targets
 
@@ -370,19 +412,25 @@ def s_lanes.go(xs: List<&2, Maybe<&2, Nat>>, rest: List<&2, Nat>) -> List<&2, Na
 def s_lanes(+xs: List<&2, Maybe<&2, Nat>>, rest: List<&2, Nat>) -> List<&2, Nat>:
   List.length(&2, Maybe<&2, Nat>, xs) <> s_lanes.go(xs, rest)
 
+def p_lanes.cons(+x: Pr<Maybe<&2, Nat>>, +r: Pr<List<&2, Maybe<&2, Nat>>>) -> Pr<List<&2, Maybe<&2, Nat>>>:
+  Pr{Pr.val(Maybe<&2, Nat>, x) <> Pr.val(List<&2, Maybe<&2, Nat>>, r), Pr.rest(List<&2, Maybe<&2, Nat>>, r), Bool.and(Pr.ok(Maybe<&2, Nat>, x), Pr.ok(List<&2, Maybe<&2, Nat>>, r))}
+
 def p_lanes.go(k: Nat, ts: List<&2, Nat>) -> Pr<List<&2, Maybe<&2, Nat>>>:
   match k:
     case 0n:
       Pr{[], ts, True{}}
     case 1n+j:
       +x = p_lane(ts)
-      +r = p_lanes.go(j, Pr.rest(Maybe<&2, Nat>, x))
-      Pr{Pr.val(Maybe<&2, Nat>, x) <> Pr.val(List<&2, Maybe<&2, Nat>>, r), Pr.rest(List<&2, Maybe<&2, Nat>>, r), Bool.and(Pr.ok(Maybe<&2, Nat>, x), Pr.ok(List<&2, Maybe<&2, Nat>>, r))}
+      p_lanes.cons(x, p_lanes.go(j, Pr.rest(Maybe<&2, Nat>, x)))
+
+def p_lanes.fin(ok: Bool, +r: Pr<List<&2, Maybe<&2, Nat>>>) -> Pr<List<&2, Maybe<&2, Nat>>>:
+  Pr{Pr.val(List<&2, Maybe<&2, Nat>>, r), Pr.rest(List<&2, Maybe<&2, Nat>>, r), Bool.and(ok, Pr.ok(List<&2, Maybe<&2, Nat>>, r))}
+
+def p_lanes.k(+n: Pr<Nat>) -> Pr<List<&2, Maybe<&2, Nat>>>:
+  p_lanes.fin(Pr.ok(Nat, n), p_lanes.go(Pr.val(Nat, n), Pr.rest(Nat, n)))
 
 def p_lanes(ts: List<&2, Nat>) -> Pr<List<&2, Maybe<&2, Nat>>>:
-  +n = p_nat(ts)
-  +r = p_lanes.go(Pr.val(Nat, n), Pr.rest(Nat, n))
-  Pr{Pr.val(List<&2, Maybe<&2, Nat>>, r), Pr.rest(List<&2, Maybe<&2, Nat>>, r), Bool.and(Pr.ok(Nat, n), Pr.ok(List<&2, Maybe<&2, Nat>>, r))}
+  p_lanes.k(p_nat(ts))
 
 # ---- Case and list of Case
 
@@ -391,11 +439,17 @@ def s_case(k: R.Case, rest: List<&2, Nat>) -> List<&2, Nat>:
     case R.Case{cs, rows, lanes}:
       s_commits(cs, s_rows(rows, s_lanes(lanes, rest)))
 
+def p_case.c(cs: List<&2, R.Commit>, rows: List<&2, R.Row>, ok: Bool, +c: Pr<List<&2, Maybe<&2, Nat>>>) -> Pr<R.Case>:
+  Pr{R.Case{cs, rows, Pr.val(List<&2, Maybe<&2, Nat>>, c)}, Pr.rest(List<&2, Maybe<&2, Nat>>, c), Bool.and(ok, Pr.ok(List<&2, Maybe<&2, Nat>>, c))}
+
+def p_case.b(cs: List<&2, R.Commit>, ok: Bool, +b: Pr<List<&2, R.Row>>) -> Pr<R.Case>:
+  p_case.c(cs, Pr.val(List<&2, R.Row>, b), Bool.and(ok, Pr.ok(List<&2, R.Row>, b)), p_lanes(Pr.rest(List<&2, R.Row>, b)))
+
+def p_case.a(+a: Pr<List<&2, R.Commit>>) -> Pr<R.Case>:
+  p_case.b(Pr.val(List<&2, R.Commit>, a), Pr.ok(List<&2, R.Commit>, a), p_rows(Pr.rest(List<&2, R.Commit>, a)))
+
 def p_case(ts: List<&2, Nat>) -> Pr<R.Case>:
-  +a = p_commits(ts)
-  +b = p_rows(Pr.rest(List<&2, R.Commit>, a))
-  +c = p_lanes(Pr.rest(List<&2, R.Row>, b))
-  Pr{R.Case{Pr.val(List<&2, R.Commit>, a), Pr.val(List<&2, R.Row>, b), Pr.val(List<&2, Maybe<&2, Nat>>, c)}, Pr.rest(List<&2, Maybe<&2, Nat>>, c), Bool.and(Pr.ok(List<&2, R.Commit>, a), Bool.and(Pr.ok(List<&2, R.Row>, b), Pr.ok(List<&2, Maybe<&2, Nat>>, c)))}
+  p_case.a(p_commits(ts))
 
 def s_cases.go(xs: List<&2, R.Case>, rest: List<&2, Nat>) -> List<&2, Nat>:
   match xs:
@@ -407,19 +461,25 @@ def s_cases.go(xs: List<&2, R.Case>, rest: List<&2, Nat>) -> List<&2, Nat>:
 def s_cases(+xs: List<&2, R.Case>, rest: List<&2, Nat>) -> List<&2, Nat>:
   List.length(&2, R.Case, xs) <> s_cases.go(xs, rest)
 
+def p_cases.cons(+x: Pr<R.Case>, +r: Pr<List<&2, R.Case>>) -> Pr<List<&2, R.Case>>:
+  Pr{Pr.val(R.Case, x) <> Pr.val(List<&2, R.Case>, r), Pr.rest(List<&2, R.Case>, r), Bool.and(Pr.ok(R.Case, x), Pr.ok(List<&2, R.Case>, r))}
+
 def p_cases.go(k: Nat, ts: List<&2, Nat>) -> Pr<List<&2, R.Case>>:
   match k:
     case 0n:
       Pr{[], ts, True{}}
     case 1n+j:
       +x = p_case(ts)
-      +r = p_cases.go(j, Pr.rest(R.Case, x))
-      Pr{Pr.val(R.Case, x) <> Pr.val(List<&2, R.Case>, r), Pr.rest(List<&2, R.Case>, r), Bool.and(Pr.ok(R.Case, x), Pr.ok(List<&2, R.Case>, r))}
+      p_cases.cons(x, p_cases.go(j, Pr.rest(R.Case, x)))
+
+def p_cases.fin(ok: Bool, +r: Pr<List<&2, R.Case>>) -> Pr<List<&2, R.Case>>:
+  Pr{Pr.val(List<&2, R.Case>, r), Pr.rest(List<&2, R.Case>, r), Bool.and(ok, Pr.ok(List<&2, R.Case>, r))}
+
+def p_cases.k(+n: Pr<Nat>) -> Pr<List<&2, R.Case>>:
+  p_cases.fin(Pr.ok(Nat, n), p_cases.go(Pr.val(Nat, n), Pr.rest(Nat, n)))
 
 def p_cases(ts: List<&2, Nat>) -> Pr<List<&2, R.Case>>:
-  +n = p_nat(ts)
-  +r = p_cases.go(Pr.val(Nat, n), Pr.rest(Nat, n))
-  Pr{Pr.val(List<&2, R.Case>, r), Pr.rest(List<&2, R.Case>, r), Bool.and(Pr.ok(Nat, n), Pr.ok(List<&2, R.Case>, r))}
+  p_cases.k(p_nat(ts))
 
 # ---- frame
 
@@ -442,6 +502,9 @@ def is_nil(ts: List<&2, Nat>) -> Bool:
     case Con{_, _}:
       False{}
 
+def p_frame.c(ok: Bool, mode: Nat, +r: Pr<List<&2, R.Case>>) -> Maybe<&2, Frame>:
+  frame_pick(Bool.and(ok, Bool.and(Pr.ok(List<&2, R.Case>, r), is_nil(Pr.rest(List<&2, R.Case>, r)))), Frame{mode, Pr.val(List<&2, R.Case>, r)})
+
 # Rejects a wrong magic or version, a short or malformed frame, and tokens
 # left over after the last case.
 def p_frame(ts: List<&2, Nat>) -> Maybe<&2, Frame>:
@@ -451,10 +514,8 @@ def p_frame(ts: List<&2, Nat>) -> Maybe<&2, Frame>:
   +d = p_nat(Pr.rest(Nat, c))
   +v = p_nat(Pr.rest(Nat, d))
   +m = p_nat(Pr.rest(Nat, v))
-  +r = p_cases(Pr.rest(Nat, m))
   +head = Bool.and(Nat.is_eq(Pr.val(Nat, a), 73n), Bool.and(Nat.is_eq(Pr.val(Nat, b), 71n), Bool.and(Nat.is_eq(Pr.val(Nat, c), 67n), Bool.and(Nat.is_eq(Pr.val(Nat, d), 70n), Bool.and(Nat.is_eq(Pr.val(Nat, v), 1n), Pr.ok(Nat, m))))))
-  +ok = Bool.and(head, Bool.and(Pr.ok(List<&2, R.Case>, r), is_nil(Pr.rest(List<&2, R.Case>, r))))
-  frame_pick(ok, Frame{Pr.val(Nat, m), Pr.val(List<&2, R.Case>, r)})
+  p_frame.c(head, Pr.val(Nat, m), p_cases(Pr.rest(Nat, m)))
 
 # ================================================================ codec
 

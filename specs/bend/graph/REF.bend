@@ -530,20 +530,26 @@ def RowRes.lanes(r: RowRes) -> List<&2, Maybe<&2, Lane>>:
     case RowRes{_, ls}:
       ls
 
-# One row against the open lanes `ls` at its top. Codes:
+# The row's verdict from its six checks, in order. Codes:
 #   3 truncated flag, 4 merge flag, 5 edges_in, 6 passing,
 #   7 dot on a passing lane, 8 edges_out (count, or a join to a wrong lane).
+def row_code(b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool) -> Nat:
+  guard(b3, 3n, guard(b4, 4n, guard(b5, 5n, guard(b6, 6n, guard(b7, 7n, guard(b8, 8n, 0n))))))
+
+# One row against the open lanes `ls` at its top; also the open lanes at its
+# bottom.
 def check_row(c: Commit, r: Row, +ls: List<&2, Maybe<&2, Lane>>) -> RowRes:
   match c r:
     case Commit{+id, ps, +tr} Row{+col, _, +merge, +rtr, _, +ins, +outs, +passing}:
       +e = eff_of(tr, ps)
       +o = open_outs(e, outs, clear(ls, id))
-      +code = guard(bool_eq(rtr, tr), 3n,
-        guard(bool_eq(merge, is_merge(e)), 4n,
-        guard(edges_eq(ins, arrived(ls, id)), 5n,
-        guard(edges_eq(passing, remain(ls, id)), 6n,
-        guard(col_ok(lane_at(ls, col), id), 7n,
-        guard(OpenRes.ok(o), 8n, 0n))))))
+      +code = row_code(
+        bool_eq(rtr, tr),
+        bool_eq(merge, is_merge(e)),
+        edges_eq(ins, arrived(ls, id)),
+        edges_eq(passing, remain(ls, id)),
+        col_ok(lane_at(ls, col), id),
+        OpenRes.ok(o))
       RowRes{code, trim(OpenRes.lanes(o))}
 
 # The whole layout, top to bottom. `seen` holds the ids already placed and
