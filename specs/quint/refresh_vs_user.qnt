@@ -5,7 +5,7 @@
 //   crates/shell/src/read.rs (read_state), crates/shell/src/watch.rs (start)
 // sync: unconfirmed
 //
-// Spec 1 of docs/spec/verification.md: refresh vs user action.
+// Model 1 of docs/spec/verification.md: refresh vs user action.
 //
 // Actors: the user (stage, commit), the file watcher, an outside git process
 // and the shell's write queue. The state is the disk (index, head, lock), the
@@ -19,7 +19,7 @@
 //   * `snapshotIsDisk`: whenever no watcher event and no read is in flight,
 //     the app's snapshot equals disk (law 11).
 //
-// The Rust harness (crates/harness) mirrors the actions by name: `userStage`
+// The sequence-level conformance test (crates/harness) mirrors the actions by name: `userStage`
 // and `userCommit` are Transition::Stage and ::Commit, `outsideCommit` is
 // ::OutsideCommitAll, `outsideTakesLock` is ::WhileLocked, `watcherEvent` and
 // `finishRead` are the DiskChanged event and the ReadState command.

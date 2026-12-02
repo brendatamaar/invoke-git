@@ -4,7 +4,7 @@
 //   crates/shell/tests/runner.rs (cancel_kills_the_hook_and_leaves_head_alone)
 // sync: unconfirmed
 //
-// Spec 3 of docs/spec/verification.md: cancel.
+// Model 3 of docs/spec/verification.md: cancel.
 //
 // Actors: a running write and a cancel that can arrive at any step.
 //

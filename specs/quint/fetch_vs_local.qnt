@@ -3,7 +3,7 @@
 //   crates/shell/src/git.rs (push argument building, --force-with-lease)
 // sync: unconfirmed
 //
-// Spec 2 of docs/spec/verification.md: background fetch vs local writes.
+// Model 2 of docs/spec/verification.md: background fetch vs local writes.
 //
 // Actors: a background fetch, the user committing and pushing, and someone
 // else pushing to the remote. Values are commit numbers: a branch tip is the
@@ -16,7 +16,7 @@
 //     lease set to the remote value the user had reviewed, and the remote
 //     still held that value when it ran (law 10).
 //
-// The Rust side is task 17 (push); the harness will mirror `userCommit`,
+// The Rust side is task 17 (push); the sequence-level conformance test will mirror `userCommit`,
 // `fetch` and `userForcePush` by name when it lands.
 module fetch_vs_local {
   // One force push, as it ran.
