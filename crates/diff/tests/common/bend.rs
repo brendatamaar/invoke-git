@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// One Bend process at a time per test binary: each Bend runtime uses every
-/// core, and concurrent runs (the test harness runs tests in parallel)
+/// core, and concurrent runs (`cargo test` runs tests in parallel)
 /// slow each other down far past the timeout.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 

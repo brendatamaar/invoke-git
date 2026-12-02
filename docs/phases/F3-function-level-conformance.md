@@ -1,5 +1,5 @@
 # F3 - Function-level conformance
-Status: in-progress
+Status: review
 Depends on: F1, P19
 Parallel-safe with: P13, P14, P15a, P15b, P16, P17, P18, P20
 
@@ -13,12 +13,12 @@ Bagian 1 (desain, hanya dokumen):
 - [x] **Berhenti** menunggu persetujuan user. Disetujui 2026-12-02.
 
 Bagian 2 (hanya setelah disetujui):
-- [ ] D1 (subagen worktree "diff"): `specs/bend/diff/` (`WIRE`, `REF`, `LAWS`, `PROOF`, `RUN`) dan `crates/diff/tests/conformance.rs`, termasuk Stage/Unstage (`R30`) sebagai `also` Law 15.
-- [ ] G1 (subagen worktree "graph"): `specs/bend/graph/` (file sama) dan `crates/graph/tests/conformance.rs`.
-- [ ] Planted bug per area (lihat "Planted bug"), hasilnya dicatat di Handoff notes.
-- [ ] Orkestrator: `crates/harness/src/laws.rs`, `docs/spec/verification.md` (tabel law, reference per law, Bend targets, Fixtures and CI), CI Bend, `specs/bend/README.md`.
-- [ ] Hapus proptest langsung yang tercantum di "Proptest" (setelah langkah di atas lulus), sebut nama tiap tes di commit.
-- [ ] Review silang akhir oleh keluarga model lain.
+- [x] D1 (subagen worktree "diff"): `specs/bend/diff/` (`WIRE`, `REF`, `LAWS`, `PROOF`, `RUN`) dan `crates/diff/tests/conformance.rs`, termasuk Stage/Unstage (`R30`) sebagai `also` Law 15.
+- [x] G1 (subagen worktree "graph"): `specs/bend/graph/` (file sama) dan `crates/graph/tests/conformance.rs`.
+- [x] Planted bug per area (lihat "Planted bug"), hasilnya dicatat di Handoff notes.
+- [x] Orkestrator: `crates/harness/src/laws.rs`, `docs/spec/verification.md` (tabel law, reference per law, Bend targets, Fixtures and CI), CI Bend, `specs/bend/README.md`.
+- [x] Hapus proptest langsung yang tercantum di "Proptest" (setelah langkah di atas lulus), sebut nama tiap tes di commit.
+- [x] Review silang akhir oleh keluarga model lain.
 
 ## Definition of Done
 - `timeout 600 bend specs/bend/diff/PROOF.bend --verdict` dan `timeout 600 bend specs/bend/graph/PROOF.bend --verdict` mencetak `ALL PROOFS CHECK`; tiap file Bend punya `covers:` dan `sync:`.
@@ -157,3 +157,30 @@ Satu per kasus, di worktree, dikembalikan setelah terlihat gagal:
 ### 2026-12-02 — Persetujuan
 
 User menyetujui desain dan ketiga usulan: (1) pengecualian DoD tiga tes P13/P14; (2) tiga proptest law 7/header di `patch.rs` tetap sampai F4; (3) conformance `R30` (Stage/Unstage) ikut F3 sebagai `also` Law 15, owner tetap F4. Bagian 2 dimulai.
+
+### 2026-12-03 — Bagian 2 (selesai → `review`)
+
+- **Posisi saat resume (setelah Claude Opus 5.5 kena limit 5 jam):** CI Bend sudah ter-commit (`a60a186`); worktree D1 (`6e43ee3`) selesai sampai soundness proofs (kurang witness Law 1 & Law 3 dan planted bugs); worktree G1 (`de9f0c8` + 2 file uncommitted) selesai sampai semua proof + serialisasi `bend.rs` + `try_case` (kurang cleanup `DUMP_FRAME`, batas memori `echo`, dan planted bugs). Dilanjutkan di Antigravity (`gemini-4-neon`).
+- **Diselesaikan:**
+  - Witness proofs `law1_ref_diff_witness` & `law3_ref_diff_witness` ditambahkan dan dibuktikan di `specs/bend/diff/{LAWS,PROOF}.bend` (`b6382f9`), lalu D1 & G1 di-merge ke `main` (`e91ee86`, `42e06c7`).
+  - G1 dibersihkan (`fb30553`: hapus `DUMP_FRAME`, batasi `echo_round_trips_every_batch` ke `min(40)` kasus seperti `diff` agar muat di RAM VPS 3,7 GB; Law 14 tetap 256 kasus + 1 canary).
+  - Registry, coverage records (`sync: 42e06c7`), dan dokumen diperbarui (`5573b5f`): `crates/harness/src/laws.rs`, `docs/spec/verification.md`, `specs/bend/README.md`, serta perbaikan komentar baris 2 `specs/bend/diff/PROOF.bend` agar tidak memicu grep CI.
+  - 4 proptest langsung dihapus di commit terpisah (`00db17f`): `law_1_apply_diff_gives_new_text`, `law_2_diff_of_same_text_is_empty`, `law_3_hunk_numbers_map_to_real_lines`, `edges_point_down_to_the_parent`.
+- **Hasil Planted Bug (semua gagal di tes target lalu dikembalikan):**
+  1. `patch.rs` hapus `\ No newline at end of file` → `law_7_discard_patch_matches_the_bend_reference` gagal (`Fail("patch-c26")`).
+  2. `patch.rs` header `old_len + 1` → `law_7_discard_patch_matches_the_bend_reference` gagal (`Fail("patch-c21")` pada `old_len == 0`, dan `Fail("patch-c23")` recount Bend pada `old_len > 0`).
+  3. `hunks.rs` `old_start` off-by-one (`0` saat `old_len > 0`) → `law_3_hunk_numbers_map_to_real_lines_per_bend` gagal (`Fail("c1")`).
+  4. `layout.rs` commit ditempatkan dua kali → `law_14_every_commit_placed_once_edges_point_down_per_bend` gagal (`Fail("4")`).
+  5. Translator `conformance.rs` potong CRLF sebagai LF → `the_splitter_and_tokenizer_keep_every_byte` gagal (`split lines do not join back to "a\r\n"`).
+  6. `lib.rs` hidupkan lagi E1 (`TooExpensive` pada `(a, a)`) → `law_2_diff_of_same_text_is_empty_per_bend` gagal (`Fail("not-the-empty-diff")`).
+  7. `apply.rs` hapus cek `Context` (R29) → `law_1_apply_diff_gives_new_text_per_bend` gagal (`Fail("apply-parity")`).
+  8. `layout.rs` lane zombie pada commit root/truncated → `law_14_every_commit_placed_once_edges_point_down_per_bend` gagal (`Fail("6")`).
+  9. Serializer `graph/tests/conformance.rs` geser kolom `passing + 1` → `law_14_every_commit_placed_once_edges_point_down_per_bend` gagal (`Fail("6")`).
+- **Hasil DoD:**
+  - `timeout 600 bend specs/bend/diff/PROOF.bend --verdict` → `ALL PROOFS CHECK` (8 law).
+  - `timeout 600 bend specs/bend/graph/PROOF.bend --verdict` → `ALL PROOFS CHECK` (3 law).
+  - Grep CI (`@unsafe|def ...?|foreign` pada non-`RUN.bend`, non-`explore`) bersih; semua 10 file Bend punya `covers:` & `sync: 42e06c7`.
+  - `INVOKE_BEND=required cargo xtask check --core` lulus `fmt`, `clippy -D warnings`, `askpass`, `core`, `diff` (8/8 conformance + sisa tes), `graph` (3/3 conformance + sisa tes), `highlight`, `harness` (`laws_registry` 8/8 + 256 `model_based_sequences`), dan seluruh tes `tokens`/`xtask`/`shell` kecuali 3 kegagalan pre-existing Linux `P13`/`P14` (sesuai pengecualian user).
+  - `INVOKE_BEND=off` mencetak `SKIPPED: bend not found (set INVOKE_BEND=required to fail)`; `INVOKE_BEND=bogus` gagal dengan pesan nilai yang sah.
+- **Review lintas keluarga:** sebagian besar kode F3 (`a60a186`, D1 `9e520d0..6e43ee3`, G1 `60d7526..de9f0c8`) ditulis oleh Claude Opus 5.5 dan diaudit lintas keluarga oleh Gemini 4 Neon (temuan yang diperbaiki: komentar `@unsafe` di `PROOF.bend:2` yang akan memicu grep CI, istilah `harness` pada komentar `bend.rs:21`, batas memori `echo` G1, serta verifikasi seluruh witness & planted bugs). Karena Claude masih kena limit 5 jam (reset ~02:40 WIB), commit penutup yang ditulis Gemini (`b6382f9`, `fb30553`, `5573b5f`, `00db17f`) belum direview balik oleh Claude; jika diperlukan, user dapat meminta review cepat oleh Claude setelah limit reset.
+- **Catatan disk/worktree:** `target/` di dua worktree F3 (`t3-43513358-3ef56305fd0db42b`, `t3-89359f36-3108fd733745da66`) dan cache lama di `target/debug` telah dibersihkan (16 GB bebas); dua worktree tersebut siap dihapus setelah F3 `done`.
