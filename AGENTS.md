@@ -29,6 +29,7 @@ Read only the docs for your phase area (`tasks/` and `docs/PLAN-v0.1-archive.md`
 ## Laws, environment & conventions
 
 - **Laws & tests:** Each of the 14 PRD laws has one owning test (`docs/spec/verification.md`). New pure logic gets `proptest` (prove each test can fail once). Tests use generated temp fixtures only and never touch real user repos; normal git in this checkout is fine. Benchmark regressions past `docs/perf-budgets.toml` fail CI.
+- **Formal verification:** follow specs/BRIEF.md. Bend laws and Quint models change only through its change control; never weaken a law or a model to make a check pass.
 - **Dependencies:** Do not add crates beyond the `docs/PRD.md` build-vs-library table without asking.
 - **Headless VPS vs Windows:** On headless Linux (no display), never build or run `ui`, `app`, or `spike-*`, and never claim a UI change works; verify core DoD with `cargo xtask check --core` and put a Windows verification checklist in the phase's `Handoff notes`. On Windows, watch for path length, case-insensitive paths, CRLF, and file locking. One machine owns a branch at a time.
 - **Spec gaps:** Record the question and proposed answer in the phase's `Handoff notes`, finish unblocked work, commit, and stop; do not guess silently.
