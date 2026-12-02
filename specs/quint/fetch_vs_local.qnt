@@ -1,3 +1,8 @@
+// Coverage record (docs/spec/verification.md, "Coverage records"):
+// covers: crates/core/src/ops.rs (Fetch, Lease),
+//   crates/shell/src/git.rs (push argument building, --force-with-lease)
+// sync: unconfirmed
+//
 // Spec 2 of docs/spec/verification.md: background fetch vs local writes.
 //
 // Actors: a background fetch, the user committing and pushing, and someone

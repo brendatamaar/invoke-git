@@ -1,3 +1,10 @@
+// Coverage record (docs/spec/verification.md, "Coverage records"):
+// covers: crates/core/src/step.rs (step: Event::DiskChanged, Event::OpFinished,
+//   write queue), crates/core/src/state.rs (OpQueue),
+//   crates/shell/src/precondition.rs (check, acquire),
+//   crates/shell/src/read.rs (read_state), crates/shell/src/watch.rs (start)
+// sync: unconfirmed
+//
 // Spec 1 of docs/spec/verification.md: refresh vs user action.
 //
 // Actors: the user (stage, commit), the file watcher, an outside git process

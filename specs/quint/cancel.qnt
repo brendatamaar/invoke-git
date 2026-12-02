@@ -1,3 +1,9 @@
+// Coverage record (docs/spec/verification.md, "Coverage records"):
+// covers: crates/core/src/step.rs (cancel, Event::OpCancelRequested),
+//   crates/shell/src/runner.rs (cancel); tested by
+//   crates/shell/tests/runner.rs (cancel_kills_the_hook_and_leaves_head_alone)
+// sync: unconfirmed
+//
 // Spec 3 of docs/spec/verification.md: cancel.
 //
 // Actors: a running write and a cancel that can arrive at any step.
