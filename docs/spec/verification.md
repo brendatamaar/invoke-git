@@ -78,7 +78,7 @@ What each law is checked against (`specs/BRIEF.md`, "Acuan"): a Bend reference f
 | Law 13 | integration test (`crates/shell/tests/runner.rs`) + Model 3 simulated | Model 3 through trace validation (F5) and replay (F6) |
 | Law 14 | proptest on random DAGs (`crates/graph`) | Bend proof of the lane placement step + function-level conformance (F3); the direct proptest is removed once its replacement has been seen to fail |
 
-**Bend targets** (the functions where a bug corrupts data; before F0 they were planned as bounded Kani proofs):
+**Bend targets** (the functions where a bug corrupts data; before F0 they were planned as bounded proofs):
 
 | Function | Property | Phase |
 | --- | --- | --- |
