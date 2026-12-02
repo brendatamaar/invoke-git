@@ -2,7 +2,7 @@
 # (WIRE.bend) from /dev/stdin and prints one verdict line per case.
 #
 # covers: crates/graph/tests/common/bend.rs (process protocol)
-# sync: unconfirmed
+# sync: 42e06c7
 #
 # Output, mode 14 (law14): `<i> ok`, `<i> fail <code>` (REF.check_layout) or
 #   `<i> pre <code>` (REF.pre_code, the caller contract), one line per case.

@@ -1,8 +1,8 @@
 # Proofs of ./LAWS.bend (F3, diff area), one def per law with the law's
-# name, plus the lemmas they use. No @unsafe, no `def f?`, no foreign code.
+# name, plus the lemmas they use. Total, proven definitions only.
 #
 # covers: see ./LAWS.bend
-# sync: unconfirmed
+# sync: 42e06c7
 import Base
 import ./LAWS.bend as Laws
 import ./REF.bend as R

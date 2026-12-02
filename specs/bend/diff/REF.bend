@@ -10,7 +10,7 @@
 #           TooExpensive whole-file fallback),
 #         crates/diff/src/patch.rs (Direction, Pick, mask, widen, rewrite
 #           table, build_patch header kinds, hunk headers, header_start)
-# sync: unconfirmed
+# sync: 42e06c7
 #
 # Abstractions (see specs/bend/README.md and docs/phases/F3-*.md, "Desain"):
 # - A line is `Line{text, eol}`: `text` is a per-case id of the line's bytes

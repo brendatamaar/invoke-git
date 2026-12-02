@@ -5,7 +5,7 @@
 #           Layout::edges_in, Layout::edges_out, Layout::passing,
 #           Layout::lane_targets), crates/graph/tests/conformance.rs (encoder)
 #   through ./REF.bend and ./WIRE.bend
-# sync: unconfirmed
+# sync: 42e06c7
 import Base
 import ./LAWS.bend as Laws
 import ./REF.bend as R

@@ -67,31 +67,40 @@ pub const LAWS: [Law; 15] = [
         number: 1,
         summary: "apply(diff(a, b), a) == b",
         owner: Owner::Test(test(
-            "crates/diff/tests/laws.rs",
-            "law_1_apply_diff_gives_new_text",
+            "crates/diff/tests/conformance.rs",
+            "law_1_apply_diff_gives_new_text_per_bend",
         )),
         also: &[],
-        markers: &[],
+        markers: &[Marker {
+            file: "crates/diff/tests/conformance.rs",
+            text: "law 1:",
+        }],
     },
     Law {
         number: 2,
         summary: "diff(a, a) is empty",
         owner: Owner::Test(test(
-            "crates/diff/tests/laws.rs",
-            "law_2_diff_of_same_text_is_empty",
+            "crates/diff/tests/conformance.rs",
+            "law_2_diff_of_same_text_is_empty_per_bend",
         )),
         also: &[],
-        markers: &[],
+        markers: &[Marker {
+            file: "crates/diff/tests/conformance.rs",
+            text: "law 2:",
+        }],
     },
     Law {
         number: 3,
         summary: "hunk line numbers map to real lines",
         owner: Owner::Test(test(
-            "crates/diff/tests/laws.rs",
-            "law_3_hunk_numbers_map_to_real_lines",
+            "crates/diff/tests/conformance.rs",
+            "law_3_hunk_numbers_map_to_real_lines_per_bend",
         )),
         also: &[],
-        markers: &[],
+        markers: &[Marker {
+            file: "crates/diff/tests/conformance.rs",
+            text: "law 3:",
+        }],
     },
     Law {
         number: 4,
@@ -128,20 +137,17 @@ pub const LAWS: [Law; 15] = [
         summary: "discard changes only the selected lines",
         // Spec: proptest on real repos, layers diff + shell. The shell test
         // drives the real core on random files and selections; the diff
-        // tests check the patch side; the model-based harness checks it
-        // inside random sequences, together with undo (law 8) of discards.
+        // conformance test checks the patch side against the Bend reference;
+        // the sequence-level conformance test checks it inside random
+        // sequences, together with undo (law 8) of discards.
         owner: Owner::Test(test(
             "crates/shell/tests/discard.rs",
             "law_7_discard_changes_only_selected_lines",
         )),
         also: &[
             test(
-                "crates/diff/tests/patch.rs",
-                "line_selection_gives_exactly_the_selected_change",
-            ),
-            test(
-                "crates/diff/tests/patch.rs",
-                "discarding_a_hunk_keeps_the_other_hunks",
+                "crates/diff/tests/conformance.rs",
+                "law_7_discard_patch_matches_the_bend_reference",
             ),
             HARNESS_TEST,
         ],
@@ -275,11 +281,14 @@ pub const LAWS: [Law; 15] = [
         number: 14,
         summary: "every commit once, edges point down",
         owner: Owner::Test(test(
-            "crates/graph/tests/layout_props.rs",
-            "edges_point_down_to_the_parent",
+            "crates/graph/tests/conformance.rs",
+            "law_14_every_commit_placed_once_edges_point_down_per_bend",
         )),
         also: &[],
-        markers: &[],
+        markers: &[Marker {
+            file: "crates/graph/tests/conformance.rs",
+            text: "law 14:",
+        }],
     },
     Law {
         number: 15,
@@ -291,7 +300,10 @@ pub const LAWS: [Law; 15] = [
                 "law_15_partial_staging_changes_only_selected_lines",
             ),
         },
-        also: &[],
+        also: &[test(
+            "crates/diff/tests/conformance.rs",
+            "law_15_stage_and_unstage_patches_match_the_bend_reference",
+        )],
         markers: &[],
     },
 ];
