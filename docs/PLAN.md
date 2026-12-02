@@ -33,12 +33,12 @@
 | F0 | Verification foundation | done | - | - |
 | F1 | Exploratory formalization | done | F0 | P13, P14 |
 | F2 | Invariant vs policy classification | review | F1 | F3 |
-| F3 | Function-level conformance | todo | F1 | F2 |
+| F3 | Function-level conformance | todo | F1 | F2, P13, P14, P15a, P15b, P16, P17, P18, P20 |
 | F4 | Decision invariants | todo | F2, F3 | - |
 | F5 | Trace validation | todo | F4 | - |
 | F6 | Model-to-code replay | todo | F5 | - |
-| P13 | Linked worktree relative gitdir pointer (bug) | todo | F0 | P14, F1, P15a, P15b, P16, P17, P18, P19, P20 |
-| P14 | git_discovery tests with Windows paths on Unix (bug) | todo | F0 | P13, F1, P15a, P15b, P16, P17, P18, P19, P20 |
+| P13 | Linked worktree relative gitdir pointer (bug) | todo | F0 | P14, F1, F3, P15a, P15b, P16, P17, P18, P19, P20 |
+| P14 | git_discovery tests with Windows paths on Unix (bug) | todo | F0 | P13, F1, F3, P15a, P15b, P16, P17, P18, P19, P20 |
 | P15a | Stale-lock safety, IndexLock::replace & index.skipHash (bug) | todo | F2 | P13, P14, P16, P17, P19, P20, F3 |
 | P15b | Check-then-spawn guard gap, collision class & hunk stale-diff (bug) | todo | F2, P15a | P13, P14, P16, P17, P19, P20, F3 |
 | P16 | Cancel safety & undo retention (bug) | todo | F2 | P13, P14, P15a, P15b, P17, P18, P19, P20, F3 |

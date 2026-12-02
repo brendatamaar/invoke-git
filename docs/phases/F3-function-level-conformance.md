@@ -1,7 +1,7 @@
 # F3 - Function-level conformance
 Status: todo
 Depends on: F1
-Parallel-safe with: F2
+Parallel-safe with: F2, P13, P14, P15a, P15b, P16, P17, P18, P20
 
 ## Goal
 Law 1, 2, 3, sisi diff law 7, dan law 14 terbukti di Bend; fungsi Rust diuji terhadap reference Bend untuk input yang sama. Proptest langsung law 1, 2, 3, dan 14 dihapus setelah conformance test penggantinya terbukti bisa gagal.

@@ -1,7 +1,7 @@
 # P14 - git_discovery tests with Windows paths fail on Unix (bug)
 Status: todo
 Depends on: F0
-Parallel-safe with: P13, F1
+Parallel-safe with: P13, F1, F3, P15a, P15b, P16, P17, P18, P19, P20
 
 ## Goal
 `app_folder_match_ignores_case_when_asked` and `the_apps_own_mingit_on_path_is_not_a_system_git` (`crates/shell/tests/git_discovery.rs`) pass on Linux and macOS and keep checking the same behaviour on Windows.
