@@ -290,6 +290,40 @@ fn check_coverage(cases: &[WCase]) {
         outside > 0,
         "law 14: coverage: no case has a parent outside the pages"
     );
+    let row_colors: std::collections::BTreeSet<u64> = cases
+        .iter()
+        .flat_map(|k| &k.rows)
+        .map(|r| r.color)
+        .collect();
+    let in_colors: std::collections::BTreeSet<u64> = cases
+        .iter()
+        .flat_map(|k| &k.rows)
+        .flat_map(|r| &r.ins)
+        .map(|e| e.color)
+        .collect();
+    let out_colors: std::collections::BTreeSet<u64> = cases
+        .iter()
+        .flat_map(|k| &k.rows)
+        .flat_map(|r| &r.outs)
+        .map(|e| e.color)
+        .collect();
+    let pass_colors: std::collections::BTreeSet<u64> = cases
+        .iter()
+        .flat_map(|k| &k.rows)
+        .flat_map(|r| &r.passing)
+        .map(|e| e.color)
+        .collect();
+    assert!(
+        row_colors.len() >= 2
+            && in_colors.len() >= 2
+            && out_colors.len() >= 2
+            && pass_colors.len() >= 2,
+        "law 14: coverage: need >= 2 distinct colours in rows ({}), ins ({}), outs ({}), passing ({})",
+        row_colors.len(),
+        in_colors.len(),
+        out_colors.len(),
+        pass_colors.len()
+    );
 }
 
 /// A known-bad copy of a case (design safeguard 6): one arriving edge moved
@@ -432,8 +466,9 @@ fn verdicts(mode_cases: &[WCase]) -> Vec<Verdict> {
     )
 }
 
-/// Shrink a failing case: one Bend call per candidate, at most
-/// `SHRINK_CALLS`. Returns the smallest failing DAG and its verdict.
+/// Shrink a Bend-rejected case: one Bend call per candidate, at most
+/// `SHRINK_CALLS`. Only candidates that still fail in Bend count, so a Bend
+/// failure cannot shrink into an unrelated Rust panic.
 fn shrink(
     mut tree: impl ValueTree<Value = Vec<Commit<u32>>>,
     mut verdict: Verdict,
@@ -445,25 +480,56 @@ fn shrink(
     }
     while calls < SHRINK_CALLS {
         let candidate = tree.current();
-        let got = match try_case(&candidate) {
+        let same_failure = match try_case(&candidate) {
             Ok(case) => {
                 calls += 1;
-                verdicts(&[case]).remove(0)
+                match verdicts(&[case]).remove(0) {
+                    v @ Verdict::Fail(_) => Some(v),
+                    _ => None,
+                }
             }
-            Err(e) => Verdict::Fail(format!("layout panicked: {e}")),
+            Err(_) => None,
         };
-        let next = if got == Verdict::Ok {
-            tree.complicate()
-        } else {
-            smallest = candidate;
-            verdict = got;
-            tree.simplify()
+        let next = match same_failure {
+            Some(v) => {
+                smallest = candidate;
+                verdict = v;
+                tree.simplify()
+            }
+            None => tree.complicate(),
         };
         if !next {
             break;
         }
     }
     (smallest, verdict, calls)
+}
+
+/// Shrink a case whose `Layout` panicked in Rust, keeping only candidates
+/// that still panic.
+fn shrink_panic(
+    mut tree: impl ValueTree<Value = Vec<Commit<u32>>>,
+    mut err: String,
+) -> (Vec<Commit<u32>>, String) {
+    let mut smallest = tree.current();
+    if !tree.simplify() {
+        return (smallest, err);
+    }
+    for _ in 0..SHRINK_CALLS {
+        let candidate = tree.current();
+        let next = match try_case(&candidate) {
+            Err(e) => {
+                smallest = candidate;
+                err = e;
+                tree.simplify()
+            }
+            Ok(_) => tree.complicate(),
+        };
+        if !next {
+            break;
+        }
+    }
+    (smallest, err)
 }
 
 // ---------------------------------------------------------------- tests
@@ -538,9 +604,12 @@ fn law_14_every_commit_placed_once_edges_point_down_per_bend() {
         }
     }
     if let Some((i, e)) = panicked.into_iter().next() {
+        let tree = trees.swap_remove(i);
+        let (small, err) = shrink_panic(tree, e);
         panic!(
-            "law 14: Layout panicked on case {i} ({e}); seed {seed} (PROPTEST_RNG_SEED):\n{:?}",
-            dags[i]
+            "law 14: Layout panicked on case {i} ({err}); seed {seed} (PROPTEST_RNG_SEED), \
+             shrunk to {} commits:\n{small:?}",
+            small.len()
         );
     }
 }
@@ -652,4 +721,38 @@ fn golden_vectors_get_known_verdicts() {
     );
     // The octopus golden case really fans out from one dot.
     assert_eq!(rust_case(&octopus).rows[0].outs.len(), 4);
+    // `wire_case` keeps `Layout`'s own lane colours unchanged (a colour-zeroing
+    // translator bug cannot slip past even if Bend sees a self-consistent layout).
+    let merge = merge_dag();
+    let raw = layout_pages(&merge, PAGE);
+    let wired = wire_case(&merge, &raw);
+    for (i, (raw_row, w_row)) in raw.rows().iter().zip(&wired.rows).enumerate() {
+        assert_eq!(w_row.color, u64::from(raw_row.color), "row {i} colour");
+        let raw_ins: Vec<u64> = raw
+            .edges_in(raw_row)
+            .iter()
+            .map(|e| u64::from(e.color))
+            .collect();
+        let w_ins: Vec<u64> = w_row.ins.iter().map(|e| e.color).collect();
+        assert_eq!(w_ins, raw_ins, "row {i} edges_in colours");
+        let raw_outs: Vec<u64> = raw
+            .edges_out(raw_row)
+            .iter()
+            .map(|e| u64::from(e.color))
+            .collect();
+        let w_outs: Vec<u64> = w_row.outs.iter().map(|e| e.color).collect();
+        assert_eq!(w_outs, raw_outs, "row {i} edges_out colours");
+        let raw_pass: Vec<u64> = raw
+            .passing(i)
+            .expect("passing of an existing row")
+            .iter()
+            .map(|&(_, color)| u64::from(color))
+            .collect();
+        let w_pass: Vec<u64> = w_row.passing.iter().map(|e| e.color).collect();
+        assert_eq!(w_pass, raw_pass, "row {i} passing colours");
+    }
+    assert_ne!(
+        wired.rows[1].color, wired.rows[2].color,
+        "merge_dag branches must carry distinct colours"
+    );
 }

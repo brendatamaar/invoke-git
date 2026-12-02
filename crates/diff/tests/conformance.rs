@@ -709,6 +709,9 @@ fn build3(v: &Case13) -> Built {
     if diff.hunks.iter().any(|h| h.old_len == 0 || h.new_len == 0) {
         tags.push("empty-side");
     }
+    if diff.note == Some(DiffNote::TooExpensive) {
+        tags.push("too-expensive");
+    }
     Built { ns: c.ns, tags }
 }
 
@@ -740,6 +743,7 @@ fn law_3_hunk_numbers_map_to_real_lines_per_bend() {
             ("no-final-newline", 0.10),
             ("multi-hunk", 0.12),
             ("empty-side", 0.05),
+            ("too-expensive", 0.02),
         ],
     );
 }
