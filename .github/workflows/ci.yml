@@ -4,7 +4,10 @@
 # benchmarks run in their own Linux job against docs/perf-budgets.toml (task
 # 25). The model-based harness (task 24) runs inside the core suite; the Quint
 # specs are checked by quint.yml and the 10000-sequence run is nightly.yml.
-# Bend proofs and function-level conformance tests arrive in F3 (Linux only).
+# Bend (F3, Linux only): the Linux core job installs the pinned Bend so the
+# function-level conformance tests run with INVOKE_BEND=required (missing Bend
+# fails, never skips); the bend-proofs job rechecks every PROOF.bend with the
+# proven kernel (--verdict), which needs the pinned Lean toolchain.
 name: CI
 
 on:
@@ -20,6 +23,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  BEND_NO_TELEMETRY: "1"
+  BEND_VERSION: "2.0.40"
+  BEND_SHA256_LINUX_X64: "c9ff8d67bd903fb6ad9a26b43d8a62c01021de82a44d55ce4a3dcd4732113d6b"
+  LEAN_TOOLCHAIN: "leanprover/lean4:v4.34.0"
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
 
@@ -91,8 +98,78 @@ jobs:
           key: ${{ matrix.os }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ matrix.os }}-cargo-
 
+      - name: Install Bend (pinned, checksum verified)
+        if: runner.os == 'Linux'
+        run: |
+          name="bend-$BEND_VERSION-linux-x64.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "/tmp/$name" \
+            "https://github.com/bendlang/bend/releases/download/v$BEND_VERSION/$name"
+          echo "$BEND_SHA256_LINUX_X64  /tmp/$name" | sha256sum -c -
+          tar -xzf "/tmp/$name" -C /tmp
+          mkdir -p ~/.bend/bin
+          mv /tmp/bend/bend2 /tmp/bend/guide ~/.bend/
+          mv /tmp/bend/bin/bend ~/.bend/bin/bend
+          echo "$HOME/.bend/bin" >> "$GITHUB_PATH"
+          ~/.bend/bin/bend version
+
+      # Linux: conformance tests fail when Bend is missing. macOS has no Bend
+      # step, so they skip there with a SKIPPED message.
       - name: Check (fmt, clippy, tests, core crates only)
+        env:
+          INVOKE_BEND: ${{ runner.os == 'Linux' && 'required' || 'off' }}
         run: cargo xtask check --core
+
+  bend-proofs:
+    name: Bend proofs (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bend (pinned, checksum verified)
+        if: runner.os == 'Linux'
+        run: |
+          name="bend-$BEND_VERSION-linux-x64.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "/tmp/$name" \
+            "https://github.com/bendlang/bend/releases/download/v$BEND_VERSION/$name"
+          echo "$BEND_SHA256_LINUX_X64  /tmp/$name" | sha256sum -c -
+          tar -xzf "/tmp/$name" -C /tmp
+          mkdir -p ~/.bend/bin
+          mv /tmp/bend/bend2 /tmp/bend/guide ~/.bend/
+          mv /tmp/bend/bin/bend ~/.bend/bin/bend
+          echo "$HOME/.bend/bin" >> "$GITHUB_PATH"
+          ~/.bend/bin/bend version
+
+      - name: Install Lean (pinned toolchain, for --verdict)
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "$LEAN_TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      # The BendTT kernel is built with Lean on first use (about 4.5 minutes).
+      - name: Cache the BendTT kernel
+        uses: actions/cache@v4
+        with:
+          path: ~/.bend/bendtt
+          key: bendtt-${{ env.BEND_VERSION }}-${{ env.LEAN_TOOLCHAIN }}
+
+      # specs/BRIEF.md: no unsafe, partial or foreign code in laws and proofs.
+      # RUN.bend files are IO runners for conformance tests, not proofs.
+      - name: No unsafe code in laws and proofs
+        run: |
+          if grep -rnE '@unsafe|def [A-Za-z0-9_.]+\?|foreign' specs/bend --include='*.bend' \
+               --exclude=RUN.bend --exclude-dir=explore; then
+            echo "unsafe, partial or foreign code found in a law or proof file" >&2
+            exit 1
+          fi
+
+      - name: Proofs (--verdict)
+        run: |
+          for area in diff graph; do
+            out=$(timeout 600 bend "specs/bend/$area/PROOF.bend" --verdict 2>&1) || true
+            echo "$out"
+            echo "$out" | grep -q 'ALL PROOFS CHECK' || { echo "$area: proofs failed" >&2; exit 1; }
+          done
 
   # Backlog task 25: criterion benchmarks for the diff engine and the graph
   # layout, failing the build past the absolute ceilings in
