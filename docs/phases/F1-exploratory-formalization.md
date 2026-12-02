@@ -8,9 +8,9 @@ Find likely bugs and unwritten rules by formalizing the state- and decision-heav
 
 ## Tasks
 Preparation (orchestrator):
-- [ ] Record Bend in `specs/bend/README.md`: vocabulary (see `specs/BRIEF.md`), pinned Bend version, how to run proofs.
-- [ ] Record Java (OpenJDK 17) and Apalache versions in `specs/quint/README.md` and `docs/DECISIONS.md`.
-- [ ] Baseline: `quint run` (as in `quint.yml`) and `quint verify --invariant allInvariants` within reasonable bounds for each CI model; record the results.
+- [x] Record Bend in `specs/bend/README.md`: vocabulary (see `specs/BRIEF.md`), pinned Bend version, how to run proofs.
+- [x] Record Java (OpenJDK 17) and Apalache versions in `specs/quint/README.md` and `docs/DECISIONS.md`.
+- [x] Baseline: `quint run` (as in `quint.yml`) and `quint verify --invariant allInvariants` within reasonable bounds for each CI model; record the results.
 
 Areas (one subagent each, max two at a time, each in its own worktree, writing only to its `explore/<area>/` folder):
 - [ ] A. Op queue, guard and retry (Quint, `specs/quint/explore/a-queue/`): `OpQueue`, `OpQueue::retry`, `based_on`, `PreconditionChanged` in `crates/shell/src/precondition.rs`, outside processes rewriting the index or holding `index.lock`. Guard check and git run are two separate steps, as in the code.
@@ -36,3 +36,7 @@ Product code changes and bug fixes (each fix is the user's decision, in its own 
 
 ## Handoff notes
 - Phase start commit: `3acd572` (for the `crates` diff in the DoD).
+- Baseline before exploration (Quint 0.25.1, Apalache 0.47.2, OpenJDK 17.0.21.1):
+  - `quint run --invariant allInvariants --max-samples 10000 --max-steps 30`: Model 1 (`refresh_vs_user`) pass 30 s, Model 2 (`fetch_vs_local`) pass 21 s, Model 3 (`cancel`) pass 4 s.
+  - `quint verify --invariant allInvariants --max-steps 10`: Model 1 and Model 2 no violation (16 s, 23 s). Model 3 reports "reached a deadlock" (the end state has no enabled action; `{"checker":{"no-deadlock":true}}` via `--apalache-config` does not silence it).
+  - The Model 3 deadlock trace shows a fidelity problem, recorded for `specs/FINDINGS.md`: after `cancel`, `lockRef` and `publish` stay enabled (they do not check `ended`), so the killed process still locks and publishes; with `cleanUp` in between, `publish` renames a lock that `cleanUp` already removed and the run ends `Finished` with `ref = 1`. The model comment says nothing runs after a cancel. Invariants stay green because they do not look at this.
