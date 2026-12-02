@@ -7,7 +7,7 @@
 - **Shell & IO (`crates/shell`, `crates/askpass`):** semua baca repo lewat `gix`, semua tulis/jaringan/hook lewat system `git` CLI (≥ 2.40) dengan expected-value guard (`index` id, ref value, `index.lock`) dan file watcher (`notify` debounced).
 - **Data flow satu arah:** UI mengirim `Event` → `core::step` menghasilkan `State` + `Command` → `shell` mengeksekusi di background thread & mengembalikan `Event` hasil; disk `.git` selalu jadi source of truth.
 - **Penyimpanan lokal:** catatan review & undo stack disimpan di satu DB SQLite (`rusqlite`, bundled) di folder app data, tidak pernah di dalam `.git`.
-- **Verifikasi:** 14 laws diuji lewat `proptest` & model-based harness (`crates/harness`), Quint (`specs/quint/`), dan `criterion` perf budgets (`docs/perf-budgets.toml`) via `cargo xtask`.
+- **Verifikasi:** lapisan Quint (model, `specs/quint/`), Bend (law, proof, reference, `specs/bend/`), conformance test level fungsi dan level urutan (`crates/harness`), dan integration test, ditambah `criterion` perf budgets (`docs/perf-budgets.toml`) via `cargo xtask`. Fase F0–F6 mengikuti `specs/BRIEF.md`; detail di `docs/spec/verification.md`.
 - **Arsip historis:** protokol Phase 0 & tabel backlog v0.1 (tasks 1–26) disimpan di `docs/PLAN-v0.1-archive.md` dan `tasks/`. Detail tiap fase ada di `docs/phases/`.
 
 ## Fase
@@ -30,6 +30,13 @@
 | P11 | Bundled MinGit Fallback (Windows) | done | P1 | P2, P3, P4a, P4b, P5, P6, P7, P8, P9, P10 |
 | P12a | Daily-driver UI and UX overhaul | done | P1b, P3, P4b, P5, P6, P7, P9, P10, P11 | - |
 | P12 | Pre-Release Dogfood & Public Release Gate | todo | P12a | - |
+| F0 | Verification foundation | todo | - | - |
+| F1 | Exploratory formalization | todo | F0 | - |
+| F2 | Invariant vs policy classification | todo | F1 | F3 |
+| F3 | Function-level conformance | todo | F1 | F2 |
+| F4 | Decision invariants | todo | F2, F3 | - |
+| F5 | Trace validation | todo | F4 | - |
+| F6 | Model-to-code replay | todo | F5 | - |
 
 ## Review Windows
 
