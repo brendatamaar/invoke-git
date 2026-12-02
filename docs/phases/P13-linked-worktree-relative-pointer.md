@@ -1,7 +1,7 @@
 # P13 - Linked worktree with a relative gitdir pointer (bug)
 Status: todo
 Depends on: F0
-Parallel-safe with: -
+Parallel-safe with: P14
 
 ## Goal
 `linked_worktree_with_relative_git_file_pointer_is_discovered_independently` (`crates/shell/tests/advanced_repos.rs`) passes on Linux without changing the test.
@@ -16,7 +16,7 @@ Parallel-safe with: -
 
 ## Definition of Done
 - `cargo test -p shell --test advanced_repos linked_worktree_with_relative_git_file_pointer_is_discovered_independently` passes on Linux, with the test unchanged.
-- `cargo xtask check --core` passes.
+- `cargo xtask check --core` passes (together with P14).
 - A test that fails without the fix is shown to fail once (planted revert of the fix).
 
 ## Out of scope
