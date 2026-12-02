@@ -1,2 +1,5 @@
 /target/
 /fixtures/
+
+# Apalache output from `quint verify`
+_apalache-out/
