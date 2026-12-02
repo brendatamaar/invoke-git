@@ -4,7 +4,7 @@
 # benchmarks run in their own Linux job against docs/perf-budgets.toml (task
 # 25). The model-based harness (task 24) runs inside the core suite; the Quint
 # specs are checked by quint.yml and the 10000-sequence run is nightly.yml.
-# Kani arrives after v0.1.
+# Bend proofs and function-level conformance tests arrive in F3 (Linux only).
 name: CI
 
 on:

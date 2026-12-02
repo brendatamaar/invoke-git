@@ -286,7 +286,7 @@ Rigor matches risk: the pure core gets the heaviest checks, the UI gets the ligh
 | Laws | `proptest` | Diff, patch, staging, graph layout (laws 1–7, 14) | From v0.1 |
 | Model-based tests | `proptest-state-machine`: random operation sequences run on the core and on real git, results compared | Repo state, staging, undo, rebase, cherry-pick (laws 8–13) | From v0.1; required for the v0.2 gate |
 | Design model checking | Quint (or TLA+) specs, checked before coding | Concurrency: watcher refresh vs user action, background fetch vs commit, `index.lock` races | Before building each concurrent feature |
-| Bounded proofs | Kani | Patch application, hunk staging, lane layout | After v0.1, only these functions |
+| Laws, proofs and references | Bend (`specs/bend/`, Linux only); Rust checked against Bend references by conformance tests | Patch application, hunk staging, lane layout, one-step write and undo decisions | From F3 (`docs/PLAN.md`) |
 | Performance | `criterion` benchmarks on fixture repos | Status, graph, diff | Every CI run |
 
 **Out of scope for verification:** UI layout and styling, forge API integrations, and git's own internals. The git CLI is treated as the oracle: tests check that our model of its observable behaviour matches it.
@@ -338,7 +338,7 @@ Build everything that is the product; use libraries only for plumbing that would
 | Keychain | Library | `keyring` |
 | Async runtime | Library | GPUI executors, `smol` where needed |
 | Process-tree cancel on Windows (job objects) | Library | `windows-sys` (Win32 bindings, Windows only) |
-| Testing | Library | `proptest`, `proptest-state-machine`, `criterion`, Kani, Quint |
+| Testing | Library | `proptest`, `proptest-state-machine`, `criterion`, Bend, Quint |
 
 ## Risks and mitigations
 
