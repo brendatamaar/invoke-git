@@ -1075,12 +1075,17 @@ impl Render for DiffView {
                     }
                     banner
                 });
-                let note = (data.diff.note == Some(DiffNote::TooExpensive)).then(|| {
-                    Banner::new(
+                let note = match data.diff.note {
+                    Some(DiffNote::TooExpensive) => Some(Banner::new(
                         BannerKind::Warning,
                         "This diff was too expensive to compute, so the whole file is shown as replaced.",
-                    )
-                });
+                    )),
+                    Some(DiffNote::InputTooLarge) => Some(Banner::new(
+                        BannerKind::Warning,
+                        "This file is over 4 GiB and cannot be diffed.",
+                    )),
+                    None => None,
+                };
                 let has_banners = lfs_banner.is_some() || note.is_some();
                 let banner_strip = has_banners.then(|| {
                     div()

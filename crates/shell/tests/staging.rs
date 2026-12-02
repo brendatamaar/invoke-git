@@ -305,7 +305,11 @@ fn build_for(
     if diff.hunks.is_empty() && !matches!(choice, Choice::File) {
         return None; // nothing left to pick from
     }
-    let patch = build_patch(&diff, &spec, &pick).unwrap()?;
+    let patch = match build_patch(&diff, &spec, &pick) {
+        Ok(Some(patch)) => patch,
+        Ok(None) | Err(diff::PatchError::UnexpressibleSelection) => return None,
+        Err(err) => panic!("unexpected patch error: {err:?}"),
+    };
     Some((source, inputs.based_on, patch))
 }
 
@@ -1163,4 +1167,30 @@ fn several_whole_files_stage_and_unstage_as_one_write_and_one_undo() {
     assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
     assert_eq!(repo.index_entries(), at_head);
     assert_eq!(repo.worktree_bytes("new"), b"n\n");
+}
+
+#[test]
+fn p19_e4_staging_appended_line_without_twin_leaves_index_unchanged() {
+    let repo = TempRepo::new();
+    repo.write("f.txt", "a\nb");
+    repo.commit_all("base");
+    repo.write("f.txt", "a\nc\nd\n");
+
+    let diff = diff_text("a\nb", "a\nc\nd\n", &DiffOptions::default());
+    let added_d = diff.hunks[0]
+        .lines
+        .iter()
+        .position(|l| l.kind == diff::LineKind::Added && diff.line_text(l) == "d")
+        .unwrap();
+    let mut driver = Driver::open(&repo);
+    assert!(!driver.apply(
+        "f.txt",
+        Direction::Stage,
+        &Choice::Lines {
+            hunk: 0,
+            lines: vec![added_d],
+        }
+    ));
+    assert_eq!(repo.index_bytes("f.txt").as_deref(), Some(&b"a\nb"[..]));
+    assert_eq!(repo.worktree_bytes("f.txt"), b"a\nc\nd\n");
 }

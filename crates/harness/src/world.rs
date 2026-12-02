@@ -661,7 +661,7 @@ impl World {
         };
         let patch = match build_patch(&text, &spec, &diff_pick) {
             Ok(Some(patch)) => patch,
-            Ok(None) => return Prepared::Nothing,
+            Ok(None) | Err(diff::PatchError::UnexpressibleSelection) => return Prepared::Nothing,
             Err(error) => panic!("harness resolved a selection that does not exist: {error:?}"),
         };
         let request = StageRequest {

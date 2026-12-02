@@ -548,7 +548,11 @@ fn build_request(paths: &RepoPaths, path: &str, choice: &Choice) -> Option<Disca
     if diff.hunks.is_empty() && !matches!(choice, Choice::File) {
         return None;
     }
-    let patch = build_patch(&diff, &spec, &pick).unwrap()?;
+    let patch = match build_patch(&diff, &spec, &pick) {
+        Ok(Some(patch)) => patch,
+        Ok(None) | Err(diff::PatchError::UnexpressibleSelection) => return None,
+        Err(err) => panic!("unexpected patch error: {err:?}"),
+    };
     let selection = match choice {
         Choice::File => Selection::File(RepoPath(path.into())),
         Choice::Hunk(hunk) => Selection::Hunk {
@@ -751,7 +755,14 @@ proptest! {
         let index_file = repo.index_file_bytes();
         let mut driver = Driver::open(&repo);
         if driver.request(path, &choice).is_none() {
-            // Nothing selected: nothing may change.
+            // Nothing selected or unexpressible selection: nothing may change.
+            let any_selected = match &choice {
+                Choice::Lines { lines, .. } => !lines.is_empty(),
+                Choice::File | Choice::Hunk(_) => true,
+            };
+            if any_selected {
+                prop_assert!(!well_formed(&expected), "law 7: refused a well-formed discard");
+            }
             prop_assert_eq!(repo.all_files(), files_before);
             return Ok(());
         }
@@ -761,10 +772,10 @@ proptest! {
             "{:?}", driver.state.notice
         );
         let after = repo.worktree_bytes(path).unwrap_or_default();
-        if well_formed(&expected) {
-            let want = expected.concat().into_bytes();
-            prop_assert_eq!(after, want, "law 7: wrong lines changed");
-        }
+        // Law 7: Discard never widens; every accepted patch changes only the selected lines.
+        prop_assert!(well_formed(&expected), "law 7: accepted an ill-formed discard");
+        let want = expected.concat().into_bytes();
+        prop_assert_eq!(after, want, "law 7: wrong lines changed");
         // Law 7: no other file changed, and git's own data did not move.
         let mut files_after = repo.all_files();
         files_after.retain(|(name, _)| name != path);
@@ -1866,4 +1877,32 @@ fn whole_file_discard_keeps_scratch_out_of_an_in_tree_separate_git_dir() {
     assert_eq!(repo.worktree_bytes("tracked").unwrap(), b"base\n");
     driver.undo();
     assert_eq!(repo.worktree_bytes("tracked").unwrap(), b"changed\n");
+}
+
+#[test]
+fn p19_e5_discarding_eof_removal_with_unselected_additions_leaves_worktree_unchanged() {
+    let repo = TempRepo::new();
+    repo.write("f.txt", "a\nb");
+    repo.commit_all("base");
+    repo.write("f.txt", "a\nc\nb\n");
+
+    let diff = diff_text("a\nb", "a\nc\nb\n", &DiffOptions::default());
+    let removed_b = diff.hunks[0]
+        .lines
+        .iter()
+        .position(|l| l.kind == LineKind::Removed && diff.line_text(l) == "b")
+        .unwrap();
+    let mut driver = Driver::open(&repo);
+    assert!(
+        driver
+            .request(
+                "f.txt",
+                &Choice::Lines {
+                    hunk: 0,
+                    lines: vec![removed_b],
+                }
+            )
+            .is_none()
+    );
+    assert_eq!(repo.worktree_bytes("f.txt").unwrap(), b"a\nc\nb\n");
 }
