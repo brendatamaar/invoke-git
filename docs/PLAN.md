@@ -31,12 +31,13 @@
 | P12a | Daily-driver UI and UX overhaul | done | P1b, P3, P4b, P5, P6, P7, P9, P10, P11 | - |
 | P12 | Pre-Release Dogfood & Public Release Gate | todo | P12a | - |
 | F0 | Verification foundation | in-progress | - | - |
-| F1 | Exploratory formalization | todo | F0 | - |
+| F1 | Exploratory formalization | todo | F0, P13 | - |
 | F2 | Invariant vs policy classification | todo | F1 | F3 |
 | F3 | Function-level conformance | todo | F1 | F2 |
 | F4 | Decision invariants | todo | F2, F3 | - |
 | F5 | Trace validation | todo | F4 | - |
 | F6 | Model-to-code replay | todo | F5 | - |
+| P13 | Linked worktree relative gitdir pointer (bug) | todo | F0 | - |
 
 ## Review Windows
 
