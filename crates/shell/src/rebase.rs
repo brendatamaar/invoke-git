@@ -50,7 +50,9 @@ pub(crate) fn is_sequencer(args: &GitArgs) -> bool {
 }
 
 pub(crate) fn check(paths: &RepoPaths, args: &GitArgs, expect: &Expect) -> Result<(), Failure> {
-    let (operation, expected_origin) = match args {
+    // `app_run`: the control of the app's own rebase, whose branch ref the
+    // core already tracks through its undo point.
+    let (expected, app_run) = match args {
         GitArgs::InteractiveRebase(plan) => {
             let phase = detect_phase(
                 &crate::read::read_markers(&paths.git_dir),
@@ -70,66 +72,62 @@ pub(crate) fn check(paths: &RepoPaths, args: &GitArgs, expect: &Expect) -> Resul
             Operation::Rebase {
                 step: *step,
                 total: *total,
+                origin: Some(origin.clone()),
             },
-            Some(origin),
+            true,
         ),
         GitArgs::Continue {
-            operation: operation @ Operation::Rebase { .. },
+            operation: operation @ (Operation::Rebase { .. } | Operation::Apply { .. }),
         }
         | GitArgs::Skip {
-            operation: operation @ Operation::Rebase { .. },
+            operation: operation @ (Operation::Rebase { .. } | Operation::Apply { .. }),
         }
         | GitArgs::Abort {
-            operation: operation @ Operation::Rebase { .. },
-        } => (*operation, None),
-        // `git am` has no origin to compare; the patch number must still be
-        // the one the user saw.
-        GitArgs::Continue {
-            operation: operation @ Operation::Apply { .. },
-        }
-        | GitArgs::Skip {
-            operation: operation @ Operation::Apply { .. },
-        }
-        | GitArgs::Abort {
-            operation: operation @ Operation::Apply { .. },
-        } => {
-            let phase = detect_phase(
-                &crate::read::read_markers(&paths.git_dir),
-                Conflicts::default(),
-            );
-            if phase.operation() != Some(*operation) {
-                return Err(changed("the applied patch changed"));
-            }
-            return Ok(());
-        }
+            operation: operation @ (Operation::Rebase { .. } | Operation::Apply { .. }),
+        } => (operation.clone(), false),
         _ => return Ok(()),
     };
 
-    let phase = detect_phase(
+    let found = detect_phase(
         &crate::read::read_markers(&paths.git_dir),
         Conflicts::default(),
-    );
-    if phase.operation() != Some(operation) {
+    )
+    .operation();
+    let (step, total, origin) = match &expected {
+        Operation::Rebase {
+            step,
+            total,
+            origin,
+        } => (*step, *total, origin),
+        // `git am` records no origin; the patch number must still be the one
+        // the user saw.
+        _ if found.as_ref() == Some(&expected) => return Ok(()),
+        _ => return Err(changed("the applied patch changed")),
+    };
+    let Some(Operation::Rebase {
+        step: found_step,
+        total: found_total,
+        origin: found_origin,
+    }) = found
+    else {
+        return Err(changed("the rebase step changed"));
+    };
+    if (found_step, found_total) != (step, total) {
         return Err(changed("the rebase step changed"));
     }
-    let Phase::Rebasing {
-        origin: Some(origin),
-        ..
-    } = phase
-    else {
+    let Some(found_origin) = found_origin else {
         return Err(changed("the rebase origin could not be read"));
     };
-    if expected_origin.is_some_and(|expected| *expected != origin) {
+    // `R05`: expected against disk, never disk against disk.
+    if origin.as_ref() != Some(&found_origin) {
         return Err(changed("the rebase origin changed"));
     }
-    if expected_origin.is_none()
-        && let Some(branch) = origin.branch
-    {
+    if !app_run && let Some(branch) = found_origin.branch {
         precondition::check_refs(
             paths,
             &[RefValue {
                 name: branch.to_ref(),
-                oid: Some(origin.tip),
+                oid: Some(found_origin.tip),
             }],
         )?;
     }

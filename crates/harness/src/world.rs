@@ -1099,7 +1099,10 @@ impl World {
                 self.request(Event::RebaseStartRequested, locked),
                 Outcome::Refused(Refusal::UncommittedChanges)
             );
-            assert_eq!(self.app.request(Event::AbortRequested), Outcome::Nothing);
+            assert_eq!(
+                self.app.request(Event::RebaseCancelRequested),
+                Outcome::Nothing
+            );
             self.check();
             return;
         }

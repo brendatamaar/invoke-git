@@ -204,6 +204,9 @@ fn conflict_text(problem: &ConflictRefusal) -> String {
             "{remaining} {} still not resolved.",
             if *remaining == 1 { "file is" } else { "files are" }
         ),
+        ConflictRefusal::StagedChanges => {
+            "Changes are staged and this rebase stop has no commit to put them in. Commit or stash them, or abort.".into()
+        }
         ConflictRefusal::SkipNotAvailable => "Skip is only for a rebase.".into(),
         ConflictRefusal::NotConflicted => "That file is not conflicted any more.".into(),
         ConflictRefusal::AlreadyResolved => "That file is already resolved.".into(),
@@ -517,6 +520,7 @@ mod conflict_tests {
         assert!(text(ConflictRefusal::PhaseChanged).contains("moved on"));
         for problem in [
             ConflictRefusal::NotInProgress,
+            ConflictRefusal::StagedChanges,
             ConflictRefusal::SkipNotAvailable,
             ConflictRefusal::NotConflicted,
             ConflictRefusal::AlreadyResolved,

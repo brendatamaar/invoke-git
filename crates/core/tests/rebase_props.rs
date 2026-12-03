@@ -121,9 +121,9 @@ proptest! {
 }
 
 #[test]
-fn abort_clears_an_editing_or_locked_queued_plan_without_io() {
+fn cancel_clears_an_editing_or_locked_queued_plan_without_io() {
     let (state, _) = editing(1);
-    let (state, commands) = step(state, Event::AbortRequested);
+    let (state, commands) = step(state, Event::RebaseCancelRequested);
     assert_eq!(state.rebase, RebaseState::Aborted);
     assert!(commands.is_empty());
 
@@ -134,7 +134,7 @@ fn abort_clears_an_editing_or_locked_queued_plan_without_io() {
     let (state, _) = read(state, &refresh, locked);
     let (state, commands) = step(state, Event::RebaseStartRequested);
     assert!(commands.is_empty());
-    let (state, commands) = step(state, Event::AbortRequested);
+    let (state, commands) = step(state, Event::RebaseCancelRequested);
     assert_eq!(state.rebase, RebaseState::Aborted);
     assert!(state.ops.queued.is_empty());
     assert!(commands.is_empty());
@@ -147,7 +147,7 @@ fn a_running_abort_waits_for_a_git_pause() {
     let [Command::SnapshotForUndo(point), ..] = commands.as_slice() else {
         panic!("expected rebase snapshot");
     };
-    let (state, commands) = step(state, Event::AbortRequested);
+    let (state, commands) = step(state, Event::RebaseCancelRequested);
     assert!(commands.is_empty());
     let (state, _) = step(
         state,

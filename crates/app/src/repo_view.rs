@@ -1612,7 +1612,7 @@ impl Render for RepoView {
             let heading = paused_heading(*step, *total, *pause, &branch);
             let busy = session.state.ops.running.is_some();
             let ready = matches!(
-                invoke_core::continue_gate(&disk.phase),
+                invoke_core::continue_gate(disk),
                 invoke_core::ContinueGate::Ready
             );
             let (cont, skip, open) = (cx.entity(), cx.entity(), cx.entity());

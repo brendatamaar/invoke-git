@@ -418,16 +418,17 @@ pub fn invocation(args: &GitArgs) -> Invocation {
             };
             sequencer(
                 argv,
-                Operation::Rebase {
+                &Operation::Rebase {
                     step: *step,
                     total: *total,
+                    origin: None,
                 },
                 flag,
             )
         }
-        GitArgs::Continue { operation } => sequencer(argv, *operation, "--continue"),
-        GitArgs::Skip { operation } => sequencer(argv, *operation, "--skip"),
-        GitArgs::Abort { operation } => sequencer(argv, *operation, "--abort"),
+        GitArgs::Continue { operation } => sequencer(argv, operation, "--continue"),
+        GitArgs::Skip { operation } => sequencer(argv, operation, "--skip"),
+        GitArgs::Abort { operation } => sequencer(argv, operation, "--abort"),
         // P2. `--no-edit` keeps revert from opening an editor; the commit is
         // an object id and `--` ends the options anyway.
         GitArgs::CherryPick { commit } => {
@@ -580,7 +581,7 @@ fn stage_paths(mut argv: Vec<OsString>, paths: &[RepoPath]) -> Invocation {
 }
 
 /// `git <merge|rebase|am|cherry-pick|revert> <--continue|--skip|--abort>`.
-fn sequencer(mut argv: Vec<OsString>, operation: Operation, flag: &str) -> Invocation {
+fn sequencer(mut argv: Vec<OsString>, operation: &Operation, flag: &str) -> Invocation {
     argv.push(
         match operation {
             Operation::Merge => "merge",
@@ -1081,20 +1082,27 @@ mod tests {
 
     #[test]
     fn conflict_commands_have_the_expected_argv() {
-        let rebase = Operation::Rebase { step: 2, total: 3 };
+        let rebase = Operation::Rebase {
+            step: 2,
+            total: 3,
+            origin: None,
+        };
         let apply = Operation::Apply { step: 2, total: 3 };
         let line = |runs: Vec<Vec<String>>| -> Vec<String> {
             runs.into_iter().map(|run| run.join(" ")).collect()
         };
         for (operation, verb) in [
             (Operation::Merge, "merge"),
-            (rebase, "rebase"),
-            (apply, "am"),
+            (rebase.clone(), "rebase"),
+            (apply.clone(), "am"),
             (Operation::CherryPick, "cherry-pick"),
             (Operation::Revert, "revert"),
         ] {
+            let continued = operation.clone();
             assert_eq!(
-                line(all_runs(&GitArgs::Continue { operation })),
+                line(all_runs(&GitArgs::Continue {
+                    operation: continued
+                })),
                 [format!("{verb} --continue")]
             );
             assert_eq!(
@@ -1143,7 +1151,11 @@ mod tests {
     fn arb_operation() -> impl Strategy<Value = Operation> {
         prop_oneof![
             Just(Operation::Merge),
-            (0..9u32, 0..9u32).prop_map(|(step, total)| Operation::Rebase { step, total }),
+            (0..9u32, 0..9u32).prop_map(|(step, total)| Operation::Rebase {
+                step,
+                total,
+                origin: None
+            }),
             (0..9u32, 0..9u32).prop_map(|(step, total)| Operation::Apply { step, total }),
             Just(Operation::CherryPick),
             Just(Operation::Revert),
@@ -1185,8 +1197,8 @@ mod tests {
         #[test]
         fn sequencer_runs_take_no_free_text(operation in arb_operation()) {
             for args in [
-                GitArgs::Continue { operation },
-                GitArgs::Skip { operation },
+                GitArgs::Continue { operation: operation.clone() },
+                GitArgs::Skip { operation: operation.clone() },
                 GitArgs::Abort { operation },
             ] {
                 prop_assert!(args.may_open_editor());

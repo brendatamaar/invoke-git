@@ -432,19 +432,19 @@ impl Render for ConflictPane {
         let session = self.session.read(cx);
         let disk = session.state.snapshot.disk();
         let gate = disk.map_or(invoke_core::ContinueGate::NotInProgress, |disk| {
-            invoke_core::continue_gate(&disk.phase)
+            invoke_core::continue_gate(disk)
         });
         let busy = session.state.ops.running.is_some();
         let is_rebase = matches!(operation, Operation::Rebase { .. });
         let operation_head = disk
             .filter(|_| is_rebase)
             .map_or_else(|| head.clone(), crate::rebase_view::origin_label);
-        let (current_name, incoming_name) = conflict::side_names(operation, &head);
+        let (current_name, incoming_name) = conflict::side_names(&operation, &head);
 
         // The banner.
         let progress = disk
             .and_then(|disk| disk.phase.conflicts())
-            .map(|c| conflict::progress(c, operation, &operation_head))
+            .map(|c| conflict::progress(c, &operation, &operation_head))
             .unwrap_or_default();
         let mut actions = div().flex().flex_wrap().items_center().gap(px(SPACE_2));
         if self.confirm_abort {
@@ -455,10 +455,10 @@ impl Render for ConflictPane {
                         .max_w(px(420.))
                         .text_style(&TEXT_SMALL, cx)
                         .text_color(hsla(p.ink))
-                        .child(conflict::abort_question(operation, &operation_head)),
+                        .child(conflict::abort_question(&operation, &operation_head)),
                 )
                 .child(
-                    Button::new("conflict-abort-yes", conflict::abort_label(operation))
+                    Button::new("conflict-abort-yes", conflict::abort_label(&operation))
                         .danger()
                         .disabled(busy)
                         .on_click(move |_, _, cx| {
@@ -496,7 +496,7 @@ impl Render for ConflictPane {
             let ready = matches!(gate, invoke_core::ContinueGate::Ready);
             actions = actions
                 .child(
-                    Button::new("conflict-abort", conflict::abort_label(operation)).on_click(
+                    Button::new("conflict-abort", conflict::abort_label(&operation)).on_click(
                         move |_, _, cx| {
                             abort.update(cx, |this, cx| {
                                 this.confirm_abort = true;
@@ -506,7 +506,7 @@ impl Render for ConflictPane {
                     ),
                 )
                 .child(
-                    Button::new("conflict-continue", conflict::continue_label(operation))
+                    Button::new("conflict-continue", conflict::continue_label(&operation))
                         .primary()
                         .disabled(!ready || busy)
                         .on_click(move |_, _, cx| {
@@ -535,7 +535,7 @@ impl Render for ConflictPane {
                             .text_style(&TEXT_BODY_MEDIUM, cx)
                             .text_color(hsla(p.warning))
                             .child(conflict::title(
-                                operation,
+                                &operation,
                                 &operation_head,
                                 disk.and_then(|disk| conflict::sequence(&disk.phase)),
                             )),
@@ -672,7 +672,7 @@ impl Render for ConflictPane {
                 {
                     Some((path, FileState::Resolved)) => format!(
                         "{path} is resolved. Choose another file, or continue the {} when every file is.",
-                        conflict::operation_name(operation)
+                        conflict::operation_name(&operation)
                     ),
                     _ => "No file to resolve.".to_owned(),
                 };
