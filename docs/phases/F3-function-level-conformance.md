@@ -1,5 +1,5 @@
 # F3 - Function-level conformance
-Status: review
+Status: done
 Depends on: F1, P19
 Parallel-safe with: P13, P14, P15a, P15b, P16, P17, P18, P20
 
@@ -158,7 +158,7 @@ Satu per kasus, di worktree, dikembalikan setelah terlihat gagal:
 
 User menyetujui desain dan ketiga usulan: (1) pengecualian DoD tiga tes P13/P14; (2) tiga proptest law 7/header di `patch.rs` tetap sampai F4; (3) conformance `R30` (Stage/Unstage) ikut F3 sebagai `also` Law 15, owner tetap F4. Bagian 2 dimulai.
 
-### 2026-12-03 — Bagian 2 (selesai → `review`)
+### 2026-12-03 — Bagian 2 (selesai → `done`)
 
 - **Posisi saat resume (setelah Claude Opus 5.5 kena limit 5 jam):** CI Bend sudah ter-commit (`a60a186`); worktree D1 (`6e43ee3`) selesai sampai soundness proofs (kurang witness Law 1 & Law 3 dan planted bugs); worktree G1 (`de9f0c8` + 2 file uncommitted) selesai sampai semua proof + serialisasi `bend.rs` + `try_case` (kurang cleanup `DUMP_FRAME`, batas memori `echo`, dan planted bugs). Dilanjutkan di Antigravity (`gemini-4-neon`).
 - **Diselesaikan:**

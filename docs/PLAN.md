@@ -33,7 +33,7 @@
 | F0 | Verification foundation | done | - | - |
 | F1 | Exploratory formalization | done | F0 | P13, P14 |
 | F2 | Invariant vs policy classification | done | F1 | - |
-| F3 | Function-level conformance | review | F1, P19 | P13, P14, P15a, P15b, P16, P17, P18, P20 |
+| F3 | Function-level conformance | done | F1, P19 | P13, P14, P15a, P15b, P16, P17, P18, P20 |
 | F4 | Decision invariants | todo | F2, F3, P15a, P16, P17, P18 | - |
 | F5 | Trace validation | todo | F4 | - |
 | F6 | Model-to-code replay | todo | F5 | - |
