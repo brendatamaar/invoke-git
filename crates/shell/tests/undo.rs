@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use invoke_core::{
     Action, ChangeSet, Command as Cmd, ErrorClass, Event, Expect, Notice, Oid, OpId, OpOutcome,
@@ -162,6 +162,8 @@ struct Driver<'a> {
     undo: UndoRunner,
     /// Operations whose snapshot failed: their `RunGit` must not run.
     skip: BTreeSet<OpId>,
+    /// The user presses Cancel on the running op once this file exists.
+    cancel_when: Option<PathBuf>,
 }
 
 impl<'a> Driver<'a> {
@@ -177,6 +179,7 @@ impl<'a> Driver<'a> {
             runner: GitRunner::new(git(), repo.paths.clone()).with_env(repo.env.clone()),
             undo: UndoRunner::new(git(), repo.paths.clone()).with_env(repo.env.clone()),
             skip: BTreeSet::new(),
+            cancel_when: None,
         };
         for command in commands {
             driver.exec(command);
@@ -208,10 +211,16 @@ impl<'a> Driver<'a> {
                 }
                 let (sender, events) = mpsc::channel();
                 self.runner.run(op, args, expect, sender);
+                let deadline = Instant::now() + Duration::from_secs(30);
                 loop {
-                    let event = events
-                        .recv_timeout(Duration::from_secs(30))
-                        .expect("no OpFinished in 30 s");
+                    if self.cancel_when.as_ref().is_some_and(|file| file.exists()) {
+                        self.cancel_when = None;
+                        self.deliver(Event::OpCancelRequested(op));
+                    }
+                    let Ok(event) = events.recv_timeout(Duration::from_millis(20)) else {
+                        assert!(Instant::now() < deadline, "no OpFinished in 30 s");
+                        continue;
+                    };
                     let done = matches!(event, Event::OpFinished(..));
                     self.deliver(event);
                     if done {
@@ -219,6 +228,7 @@ impl<'a> Driver<'a> {
                     }
                 }
             }
+            Cmd::CancelOp(op) => self.runner.cancel(op),
             Cmd::ReplayUndo(replay) => self.deliver(self.undo.replay(&replay)),
             Cmd::PruneUndo(ops) => self.undo.prune(&ops),
             other => panic!("unexpected command {other:?}"),
@@ -612,4 +622,76 @@ fn replay_refuses_a_stale_expect() {
         Event::OpFinished(_, OpOutcome::Failed(f)) if f.class == ErrorClass::PreconditionChanged
     ));
     assert_eq!(repo.observe(), before);
+}
+
+/// A hook that marks that it started and then sleeps long enough to be
+/// cancelled in. Returns the mark.
+fn slow_hook(repo: &TempRepo, name: &str) -> PathBuf {
+    let hooks = repo.paths.git_dir.join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let started = repo.paths.git_dir.join("hook-started");
+    let hook = hooks.join(name);
+    fs::write(
+        &hook,
+        "#!/bin/sh\ntouch \"$(git rev-parse --git-dir)/hook-started\"\nsleep 3\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    started
+}
+
+/// `B-C2`, laws 8 and 13: a cancel that arrives after git published the
+/// commit reports success, and the commit can still be undone. For the first
+/// commit, a plain one and an amend.
+#[test]
+fn a_commit_that_landed_before_the_cancel_keeps_its_undo() {
+    for (has_parent, amend) in [(false, false), (true, false), (true, true)] {
+        let repo = TempRepo::new();
+        if has_parent {
+            repo.stage("a.txt", "one\n");
+            repo.git(&["commit", "-q", "-m", "first"]);
+        }
+        repo.stage("a.txt", "two\n");
+        let before = repo.observe();
+        let mut driver = Driver::open(&repo);
+        driver.cancel_when = Some(slow_hook(&repo, "post-commit"));
+
+        driver.deliver(Event::CommitRequested {
+            message: "second".into(),
+            amend,
+        });
+        assert!(driver.cancel_when.is_none(), "the cancel was never sent");
+        assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+        assert_ne!(repo.observe().head, before.head);
+        assert_eq!(driver.state.undo.entries.len(), 1);
+
+        driver.undo();
+        assert_eq!(driver.refusal(), None);
+        assert_eq!(repo.observe(), before, "parent {has_parent}, amend {amend}");
+    }
+}
+
+/// The other side: a cancel that stops the commit reports `Cancelled`, and
+/// there is nothing to undo.
+#[test]
+fn a_commit_stopped_by_the_cancel_leaves_no_undo() {
+    let repo = TempRepo::new();
+    repo.stage("a.txt", "one\n");
+    repo.git(&["commit", "-q", "-m", "first"]);
+    repo.stage("a.txt", "two\n");
+    let head = repo.observe().head;
+    let mut driver = Driver::open(&repo);
+    driver.cancel_when = Some(slow_hook(&repo, "pre-commit"));
+
+    driver.deliver(Event::CommitRequested {
+        message: "second".into(),
+        amend: false,
+    });
+    assert_eq!(driver.last_outcome(), Some(OpOutcome::Cancelled));
+    assert_eq!(repo.observe().head, head);
+    assert!(driver.state.undo.entries.is_empty());
 }

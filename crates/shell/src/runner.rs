@@ -14,7 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use invoke_core::{
-    AuthAnswer, ErrorClass, Event, Expect, Failure, GitArgs, OpId, OpOutcome, Progress,
+    AuthAnswer, ErrorClass, Event, Expect, Failure, GitArgs, Head, HeadTarget, Oid, OpId,
+    OpOutcome, Progress, RefValue,
 };
 
 use crate::askpass::AskpassServer;
@@ -50,14 +51,22 @@ pub struct GitRunner {
 pub(crate) struct Control {
     cancelled: AtomicBool,
     defer_cancellation: bool,
+    /// A deferred cancel turned down a waiting credential prompt.
+    declined: AtomicBool,
     /// The credential prompt server of a running network operation.
     askpass: Mutex<Option<Arc<AskpassServer>>>,
 }
 
 impl Control {
+    /// Asks git to stop. A run that must not be killed is left alone, except
+    /// that a credential prompt it is waiting on is refused, so git gives up
+    /// by itself.
     pub(crate) fn cancel(&self) {
         if !self.defer_cancellation {
             self.cancelled.store(true, Ordering::SeqCst);
+        } else if let Some(server) = lock(&self.askpass).as_ref() {
+            self.declined.store(true, Ordering::SeqCst);
+            server.shutdown();
         }
     }
 
@@ -125,7 +134,7 @@ impl GitRunner {
     /// last one for `op` is always `OpFinished`.
     pub fn run(&self, op: OpId, args: GitArgs, expect: Expect, events: Sender<Event>) {
         let control = Arc::new(Control {
-            defer_cancellation: crate::rebase::is_sequencer(&args),
+            defer_cancellation: !args.may_kill(),
             ..Control::default()
         });
         lock(&self.ops).insert(op, Arc::clone(&control));
@@ -543,9 +552,8 @@ impl Job {
             .args(&switch_argv)
             .envs(self.env.iter().map(|(k, v)| (k, v)));
         let non_cancel = Control {
-            cancelled: AtomicBool::new(false),
             defer_cancellation: true,
-            askpass: Mutex::new(None),
+            ..Control::default()
         };
         match run_child(command, None, None, &non_cancel) {
             Ok(done) => classify(done.success, &done.output),
@@ -631,8 +639,23 @@ impl Job {
         {
             return OpOutcome::Failed(failure);
         }
+        // A push that has nothing to move cannot be told apart from one
+        // that never ran, so remember how the tracking ref stood before.
+        let was_pushed = self.pushed();
         let outcome = match run_child(command, run.stdin, Some(sink), &self.control) {
-            Ok(done) if done.killed && !done.success => OpOutcome::Cancelled,
+            // R04, R11: git was stopped, by a kill or a refused prompt. Only
+            // a write that did not land is `Cancelled`; the core drops the
+            // undo point of that one.
+            Ok(done)
+                if !done.success
+                    && (done.killed || self.control.declined.load(Ordering::SeqCst)) =>
+            {
+                if self.landed(was_pushed) {
+                    OpOutcome::Succeeded
+                } else {
+                    OpOutcome::Cancelled
+                }
+            }
             // A cancel that lost the race to a finished git reports what
             // really happened.
             Ok(done) => match self.args {
@@ -651,6 +674,79 @@ impl Job {
         }
         outcome
     }
+
+    /// Whether the remote-tracking ref of a push holds what `HEAD` held.
+    fn pushed(&self) -> bool {
+        let GitArgs::Push { to, .. } = &self.args else {
+            return false;
+        };
+        let Some(oid) = head_oid(&self.expect.head) else {
+            return false;
+        };
+        let tracking = RefValue {
+            name: to.tracking_ref(),
+            oid: Some(oid.clone()),
+        };
+        precondition::check_refs(&self.paths, &[tracking]).is_ok()
+    }
+
+    /// Whether a run that was stopped had already published its write. When
+    /// disk cannot be read this answers `true`: an undo point is dropped only
+    /// when disk is known not to have changed (R04).
+    fn landed(&self, was_pushed: bool) -> bool {
+        match &self.args {
+            GitArgs::Commit { amend, .. } => {
+                commit_landed(&self.paths, &self.expect.head, *amend).unwrap_or(true)
+            }
+            // Only reached through a refused prompt: a pull is never killed.
+            // git may have merged before it asked (submodules).
+            GitArgs::Pull { .. } => {
+                precondition::current(&self.paths).map_or(true, |now| now.head != self.expect.head)
+            }
+            GitArgs::Push { .. } => !was_pushed && self.pushed(),
+            // One ref each: it landed when the ref no longer is as expected.
+            GitArgs::CreateBranch { .. }
+            | GitArgs::CreateTag { .. }
+            | GitArgs::DeleteTag { .. } => {
+                precondition::check_refs(&self.paths, &self.args.expected_refs()).is_err()
+            }
+            // No undo point, or nothing local that tells.
+            _ => false,
+        }
+    }
+}
+
+fn head_oid(head: &Head) -> Option<&Oid> {
+    match head {
+        Head::Branch { oid, .. } | Head::Detached(oid) => Some(oid),
+        Head::Unborn(_) => None,
+    }
+}
+
+/// Whether `HEAD`, still on the same branch (or still detached), now holds
+/// the commit that `git commit` from `before` makes: a child of the old tip,
+/// or, amending, a commit with the old tip's parents. Another process moving
+/// `HEAD` somewhere else is not our commit.
+fn commit_landed(paths: &RepoPaths, before: &Head, amend: bool) -> Result<bool, String> {
+    let now = precondition::current(paths)?.head;
+    if HeadTarget::of(&now) != HeadTarget::of(before) || now == *before {
+        return Ok(false);
+    }
+    let Some(new) = head_oid(&now) else {
+        return Ok(false);
+    };
+    let repo = precondition::open(paths)?;
+    let parents = |oid: &Oid| -> Result<Vec<gix::ObjectId>, String> {
+        let id = gix::ObjectId::from_hex(oid.as_hex().as_bytes()).map_err(|e| e.to_string())?;
+        let commit = repo.find_commit(id).map_err(|e| e.to_string())?;
+        Ok(commit.parent_ids().map(|id| id.detach()).collect())
+    };
+    let new = parents(new)?;
+    Ok(match head_oid(before) {
+        None => new.is_empty(),
+        Some(old) if amend => new == parents(old)?,
+        Some(old) => new.first().map(ToString::to_string) == Some(old.to_string()),
+    })
 }
 
 /// Where git writes its trace2 events for one run (`GIT_TRACE2_EVENT`), in
@@ -826,6 +922,22 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deferred_cancel_only_turns_down_a_credential_prompt() {
+        let control = Control {
+            defer_cancellation: true,
+            ..Control::default()
+        };
+        control.cancel();
+        assert!(!control.declined.load(Ordering::SeqCst));
+
+        let server = Arc::new(AskpassServer::start(OpId(1), Arc::new(|_| {})).unwrap());
+        *lock(&control.askpass) = Some(server);
+        control.cancel();
+        assert!(control.declined.load(Ordering::SeqCst));
+        assert!(!control.is_cancelled(), "git must not be killed");
+    }
 
     #[test]
     fn submodule_preflight_rechecks_precondition_after_submodule_scan() {

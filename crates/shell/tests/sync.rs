@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use invoke_core::{
     BranchName, ErrorClass, Event, GitArgs, Lease, Oid, OpId, OpOutcome, PullMode, RefName,
-    RemoteBranch,
+    RemoteBranch, TagName,
 };
 use shell::precondition::{self, RepoPaths};
 use shell::{Git, GitRunner};
@@ -558,4 +558,153 @@ fn a_network_op_is_refused_when_head_moved() {
         fx.rev(&fx.origin(), "refs/heads/main"),
         fx.rev(&fx.alice, "HEAD")
     );
+}
+
+/// Installs `.git/hooks/<name>` in `repo`: while `condition` (a shell test)
+/// holds, the first time only, it marks `started` and sleeps.
+fn slow_hook(repo: &Path, name: &str, condition: &str) -> PathBuf {
+    let started = repo.join(".git").join("hook-started");
+    let hook = repo.join(".git").join("hooks").join(name);
+    let marker = started.to_string_lossy().replace('\\', "/");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nif [ ! -f '{marker}' ] && {condition}; then\ntouch '{marker}'\nsleep 2\nfi\nexit 0\n"
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    started
+}
+
+/// Runs `args` and cancels it once the hook has started.
+fn cancel_in_hook(fx: &Fixture, args: GitArgs, started: &Path) -> OpOutcome {
+    let runner = fx.runner();
+    let (op, events) = fx.start(&runner, args);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "the slow hook never started");
+        thread::sleep(Duration::from_millis(20));
+    }
+    runner.cancel(op);
+    finish(op, &events).1
+}
+
+// `B-C1`, law 13: a kill between git writing the index and moving the branch
+// would leave upstream's changes staged on the old commit.
+#[test]
+fn a_fast_forward_pull_is_not_killed_before_the_branch_moves() {
+    let fx = Fixture::new("");
+    let theirs = fx.commit(&fx.bob, "b.txt", "bob\n", "bob 1");
+    fx.git(&fx.bob, &["push", "-q", "origin", "main"]);
+    let started = slow_hook(
+        &fx.alice,
+        "reference-transaction",
+        "[ \"$1\" = prepared ] && grep -q ' refs/heads/main$'",
+    );
+
+    let outcome = cancel_in_hook(
+        &fx,
+        GitArgs::Pull {
+            from: main_on("origin"),
+            mode: PullMode::Merge,
+        },
+        &started,
+    );
+    assert_eq!(outcome, OpOutcome::Succeeded);
+    assert_eq!(fx.rev(&fx.alice, "HEAD"), theirs);
+    assert_eq!(fx.git(&fx.alice, &["status", "--porcelain"]), "");
+}
+
+// `B-C4`, law 13: a kill between two replayed commits would leave a rebase
+// `git rebase --continue` refuses.
+#[test]
+fn a_rebasing_pull_is_not_killed_between_commits() {
+    let fx = Fixture::new("");
+    fx.commit(&fx.bob, "b.txt", "bob\n", "bob 1");
+    fx.git(&fx.bob, &["push", "-q", "origin", "main"]);
+    fx.commit(&fx.alice, "one.txt", "one\n", "alice 1");
+    fx.commit(&fx.alice, "two.txt", "two\n", "alice 2");
+    let msgnum = fx.alice.join(".git/rebase-merge/msgnum");
+    let started = slow_hook(
+        &fx.alice,
+        "reference-transaction",
+        &format!(
+            "[ \"$1\" = prepared ] && [ \"$(cat '{}' 2>/dev/null)\" = 2 ]",
+            msgnum.to_string_lossy().replace('\\', "/")
+        ),
+    );
+
+    let outcome = cancel_in_hook(
+        &fx,
+        GitArgs::Pull {
+            from: main_on("origin"),
+            mode: PullMode::Rebase,
+        },
+        &started,
+    );
+    assert_eq!(outcome, OpOutcome::Succeeded);
+    assert!(!fx.alice.join(".git/rebase-merge").exists());
+    assert_eq!(
+        fx.git(&fx.alice, &["log", "--format=%s", "-3"]),
+        "alice 2\nalice 1\nbob 1"
+    );
+    assert_eq!(fx.git(&fx.alice, &["status", "--porcelain"]), "");
+}
+
+// `B-C2` for a push: the remote took it and the tracking ref moved before the
+// kill landed, so it must not be forgotten as cancelled.
+#[test]
+fn a_cancel_after_a_push_landed_reports_success() {
+    let fx = Fixture::new("");
+    let ours = fx.commit(&fx.alice, "a.txt", "a\n", "alice 1");
+    let started = slow_hook(
+        &fx.alice,
+        "reference-transaction",
+        "[ \"$1\" = committed ] && grep -q ' refs/remotes/origin/main$'",
+    );
+
+    let outcome = cancel_in_hook(&fx, push("main", None, false), &started);
+    assert_eq!(outcome, OpOutcome::Succeeded);
+    assert_eq!(fx.rev(&fx.origin(), "main"), ours);
+}
+
+#[test]
+fn a_cancel_before_a_push_leaves_it_cancelled() {
+    let fx = Fixture::new("");
+    let before = fx.rev(&fx.origin(), "main");
+    fx.commit(&fx.alice, "a.txt", "a\n", "alice 1");
+    let started = slow_hook(&fx.alice, "pre-push", "true");
+
+    let outcome = cancel_in_hook(&fx, push("main", None, false), &started);
+    assert_eq!(outcome, OpOutcome::Cancelled);
+    assert_eq!(fx.rev(&fx.origin(), "main"), before);
+}
+
+// `B-C2` for a single ref write.
+#[test]
+fn a_cancel_after_a_tag_was_written_reports_success() {
+    let fx = Fixture::new("");
+    let head = fx.rev(&fx.alice, "HEAD");
+    let started = slow_hook(
+        &fx.alice,
+        "reference-transaction",
+        "[ \"$1\" = committed ] && grep -q ' refs/tags/v1$'",
+    );
+
+    let outcome = cancel_in_hook(
+        &fx,
+        GitArgs::CreateTag {
+            name: TagName("v1".into()),
+            at: Oid::from_hex(&head).unwrap(),
+            message: None,
+        },
+        &started,
+    );
+    assert_eq!(outcome, OpOutcome::Succeeded);
+    assert_eq!(fx.rev(&fx.alice, "refs/tags/v1"), head);
 }

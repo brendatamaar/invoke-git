@@ -29,7 +29,9 @@ pub(crate) fn default_editor() -> Option<PathBuf> {
 
 /// Rebase and `git am` steps: their cancellation is deferred (killing git
 /// between two replayed commits or patches leaves a half-written state
-/// directory), and they are checked against the step the user saw.
+/// directory), and they are checked against the step the user saw. Which
+/// other runs are never killed is [`GitArgs::may_kill`], false for all of
+/// these.
 pub(crate) fn is_sequencer(args: &GitArgs) -> bool {
     matches!(
         args,
