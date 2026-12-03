@@ -147,9 +147,14 @@ fn no_git_on_path_and_no_bundled_one_is_missing() {
 
 #[test]
 fn the_apps_own_mingit_on_path_is_not_a_system_git() {
-    let app = Path::new("C:/Apps/Invoke Git");
+    #[cfg(windows)]
+    let (app, system) = (
+        Path::new("C:/Apps/Invoke Git"),
+        Path::new("C:/Program Files/Git/cmd"),
+    );
+    #[cfg(not(windows))]
+    let (app, system) = (Path::new("/Apps/Invoke Git"), Path::new("/usr/local/bin"));
     let mingit_cmd = app.join("mingit").join("cmd");
-    let system = Path::new("C:/Program Files/Git/cmd");
     let var = path_var(&[&mingit_cmd, system]);
     let found = system_candidates(&var, Some(app), false, &|_| true);
     assert_eq!(found, vec![system.join(PROGRAM_NAME)]);
@@ -157,8 +162,16 @@ fn the_apps_own_mingit_on_path_is_not_a_system_git() {
 
 #[test]
 fn app_folder_match_ignores_case_when_asked() {
-    let app = Path::new("C:/Apps/Invoke Git");
-    let upper = Path::new("C:/APPS/INVOKE GIT/mingit/cmd");
+    #[cfg(windows)]
+    let (app, upper) = (
+        Path::new("C:/Apps/Invoke Git"),
+        Path::new("C:/APPS/INVOKE GIT/mingit/cmd"),
+    );
+    #[cfg(not(windows))]
+    let (app, upper) = (
+        Path::new("/Apps/Invoke Git"),
+        Path::new("/APPS/INVOKE GIT/mingit/cmd"),
+    );
     let var = path_var(&[upper]);
     assert!(system_candidates(&var, Some(app), true, &|_| true).is_empty());
     assert_eq!(
