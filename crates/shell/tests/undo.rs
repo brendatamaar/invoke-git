@@ -495,9 +495,29 @@ fn a_failed_commit_leaves_nothing_behind() {
     assert_eq!(driver.refusal(), Some(Refusal::NothingToUndo));
 }
 
+/// The snapshot a `Rewrites` operation (commit, hunk stage) takes now, as
+/// the core would ask for it: the index file's bytes (P18).
+fn snapshot_now(driver: &Driver<'_>, op: OpId) -> Oid {
+    let point = invoke_core::UndoPoint {
+        op,
+        label: "x".into(),
+        head: invoke_core::HeadTarget::Branch(invoke_core::BranchName("main".into())),
+        refs: vec![],
+        index: precondition::current(&driver.repo.paths).unwrap().index,
+        index_effect: invoke_core::IndexEffect::Rewrites,
+        reverse: invoke_core::Reversal::Refs,
+    };
+    let Snapshotted::Taken(Event::UndoSnapshotTaken { tree, .. }) = driver.undo.snapshot(&point)
+    else {
+        panic!("snapshot failed");
+    };
+    tree
+}
+
 /// The saved tree is a real tree object under `refs/invoke-git/undo/<op>`,
 /// the snapshot leaves the real index (and its id) alone, and a snapshot of
-/// an index that moved is refused.
+/// an index that moved is refused. (An operation that leaves the index
+/// alone saves the tree the index makes; see the P18 tests for the others.)
 #[test]
 fn snapshot_keeps_a_tree_alive_without_touching_the_index() {
     let repo = seeded();
@@ -511,7 +531,7 @@ fn snapshot_keeps_a_tree_alive_without_touching_the_index() {
         head: invoke_core::HeadTarget::Branch(invoke_core::BranchName("main".into())),
         refs: vec![],
         index: disk_before.index.clone(),
-        index_effect: invoke_core::IndexEffect::Rewrites,
+        index_effect: invoke_core::IndexEffect::Untouched,
         reverse: invoke_core::Reversal::Refs,
     };
 
@@ -552,10 +572,11 @@ fn replay_refuses_when_a_ref_is_not_where_planned() {
     repo.git(&["commit", "-q", "-m", "second"]);
     let first = repo.git(&["rev-parse", "HEAD~1"]);
     let second = repo.git(&["rev-parse", "HEAD"]);
-    let tree = repo.index_tree();
+    let driver = Driver::open(&repo);
+    let index_tree = repo.index_tree();
+    let tree = snapshot_now(&driver, OpId(49));
     repo.stage("b.txt", "b\n");
     let before = repo.observe();
-    let driver = Driver::open(&repo);
     let oid = |hex: &str| Oid::from_hex(hex).unwrap();
     let replay = |planned: &str| UndoReplay {
         op: OpId(50),
@@ -564,7 +585,7 @@ fn replay_refuses_when_a_ref_is_not_where_planned() {
             expect: Some(oid(planned)),
             restore: Some(oid(&first)),
         }],
-        tree: oid(&tree),
+        tree: tree.clone(),
         index_effect: invoke_core::IndexEffect::Rewrites,
         head: None,
         expect: precondition::current(&repo.paths).unwrap(),
@@ -586,7 +607,7 @@ fn replay_refuses_when_a_ref_is_not_where_planned() {
         Event::OpFinished(OpId(50), OpOutcome::Succeeded)
     );
     assert_eq!(repo.git(&["rev-parse", "main"]), first);
-    assert_eq!(repo.index_tree(), tree);
+    assert_eq!(repo.index_tree(), index_tree);
 }
 
 /// A stale `Expect` (HEAD or index moved since the plan) stops a replay
@@ -694,4 +715,119 @@ fn a_commit_stopped_by_the_cancel_leaves_no_undo() {
     assert_eq!(driver.last_outcome(), Some(OpOutcome::Cancelled));
     assert_eq!(repo.observe().head, head);
     assert!(driver.state.undo.entries.is_empty());
+}
+
+/// Prepares the special index entries a tree cannot hold: `b.txt`
+/// skip-worktree, `d.txt` assume-unchanged, `c.txt` intent-to-add.
+fn with_special_entries(repo: &TempRepo) {
+    repo.stage("b.txt", "b\n");
+    repo.stage("d.txt", "d\n");
+    repo.git(&["commit", "-q", "-m", "more"]);
+    repo.git(&["update-index", "--skip-worktree", "b.txt"]);
+    repo.git(&["update-index", "--assume-unchanged", "d.txt"]);
+    repo.write("c.txt", "intent\n");
+    repo.git(&["add", "-N", "c.txt"]);
+}
+
+/// The index entries with their flags, as git reports them: `ls-files -v`
+/// tags skip-worktree `S` and assume-unchanged in lower case; `--debug`
+/// shows intent-to-add in `flags:`.
+fn flags(repo: &TempRepo) -> String {
+    format!(
+        "{}\n{}",
+        repo.git(&["ls-files", "-v"]),
+        repo.git(&["ls-files", "--debug"])
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("ctime")
+                && !line.trim_start().starts_with("mtime")
+                && !line.trim_start().starts_with("dev")
+                && !line.trim_start().starts_with("uid")
+                && !line.trim_start().starts_with("size"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
+}
+
+/// P18 (`D1`, law 8): undoing a commit puts the index back exactly,
+/// intent-to-add, skip-worktree and assume-unchanged entries included. A
+/// saved tree (`write-tree` / `read-tree`) dropped `c.txt` to `?? c.txt`.
+#[test]
+fn undo_commit_keeps_intent_to_add_and_skip_worktree_entries() {
+    let repo = seeded();
+    with_special_entries(&repo);
+    repo.stage("a.txt", "two\n");
+    let before = (repo.observe(), flags(&repo));
+    assert!(before.1.contains("S b.txt") && before.1.contains("h d.txt"));
+    assert!(repo.git(&["status", "--porcelain"]).contains(" A c.txt"));
+    // Taken after `git status`, which may refresh the index.
+    let index_path = repo.paths.git_dir.join("index");
+    let bytes = fs::read(&index_path).unwrap();
+    let mut driver = Driver::open(&repo);
+
+    driver.commit("Second", false);
+    assert_ne!(repo.observe().head, before.0.head);
+    driver.undo();
+    assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+    assert_eq!((repo.observe(), flags(&repo)), before);
+    assert_eq!(
+        fs::read(&index_path).unwrap(),
+        bytes,
+        "the index file, exactly"
+    );
+    assert!(repo.git(&["status", "--porcelain"]).contains(" A c.txt"));
+    assert!(repo.saved_refs().is_empty(), "the point is pruned with use");
+}
+
+/// P18 (`D1`): an undo point saved before P18 holds a plain tree. Replaying
+/// it would drop the intent-to-add and skip-worktree entries, so it is
+/// refused with a reason and nothing moves; without such entries it still
+/// replays with `read-tree`.
+#[test]
+fn a_tree_undo_point_from_before_p18_never_drops_special_entries() {
+    let repo = seeded();
+    repo.stage("a.txt", "two\n");
+    repo.git(&["commit", "-q", "-m", "second"]);
+    let first = repo.git(&["rev-parse", "HEAD~1"]);
+    let second = repo.git(&["rev-parse", "HEAD"]);
+    let tree = Oid::from_hex(&repo.index_tree()).unwrap();
+    let driver = Driver::open(&repo);
+    let replay = || UndoReplay {
+        op: OpId(60),
+        refs: vec![RestoreRef {
+            name: invoke_core::BranchName("main".into()).to_ref(),
+            expect: Some(Oid::from_hex(&second).unwrap()),
+            restore: Some(Oid::from_hex(&first).unwrap()),
+        }],
+        tree: tree.clone(),
+        index_effect: invoke_core::IndexEffect::RewritesTree,
+        head: None,
+        expect: precondition::current(&repo.paths).unwrap(),
+        stash: None,
+        discard: None,
+    };
+
+    repo.write("c.txt", "intent\n");
+    repo.git(&["add", "-N", "c.txt"]);
+    let before = (repo.observe(), flags(&repo));
+    let Event::OpFinished(_, OpOutcome::Failed(failure)) = driver.undo.replay(&replay()) else {
+        panic!("a tree replay over an intent-to-add entry must be refused");
+    };
+    assert_eq!(failure.class, ErrorClass::Expected, "{failure:?}");
+    assert!(failure.details.contains("c.txt"), "{failure:?}");
+    assert_eq!((repo.observe(), flags(&repo)), before);
+
+    repo.git(&["rm", "-q", "--cached", "c.txt"]);
+    repo.git(&["update-index", "--skip-worktree", "a.txt"]);
+    let Event::OpFinished(_, OpOutcome::Failed(failure)) = driver.undo.replay(&replay()) else {
+        panic!("a tree replay over a skip-worktree entry must be refused");
+    };
+    assert!(failure.details.contains("a.txt"), "{failure:?}");
+
+    repo.git(&["update-index", "--no-skip-worktree", "a.txt"]);
+    assert_eq!(
+        driver.undo.replay(&replay()),
+        Event::OpFinished(OpId(60), OpOutcome::Succeeded)
+    );
+    assert_eq!(repo.git(&["rev-parse", "main"]), first);
+    assert_eq!(repo.index_tree(), tree.as_hex());
 }

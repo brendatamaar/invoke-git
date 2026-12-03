@@ -1194,3 +1194,48 @@ fn p19_e4_staging_appended_line_without_twin_leaves_index_unchanged() {
     assert_eq!(repo.index_bytes("f.txt").as_deref(), Some(&b"a\nb"[..]));
     assert_eq!(repo.worktree_bytes("f.txt"), b"a\nc\nd\n");
 }
+
+/// P18 (`D1`, law 8): undoing a hunk or line stage puts the index file
+/// back exactly. A saved tree (`write-tree` / `read-tree`) dropped the
+/// intent-to-add `c.txt` (back to `?? c.txt`) and the skip-worktree and
+/// assume-unchanged bits.
+#[test]
+fn hunk_stage_undo_keeps_intent_to_add_and_skip_worktree_entries() {
+    let repo = TempRepo::new();
+    repo.write("f.txt", "a\nb\nc\nd\ne\nf\ng\nh\n");
+    repo.write("s.txt", "s\n");
+    repo.write("u.txt", "u\n");
+    repo.commit_all("base");
+    repo.git(&["update-index", "--skip-worktree", "s.txt"]);
+    repo.git(&["update-index", "--assume-unchanged", "u.txt"]);
+    repo.write("c.txt", "intent\n");
+    repo.git(&["add", "-N", "c.txt"]);
+    repo.write("f.txt", "A\nb\nc\nd\ne\nf\ng\nH\n");
+    let index_path = repo.paths.git_dir.join("index");
+    let tagged = repo.git(&["ls-files", "-v"]);
+    assert!(tagged.contains("S s.txt") && tagged.contains("h u.txt"));
+    let mut driver = Driver::open(&repo);
+
+    for choice in [
+        Choice::Hunk(0),
+        Choice::Lines {
+            hunk: 0,
+            lines: vec![0, 1],
+        },
+    ] {
+        // Taken here: the `git status` below may refresh the index.
+        let bytes = fs::read(&index_path).unwrap();
+        assert!(driver.apply("f.txt", Direction::Stage, &choice));
+        assert_ne!(fs::read(&index_path).unwrap(), bytes);
+        driver.deliver(Event::UndoRequested);
+        assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+        assert_eq!(fs::read(&index_path).unwrap(), bytes, "{choice:?}");
+        assert_eq!(repo.git(&["ls-files", "-v"]), tagged);
+        let status = repo.git(&["status", "--porcelain"]);
+        assert!(
+            status.contains("A c.txt") && !status.contains("?? c.txt"),
+            "{choice:?}: intent-to-add kept: {status}"
+        );
+        driver.outside_change();
+    }
+}

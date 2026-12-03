@@ -1166,3 +1166,39 @@ proptest! {
 thread_local! {
     static SHARED: TempRepo = TempRepo::named("names");
 }
+
+/// P18 (`D1`, law 8): undoing a switch (`HEAD` moves back with `git
+/// switch`, then the index) keeps intent-to-add, skip-worktree and
+/// assume-unchanged entries: the index file comes back exactly.
+#[test]
+fn switch_undo_keeps_intent_to_add_and_skip_worktree_entries() {
+    let repo = seeded();
+    repo.git(&["update-index", "--skip-worktree", "b.txt"]);
+    repo.git(&["update-index", "--assume-unchanged", "a.txt"]);
+    repo.write("c.txt", "intent\n");
+    repo.git(&["add", "-N", "c.txt"]);
+    let tagged = repo.git(&["ls-files", "-v"]);
+    assert!(tagged.contains("S b.txt") && tagged.contains("h a.txt"));
+    let index_path = repo.paths.git_dir.join("index");
+    let bytes = fs::read(&index_path).unwrap();
+    let mut driver = Driver::open(&repo);
+
+    driver.switch("feature");
+    assert!(driver.succeeded(), "{:?}", driver.state.notice);
+    assert_eq!(
+        repo.try_git(&["symbolic-ref", "-q", "HEAD"]).as_deref(),
+        Some("refs/heads/feature")
+    );
+    driver.undo();
+    assert!(driver.succeeded(), "{:?}", driver.state.notice);
+    assert_eq!(
+        repo.try_git(&["symbolic-ref", "-q", "HEAD"]).as_deref(),
+        Some("refs/heads/main")
+    );
+    assert_eq!(
+        fs::read(&index_path).unwrap(),
+        bytes,
+        "the index file, exactly"
+    );
+    assert_eq!(repo.git(&["ls-files", "-v"]), tagged);
+}
