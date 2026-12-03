@@ -26,7 +26,7 @@ use crate::state::{
     Notice, OpPhase, Phase, QueuedOp, Refusal, RepoState, RunningOp, Snapshot, TagRefusal,
 };
 use crate::tag;
-use crate::undo::{self, Irreversible, Reversal, Reversible, UndoEntry, UndoPending};
+use crate::undo::{self, Irreversible, Reversal, UndoEntry, UndoPending};
 
 /// Opens a repo: the initial state plus the first full read.
 pub fn open(id: RepoId) -> (RepoState, Vec<Command>) {
@@ -734,13 +734,7 @@ fn settle_undo(state: &mut RepoState, commands: &mut Vec<Command>) {
                     oid: undo::current_value(&disk, &before.name),
                 })
                 .collect();
-            let reversible = match &point.reverse {
-                Reversal::Never(why) => Reversible::No(*why),
-                Reversal::StashKept(_) => Reversible::No(Irreversible::StashNotOnTop),
-                Reversal::Refs | Reversal::StashStore(_) | Reversal::Discard { .. } => {
-                    Reversible::Yes
-                }
-            };
+            let reversible = point.reverse.reversible();
             let pruned = state.undo.push(UndoEntry {
                 point,
                 tree,

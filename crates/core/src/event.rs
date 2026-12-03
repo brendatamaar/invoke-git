@@ -262,10 +262,20 @@ pub struct UndoPoint {
 /// clobbers staging done since.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexEffect {
+    /// Undo restores the recorded refs (and `HEAD`), then the full index
+    /// file as it was, including entry flags (P18, `D1`): intent-to-add,
+    /// skip-worktree and assume-unchanged entries survive.
     Rewrites,
-    /// Undo restores the full index file (or its absence), including entry flags.
+    /// Undo restores the full index file (or its absence), including entry
+    /// flags, and nothing else: no ref and no `HEAD` (P18, `D5`).
     RestoreBytes,
     Untouched,
+    /// Only in undo entries saved before P18 (the `u1` word `rewrites`): the
+    /// index was saved as a plain tree, which cannot hold intent-to-add,
+    /// skip-worktree or assume-unchanged entries. The core never plans it;
+    /// the shell replays it with `git read-tree` and refuses when the index
+    /// holds such an entry, rather than drop it (law 8).
+    RewritesTree,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

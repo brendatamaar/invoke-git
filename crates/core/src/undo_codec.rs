@@ -71,6 +71,30 @@ fn irreversible_of(word: &str) -> Result<Irreversible, String> {
     })
 }
 
+/// P18 (`D1`): `rewrites` is what lines written before P18 say, when the
+/// index of a commit or hunk stage was saved as a plain tree
+/// ([`IndexEffect::RewritesTree`]). Index snapshots taken since keep the
+/// index file's bytes and say `rewrites-bytes`, so an old line keeps its old
+/// meaning and an older app drops a new line instead of misreading it.
+fn index_effect_word(effect: IndexEffect) -> &'static str {
+    match effect {
+        IndexEffect::Rewrites => "rewrites-bytes",
+        IndexEffect::RewritesTree => "rewrites",
+        IndexEffect::RestoreBytes => "restore-bytes",
+        IndexEffect::Untouched => "untouched",
+    }
+}
+
+fn index_effect_of(word: &str) -> Result<IndexEffect, String> {
+    Ok(match word {
+        "rewrites-bytes" => IndexEffect::Rewrites,
+        "rewrites" => IndexEffect::RewritesTree,
+        "restore-bytes" => IndexEffect::RestoreBytes,
+        "untouched" => IndexEffect::Untouched,
+        other => return Err(format!("unknown index effect {other:?}")),
+    })
+}
+
 struct Writer(Vec<String>);
 
 impl Writer {
@@ -129,11 +153,7 @@ pub fn encode(entry: &UndoEntry) -> String {
     w.head(&point.head);
     w.refs(&point.refs);
     w.index(&point.index);
-    w.word(match point.index_effect {
-        IndexEffect::Rewrites => "rewrites",
-        IndexEffect::RestoreBytes => "restore-bytes",
-        IndexEffect::Untouched => "untouched",
-    });
+    w.word(index_effect_word(point.index_effect));
     match &point.reverse {
         Reversal::Refs => w.word("refs"),
         Reversal::StashStore(stash) => {
@@ -247,12 +267,7 @@ pub fn decode(line: &str) -> Result<UndoEntry, String> {
     let head = r.head()?;
     let refs = r.refs()?;
     let index = r.index()?;
-    let index_effect = match r.next("index effect")? {
-        "rewrites" => IndexEffect::Rewrites,
-        "restore-bytes" => IndexEffect::RestoreBytes,
-        "untouched" => IndexEffect::Untouched,
-        other => return Err(format!("unknown index effect {other:?}")),
-    };
+    let index_effect = index_effect_of(r.next("index effect")?)?;
     let reverse = match r.next("reversal")? {
         "refs" => Reversal::Refs,
         "stash-store" => Reversal::StashStore(r.stash()?),
@@ -275,7 +290,7 @@ pub fn decode(line: &str) -> Result<UndoEntry, String> {
     if r.0.next().is_some() {
         return Err("extra fields at the end".to_owned());
     }
-    Ok(UndoEntry {
+    let entry = UndoEntry {
         point: UndoPoint {
             op,
             label,
@@ -290,7 +305,11 @@ pub fn decode(line: &str) -> Result<UndoEntry, String> {
         after_index,
         after_head,
         reversible,
-    })
+    };
+    // P18 (`D5`): a line that reads but describes no entry the core could
+    // have recorded is refused like any other bad line.
+    entry.well_formed()?;
+    Ok(entry)
 }
 
 #[cfg(test)]
@@ -324,10 +343,16 @@ mod tests {
                 reverse: Reversal::Refs,
             },
             tree: oid('c'),
-            after_refs: vec![RefValue {
-                name: RefName("refs/heads/main".into()),
-                oid: Some(oid('d')),
-            }],
+            after_refs: vec![
+                RefValue {
+                    name: RefName("refs/heads/main".into()),
+                    oid: Some(oid('d')),
+                },
+                RefValue {
+                    name: RefName("refs/heads/new".into()),
+                    oid: Some(oid('e')),
+                },
+            ],
             after_index: IndexId::Absent,
             after_head: HeadTarget::Detached,
             reversible: Reversible::Yes,
@@ -366,12 +391,87 @@ mod tests {
             format!("{good}\textra"),
             good.rsplit_once('\t').unwrap().0.to_owned(),
             good.replace("\tyes", "\tmaybe"),
-            good.replace("\trewrites\t", "\tsometimes\t"),
+            good.replace("\trewrites-bytes\t", "\tsometimes\t"),
             good.replace(&"a".repeat(40), "xyz"),
             "u1\t7\tlabel\tbranch\tmain\t99999\t".to_owned(),
         ] {
             assert!(decode(&bad).is_err(), "accepted {bad:?}");
         }
+    }
+
+    /// P18 (`D1`): a line written before P18 says `rewrites` for an index
+    /// saved as a plain tree. It still reads, as `RewritesTree`, and writes
+    /// back unchanged; new entries say `rewrites-bytes`.
+    #[test]
+    fn a_line_from_before_p18_keeps_its_tree_snapshot() {
+        let new = encode(&entry());
+        assert!(new.contains("\trewrites-bytes\t"));
+        let old = new.replace("\trewrites-bytes\t", "\trewrites\t");
+        let decoded = decode(&old).unwrap();
+        assert_eq!(decoded.point.index_effect, IndexEffect::RewritesTree);
+        assert_eq!(encode(&decoded), old);
+    }
+
+    /// P18 (`D5`, `R03`): a line that reads but holds an entry the core
+    /// could never have recorded is refused. The first case is the F1
+    /// counterexample: `refs = [main, new]` with `after_refs = [main]`.
+    #[test]
+    fn a_malformed_entry_is_refused() {
+        let good = entry();
+        assert_eq!(decode(&encode(&good)), Ok(good.clone()));
+        let other = |name: &str| RefValue {
+            name: RefName(name.into()),
+            oid: None,
+        };
+        let mut cases: Vec<UndoEntry> = Vec::new();
+        let mut e = good.clone();
+        e.after_refs.pop();
+        cases.push(e);
+        let mut e = good.clone();
+        e.after_refs.push(other("refs/heads/extra"));
+        cases.push(e);
+        let mut e = good.clone();
+        e.after_refs.reverse();
+        cases.push(e);
+        let mut e = good.clone();
+        e.after_refs[1].name = RefName("refs/heads/other".into());
+        cases.push(e);
+        let mut e = good.clone();
+        e.point.reverse = Reversal::Never(Irreversible::Push);
+        cases.push(e);
+        let mut e = good.clone();
+        e.point.reverse = Reversal::Never(Irreversible::Push);
+        e.reversible = Reversible::No(Irreversible::Pull);
+        cases.push(e);
+        let mut e = good.clone();
+        e.reversible = Reversible::No(Irreversible::Push);
+        cases.push(e);
+        let mut e = good.clone();
+        e.point.reverse = Reversal::StashKept(StashEntry {
+            id: oid('e'),
+            message: "m".into(),
+        });
+        cases.push(e);
+        let mut e = good.clone();
+        e.point.index_effect = IndexEffect::RestoreBytes;
+        e.after_head = e.point.head.clone();
+        cases.push(e);
+        let mut e = good.clone();
+        e.point.index_effect = IndexEffect::RestoreBytes;
+        e.point.refs.clear();
+        e.after_refs.clear();
+        cases.push(e);
+        for bad in cases {
+            assert!(bad.well_formed().is_err(), "{bad:?}");
+            assert!(decode(&encode(&bad)).is_err(), "accepted {bad:?}");
+        }
+        // The last two, made well formed, read back.
+        let mut e = good;
+        e.point.index_effect = IndexEffect::RestoreBytes;
+        e.point.refs.clear();
+        e.after_refs.clear();
+        e.after_head = e.point.head.clone();
+        assert_eq!(decode(&encode(&e)), Ok(e));
     }
 
     fn text() -> impl Strategy<Value = String> {
@@ -433,7 +533,30 @@ mod tests {
         ]
     }
 
+    /// Entries the core records: [`UndoEntry::well_formed`] holds.
     fn any_entry() -> impl Strategy<Value = UndoEntry> {
+        (any_raw_entry(), refs()).prop_map(|(mut entry, after)| {
+            let point = &mut entry.point;
+            if point.index_effect == IndexEffect::RestoreBytes {
+                point.refs.clear();
+                entry.after_head = point.head.clone();
+            }
+            entry.after_refs = point
+                .refs
+                .iter()
+                .enumerate()
+                .map(|(at, before)| RefValue {
+                    name: before.name.clone(),
+                    oid: after.get(at).and_then(|value| value.oid.clone()),
+                })
+                .collect();
+            entry.reversible = point.reverse.reversible();
+            entry
+        })
+    }
+
+    /// Any fields at all, well formed or not.
+    fn any_raw_entry() -> impl Strategy<Value = UndoEntry> {
         let point = (
             any::<u64>(),
             text(),
@@ -444,6 +567,7 @@ mod tests {
                 Just(IndexEffect::Rewrites),
                 Just(IndexEffect::RestoreBytes),
                 Just(IndexEffect::Untouched),
+                Just(IndexEffect::RewritesTree),
             ],
             reversal(),
         )
@@ -485,6 +609,18 @@ mod tests {
             let line = encode(&entry);
             prop_assert!(!line.contains('\n') && !line.contains('\r'));
             prop_assert_eq!(decode(&line), Ok(entry));
+        }
+
+        /// P18 (`D5`): a line is read back exactly when its entry is well
+        /// formed; any other entry is refused, never guessed at.
+        #[test]
+        fn only_well_formed_entries_read_back(entry in any_raw_entry()) {
+            let decoded = decode(&encode(&entry));
+            if entry.well_formed().is_ok() {
+                prop_assert_eq!(decoded, Ok(entry));
+            } else {
+                prop_assert!(decoded.is_err());
+            }
         }
 
         /// No text makes the decoder panic, and a line it accepts encodes
