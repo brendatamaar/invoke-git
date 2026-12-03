@@ -42,8 +42,8 @@
 | P15a | Stale-lock safety, IndexLock::replace & index.skipHash (bug) | review | F2 | P13, P14, P16, P17, P19, P20, F3 |
 | P15b | Check-then-spawn guard gap, collision class & hunk stale-diff (bug) | todo | F2, P15a | P13, P14, P16, P17, P19, P20, F3 |
 | P16 | Cancel safety & undo retention (bug) | review | F2 | P13, P14, P15a, P15b, P17, P18, P19, P20, F3 |
-| P17 | Conflict/rebase origin, AbortRequested split & pause: Other gate (bug) | todo | F2 | P13, P14, P15a, P15b, P16, P18, P19, P20, F3 |
-| P18 | Exact index undo (git add -N) & UndoEntry validation (bug) | todo | F2, P15a | P13, P14, P16, P17, P19, P20, F3 |
+| P17 | Conflict/rebase origin, AbortRequested split & pause: Other gate (bug) | review | F2 | P13, P14, P15a, P15b, P16, P18, P19, P20, F3 |
+| P18 | Exact index undo (git add -N) & UndoEntry validation (bug) | review | F2, P15a | P13, P14, P16, P17, P19, P20, F3 |
 | P19 | Diff & patch data fixes (bug) | done | F2 | P13, P14, P15a, P15b, P16, P17, P18, P20 |
 | P20 | Notice & banner lifecycle fixes (bug) | review | F2 | P13, P14, P15a, P15b, P16, P17, P18, P19, F3 |
 
