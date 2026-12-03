@@ -73,7 +73,6 @@ GitHub Actions runs three workflows matching [docs/spec/verification.md](docs/sp
 | [ci.yml](.github/workflows/ci.yml) — Benchmarks | Every push | `ubuntu-latest` | `cargo xtask bench-check` against [docs/perf-budgets.toml](docs/perf-budgets.toml) |
 | [ci.yml](.github/workflows/ci.yml) — Benchmarks (UI) | Every push | `windows-latest` | `cargo xtask bench-check --ui` |
 | [quint.yml](.github/workflows/quint.yml) | Push to `specs/quint/**` or `crates/shell/**` | `ubuntu-latest` | `quint typecheck` and `quint run` on the 3 concurrency specs in `specs/quint/` |
-| [nightly.yml](.github/workflows/nightly.yml) | Daily schedule | `ubuntu-latest` | 10,000-sequence model-based harness (`cargo test -p harness --test model_based`) |
 
 ## License
 

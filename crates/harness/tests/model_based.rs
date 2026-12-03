@@ -8,8 +8,7 @@
 //! twin; the two are compared after every step. A failing sequence is
 //! shrunk by proptest and printed as plain git commands.
 //!
-//! `INVOKE_HARNESS_CASES` sets the number of sequences (default 256, the
-//! nightly job uses 10000) and `INVOKE_HARNESS_STEPS` the longest sequence.
+//! `INVOKE_HARNESS_CASES` sets the number of sequences (default 256) and `INVOKE_HARNESS_STEPS` the longest sequence.
 //! The sequences are split over two tests so both cores of a CI runner work.
 
 use harness::model::{TestEditor, config, steps};

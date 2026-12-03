@@ -7,7 +7,7 @@ Parallel-safe with: -
 Menutup seluruh gate kualitas sebelum rilis open-source publik: dogfooding harian 2 minggu penuh pada Windows (menggantikan GitKraken untuk semua kerja git), kalibrasi akhir performance budgets, pembersihan crate throwaway spike jika perlu, dan persiapan rilis publik.
 
 ## Tasks
-- [ ] Jalankan seluruh verifikasi otomatis penuh pada Windows (`cargo xtask check`, `cargo xtask bench-check --ui`) dan periksa CI hijau pada semua workflow (`.github/workflows/ci.yml`, `nightly.yml`, `quint.yml`).
+- [ ] Jalankan seluruh verifikasi otomatis penuh pada Windows (`cargo xtask check`, `cargo xtask bench-check --ui`) dan periksa CI hijau pada semua workflow (`.github/workflows/ci.yml`, `quint.yml`).
 - [ ] Jalankan dogfooding manual selama 2 minggu penuh oleh pemilik project di laptop Windows pada repo nyata (v0.1 + v0.2 + v0.3 workflows) dan catat setiap bug/regresi yang ditemukan.
 - [ ] Perbaiki semua bug blocker yang muncul selama dogfooding dengan regression test masing-masing.
 - [ ] Finalisasi dokumen rilis: perbarui status di `README.md`, pastikan lisensi `LICENSE` (Apache-2.0) & DCO/contributing notes siap, lalu buat release tag & artifact Windows.

@@ -181,7 +181,7 @@ The sequence-level conformance test (`crates/harness`) generates random sequence
 
 **Shrinking:** when a sequence fails, proptest shrinks it to the shortest reproducing sequence, and the failure is written out as a plain list of git commands so the bug can be replayed by hand.
 
-**Runtime budget:** 256 sequences of up to 40 steps on every CI run (32 on Windows); a nightly job runs 10,000 sequences.
+**Runtime budget:** 256 sequences of up to 40 steps on every CI run (32 on Windows). A longer run is started by hand when needed, e.g. `INVOKE_HARNESS_CASES=1000 cargo test -p harness --test model_based`; there is no scheduled job.
 
 **Now.** The twin is the oracle for repo contents. Laws 4, 5, 6, 8, 9 and 11 are checked directly inside `model_based_sequences` and found by their message markers (`law 4:` and so on in `crates/harness/src/world.rs`). Whether an undo must be accepted or refused is decided by a hand-written undo model in `world.rs`, built from the twin only.
 
@@ -211,7 +211,6 @@ Tests run against generated repos for correctness and real repos for speed; Wind
 | Build + full tests + benchmarks | Windows | Everything, including UI smoke tests | Every push |
 | Core tests | Linux, macOS | Diff, graph, core, shell, sequence-level conformance test | Every push |
 | Quint model checking | Linux | Models 1–3 | When a model or the shell changes |
-| Long sequence-level run | Linux | 10,000 sequences | Nightly |
 | Bend proofs + function-level conformance | Linux | `bend PROOF.bend --verdict` (`diff`, `graph`), Rust against Bend references (`INVOKE_BEND=required` in Linux Core job) | Every push |
 | Trace validation + `quint verify` | Linux | Sequence-level traces against Models 1–3, exhaustive model checking | planned (F5) |
 

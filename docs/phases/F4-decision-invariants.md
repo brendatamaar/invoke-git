@@ -128,7 +128,7 @@ Input Bend untuk undo dibangun dari **pengamatan**, dengan nama ref dari entri a
 - **Kapan dikirim:** semua kasus satu urutan dikirim **sekali** di akhir urutan, dari `StateMachineTest::teardown` (`proptest-state-machine` 0.9 menyediakannya). Panic di teardown menggagalkan kasus proptest sehingga urutan dipangkas; setiap urutan hasil pangkasan direkam ulang dari awal, jadi tidak ada state recorder yang bocor antar kasus.
 - **Format kawat:** sama dengan F3: LEB128, frame `IGCF` versi 1, mode `40` (urutan keputusan), jumlah kasus, lalu `len kind field*` per kasus. `RUN.bend` menjawab satu baris per kasus: `<i> ok`, `<i> fail <code>` (keputusan aplikasi ≠ reference; `code` menyebut fungsi dan alasan), `<i> pre <code>` (input melanggar kontrak, artinya bug recorder; tidak pernah di-skip). Proses Bend dijalankan lewat salinan `common/bend.rs` F3 (`INVOKE_BEND`, `INVOKE_BEND_TIMEOUT`).
 - **Pesan gagal:** `decision R01 at step 7: app Accept, Bend Refuse (lock held)` + skrip git urutan itu; penanda `decision R0x:` dipakai registry seperti `law 8:` sekarang.
-- **Biaya:** satu proses Bend ≈ 0,8 dtk per urutan (diukur: `RUN.bend` graph dengan frame kosong). 256 urutan ≈ 3–4 menit tambahan di CI Linux. Tetap satu proses per urutan agar pemangkasan sederhana; nightly 10.000 urutan menambah ≈ 2,5 jam, atau memakai `INVOKE_DECISION_EVERY=n` (kirim setiap urutan ke-n) **hanya** untuk nightly. Lihat Q2.
+- **Biaya:** satu proses Bend ≈ 0,8 dtk per urutan (diukur: `RUN.bend` graph dengan frame kosong). 256 urutan ≈ 3–4 menit tambahan di CI Linux. Tetap satu proses per urutan agar pemangkasan sederhana; setiap urutan selalu dikirim (tidak ada sampling). Nightly sudah dihapus (Q2).
 
 **Generator baru** (supaya keputusan "tolak" benar-benar terjadi; tanpa ini guard selalu menerima karena tidak ada apa pun di antara rencana dan pemeriksaan):
 
@@ -254,11 +254,11 @@ Gemini 4 Neon (`antigravity`, thought_level medium; model yang dilaporkan sama).
 - Tidak ada temuan yang ditolak. Gate: `cargo xtask check --core` lulus di `1143acc` (EXIT 0).
 
 ### Keputusan user (2026-12-03)
-Q1, Q3, Q4, Q5, Q6: disetujui sesuai usulan (Q6: asumsi `git_failure_is_atomic` di `LAWS.bend` + dicek di level urutan). Q2: menunggu jawaban (penjelasan biaya nightly diminta).
+Q1, Q3, Q4, Q5, Q6: disetujui sesuai usulan (Q6: asumsi `git_failure_is_atomic` di `LAWS.bend` + dicek di level urutan). Q2: nightly dihapus (2026-12-03); run panjang dijalankan manual bila perlu. Semua urutan selalu dikirim ke Bend.
 
 ### Pertanyaan untuk user (Bagian 1)
 - **Q1 (scope generator):** Desain menambah transisi `InWindow`, `UndoInWindow`, `OutsideIntentToAdd`, `OutsideRefresh`, `Push`/`OutsideFetch`/`OutsideRemoteMoves` (remote bare lokal), `CancelSoon`, `ControlAfterOutsideStep`, dan fixture `skipHash`. Tanpa itu keputusan "tolak" guard/undo/push/cancel hampir tidak pernah terjadi di urutan dan planted bug 1, 2, 4–8 tidak bisa tertangkap. Usulan: setujui semuanya; `ControlAfterOutsideStep` (origin rebase lain) paling mahal dan boleh dipindah ke F6 bila ditolak, dengan `R05` sementara hanya dilatih oleh skip luar (step berubah).
-- **Q2 (biaya nightly):** satu proses Bend per urutan (≈ 0,8 dtk). Usulan: CI 256 urutan selalu dikirim; nightly 10.000 urutan juga dikirim (≈ 2,5 jam tambahan) — atau `INVOKE_DECISION_EVERY` untuk nightly saja. Usulan default: kirim semua.
+- **Q2 (biaya nightly) — diputuskan: nightly dihapus.** satu proses Bend per urutan (≈ 0,8 dtk). Usulan: CI 256 urutan selalu dikirim; nightly 10.000 urutan juga dikirim (≈ 2,5 jam tambahan) — atau `INVOKE_DECISION_EVERY` untuk nightly saja. Usulan default: kirim semua.
 - **Q3 (planted bug vs undo model lama):** undo model lama hanya menilai undo; untuk bug di luar undo hasilnya dicatat "tidak tertangkap oleh model lama", bukan dipaksakan. Usulan: setujui penafsiran ini.
 - **Q4 (twin undo index):** twin memulihkan index dengan salinan byte, bukan `read-tree`, dan membandingkan flag entri. Ini pemeriksaan twin yang lebih ketat. Usulan: setujui.
 - **Q6 (asumsi `git_failure_is_atomic`, R04):** kode tidak memeriksa `landed` saat git gagal sendiri (tanpa cancel), jadi `R04` hanya bisa dibuktikan dengan asumsi bernama bahwa git yang gagal tidak memublikasikan tulisannya. Usulan: asumsi ditulis di `LAWS.bend` (bukan melemahkan law: bunyi `R04` tetap), dan level urutan mencatat setiap pelanggaran sebagai temuan. Alternatif: perlakukan sebagai temuan sekarang dan buka fase bug (mis. panggil `landed()` juga untuk `Failed`).

@@ -11,8 +11,8 @@ use crate::transition::{Transition, transition};
 use crate::world::World;
 
 /// How many steps a sequence has at most, and how many sequences run, can
-/// be set from the environment. CI runs the defaults, the nightly job
-/// `INVOKE_HARNESS_CASES=10000`.
+/// be set from the environment. CI runs the defaults; a longer run sets
+/// `INVOKE_HARNESS_CASES` by hand.
 pub const DEFAULT_CASES: u32 = 256;
 pub const MAX_STEPS: usize = 40;
 
