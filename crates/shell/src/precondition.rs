@@ -194,6 +194,54 @@ fn check_values(paths: &RepoPaths, expect: &Expect) -> Result<(), Failure> {
     Ok(())
 }
 
+/// [`check_values`] for a write that depends on the index only (a patch
+/// applied with `--cached`): `HEAD` is not compared.
+fn check_index(paths: &RepoPaths, expect: &IndexId) -> Result<(), Failure> {
+    let found = current(paths).map_err(|error| Failure {
+        class: ErrorClass::Bug,
+        details: error,
+    })?;
+    if found.index != *expect {
+        return Err(Failure {
+            class: ErrorClass::PreconditionChanged,
+            details: format!(
+                "index changed: expected {expect:?}, found {:?}",
+                found.index
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Copies `.git/index` to `copy`, a private index a git run under
+/// [`IndexLock`] writes instead (`GIT_INDEX_FILE`). The copy keeps the
+/// index's modification time: git compares entry stat times with it to
+/// decide which files need rehashing despite matching stat data. Nothing is
+/// copied when the index is absent; git then starts from an empty one.
+pub(crate) fn copy_index(paths: &RepoPaths, expect: &IndexId, copy: &Path) -> io::Result<()> {
+    if *expect == IndexId::Absent {
+        return Ok(());
+    }
+    let original = paths.git_dir.join("index");
+    let modified = original.metadata()?.modified()?;
+    fs::copy(original, copy)?;
+    OpenOptions::new()
+        .write(true)
+        .open(copy)?
+        .set_modified(modified)
+}
+
+/// The bytes and modification time of a private index after git ran on
+/// it, ready for [`IndexLock::replace`]. An absent copy reads as empty,
+/// which `replace` installs as an absent index.
+pub(crate) fn read_copy(copy: &Path) -> io::Result<(Vec<u8>, Option<SystemTime>)> {
+    match fs::read(copy) {
+        Ok(bytes) => Ok((bytes, Some(copy.metadata()?.modified()?))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok((Vec::new(), None)),
+        Err(error) => Err(error),
+    }
+}
+
 /// Hold Git's index lock across a guarded write. Git commands inside this
 /// guard must use a private index if they need to write it.
 ///
@@ -211,6 +259,19 @@ pub(crate) struct IndexLock {
 
 impl IndexLock {
     pub(crate) fn acquire(paths: &RepoPaths, expect: &Expect) -> Result<Self, Failure> {
+        let lock = Self::take(paths)?;
+        check_values(paths, expect)?;
+        Ok(lock)
+    }
+
+    /// [`IndexLock::acquire`] for a write that depends on the index only.
+    pub(crate) fn acquire_index(paths: &RepoPaths, expect: &IndexId) -> Result<Self, Failure> {
+        let lock = Self::take(paths)?;
+        check_index(paths, expect)?;
+        Ok(lock)
+    }
+
+    fn take(paths: &RepoPaths) -> Result<Self, Failure> {
         let path = paths.git_dir.join("index.lock");
         let file = create_lock_file(&path).map_err(|error| Failure {
             class: if error.kind() == io::ErrorKind::AlreadyExists {
@@ -220,16 +281,28 @@ impl IndexLock {
             },
             details: format!("{}: {error}", path.display()),
         })?;
-        let lock = Self {
+        Ok(Self {
             path: Some(path),
             file: Some(file),
-        };
-        check_values(paths, expect)?;
-        Ok(lock)
+        })
     }
 
     pub(crate) fn verify(&self, paths: &RepoPaths, expect: &Expect) -> Result<(), Failure> {
         check_values(paths, expect)
+    }
+
+    /// Whether the guarded write still stands where it started: our lock
+    /// file is still the one at `index.lock` and the index id is still
+    /// `expect`. A write that failed while this holds failed on its own
+    /// account; one that failed while it does not ran into another process
+    /// (F1 `A5`). A lock that is no longer ours is given up.
+    pub(crate) fn still_holds(
+        &mut self,
+        paths: &RepoPaths,
+        expect: &IndexId,
+    ) -> Result<(), Failure> {
+        self.ensure_ours(None)?;
+        check_index(paths, expect)
     }
 
     /// Install an index using Git's lock-and-rename protocol. An empty

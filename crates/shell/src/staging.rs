@@ -16,6 +16,7 @@ use invoke_core::{
     RepoPath,
 };
 
+use crate::classify::classify;
 use crate::git::{GLOBAL_ARGS, Git, invocation};
 use crate::precondition::{self, RepoPaths};
 use crate::runner::{Control, run_child};
@@ -70,8 +71,19 @@ impl StagingRunner {
         paths: &[RepoPath],
         expect: &Expect,
     ) -> Result<(), Failure> {
+        // F1 `A5`: only a disk that moved under the request is
+        // `PreconditionChanged`, which the core retries once for a whole
+        // file. A request git or the repo turns down for good is not.
         let invalid = |details| Failure {
             class: ErrorClass::PreconditionChanged,
+            details,
+        };
+        let bug = |details| Failure {
+            class: ErrorClass::Bug,
+            details,
+        };
+        let refused = |details| Failure {
+            class: ErrorClass::Expected,
             details,
         };
         let what = match paths {
@@ -83,11 +95,15 @@ impl StagingRunner {
             details: format!("stage {what}: {error}"),
         };
         if paths.is_empty() {
-            return Err(invalid("no paths to stage".into()));
+            return Err(bug("no paths to stage".into()));
         }
         let unstage = matches!(args, GitArgs::RestoreStagedPaths(_));
-        let lock = precondition::IndexLock::acquire(&self.paths, expect)?;
-        let repo = precondition::open_with_worktree(&self.paths).map_err(invalid)?;
+        let mut lock = precondition::IndexLock::acquire(&self.paths, expect)?;
+        let read_failed = |details| Failure {
+            class: ErrorClass::Environment,
+            details,
+        };
+        let repo = precondition::open_with_worktree(&self.paths).map_err(read_failed)?;
         let source = match &expect.head {
             Head::Branch { oid, .. } | Head::Detached(oid) if unstage => Some(oid),
             _ => None,
@@ -95,27 +111,38 @@ impl StagingRunner {
         let head_tree = match source {
             Some(source) => {
                 let id = gix::ObjectId::from_hex(source.as_hex().as_bytes())
-                    .map_err(|e| invalid(e.to_string()))?;
-                let commit = repo.find_commit(id).map_err(|e| invalid(e.to_string()))?;
-                Some(commit.tree().map_err(|e| invalid(e.to_string()))?)
+                    .map_err(|e| bug(e.to_string()))?;
+                let commit = repo
+                    .find_commit(id)
+                    .map_err(|e| read_failed(e.to_string()))?;
+                Some(commit.tree().map_err(|e| read_failed(e.to_string()))?)
             }
             None => None,
         };
         let mut entries = Vec::with_capacity(paths.len());
         for path in paths {
-            crate::discard::check_repo_path(path).map_err(invalid)?;
-            entries.push(crate::discard::index_entry(&repo, path).map_err(invalid)?);
+            // The core only names paths it read from the status.
+            crate::discard::check_repo_path(path).map_err(bug)?;
+            // The index was checked under our lock: what it holds for
+            // `path` is what the user saw, so a refusal here is final.
+            entries.push(crate::discard::index_entry(&repo, path).map_err(|details| {
+                if details.starts_with("read index") {
+                    read_failed(details)
+                } else {
+                    refused(details)
+                }
+            })?);
             if let Some(tree) = &head_tree {
                 let entry = tree
                     .lookup_entry_by_path(path.0.as_str())
-                    .map_err(|e| invalid(e.to_string()))?;
+                    .map_err(|e| read_failed(e.to_string()))?;
                 if entry.is_some_and(|entry| {
                     matches!(
                         entry.mode().kind(),
                         gix::object::tree::EntryKind::Tree | gix::object::tree::EntryKind::Commit
                     )
                 }) {
-                    return Err(invalid(format!(
+                    return Err(refused(format!(
                         "{} is a directory or submodule in HEAD",
                         path.0
                     )));
@@ -124,29 +151,17 @@ impl StagingRunner {
         }
         let scratch = precondition::ScratchDir::for_index(&self.paths).map_err(environment)?;
         let copy = scratch.0.join("index");
-        if expect.index != IndexId::Absent {
-            let original = self.paths.git_dir.join("index");
-            let modified = original
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .map_err(environment)?;
-            fs::copy(original, &copy).map_err(environment)?;
-            // Git compares entry stat times with the index's timestamp to
-            // decide which files need rehashing despite matching stat data.
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&copy)
-                .and_then(|file| file.set_modified(modified))
-                .map_err(environment)?;
-        }
+        precondition::copy_index(&self.paths, &expect.index, &copy).map_err(environment)?;
         // An unstage only writes the index. For add, validate each path
         // immediately before reading it, including while Git runs on Windows.
         #[cfg(not(windows))]
         if !unstage {
+            // Classed as a discard classes them: a link or a folder where
+            // the file was is a moved worktree; a failed lookup is the
+            // environment.
             for path in paths {
-                let full =
-                    crate::discard::worktree_path(&self.paths.workdir, path).map_err(invalid)?;
-                crate::discard::check_leaf(&full, path).map_err(invalid)?;
+                let full = crate::discard::locate(&self.paths.workdir, path)?;
+                crate::discard::leaf(&full, path)?;
             }
         }
         // Every path stays pinned until git is done with all of them.
@@ -179,19 +194,28 @@ impl StagingRunner {
                 kept.push(path.clone());
             }
         }
-        let run = |mut command: std::process::Command| -> Result<(), Failure> {
+        let mut run = |mut command: std::process::Command| -> Result<(), Failure> {
             command
                 .envs(self.env.iter().cloned())
                 .env("GIT_INDEX_FILE", &copy);
             let done = run_child(command, None, None, &Control::default()).map_err(environment)?;
             if done.success {
-                Ok(())
-            } else {
-                Err(Failure {
-                    class: ErrorClass::PreconditionChanged,
-                    details: done.output,
-                })
+                return Ok(());
             }
+            // git ran on the private copy, which nobody else writes. Only
+            // an index that moved under our lock (or a lock taken from us)
+            // is a collision; otherwise git turned the request down (an
+            // ignored path, a failing clean filter, a file it may not
+            // read) and running it again would fail the same way.
+            lock.still_holds(&self.paths, &expect.index)?;
+            Err(match classify(false, &done.output) {
+                OpOutcome::Failed(failure)
+                    if matches!(failure.class, ErrorClass::Environment | ErrorClass::Auth) =>
+                {
+                    failure
+                }
+                _ => refused(done.output),
+            })
         };
         if !removed.is_empty() {
             let mut command = self.git.command(&self.paths.workdir);
@@ -229,40 +253,34 @@ impl StagingRunner {
                 }
             }
         }
-        let bytes = fs::read(&copy).map_err(environment)?;
+        let (bytes, modified) = precondition::read_copy(&copy).map_err(environment)?;
         lock.verify(&self.paths, expect)?;
-        let modified = copy
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .map_err(environment)?;
-        lock.replace(&self.paths.git_dir, &bytes, Some(modified))
+        lock.replace(&self.paths.git_dir, &bytes, modified)
     }
 
     fn apply_outcome(&self, patch: &Patch, expect_index: &IndexId) -> OpOutcome {
-        let stale = |details: String| {
-            OpOutcome::Failed(Failure {
-                class: ErrorClass::PreconditionChanged,
-                details,
-            })
+        match self.write_patch(patch, expect_index) {
+            Ok(()) => OpOutcome::Succeeded,
+            Err(failure) => OpOutcome::Failed(failure),
+        }
+    }
+
+    /// Applies `patch` to a private copy of the index while our
+    /// [`precondition::IndexLock`] holds the real one, then installs the
+    /// copy, as [`Self::write_paths`] does. No other process can write the
+    /// index between the check and the install, so the patch never lands on
+    /// an index the user did not see (F1 `A1`).
+    fn write_patch(&self, patch: &Patch, expect_index: &IndexId) -> Result<(), Failure> {
+        let environment = |what: &str, error: std::io::Error| Failure {
+            class: ErrorClass::Environment,
+            details: format!("{what}: {error}"),
         };
-        if self.paths.git_dir.join("index.lock").exists() {
-            return stale("index.lock exists: another git process is running".into());
-        }
-        match precondition::current(&self.paths) {
-            Ok(found) if found.index == *expect_index => {}
-            Ok(found) => {
-                return stale(format!(
-                    "index changed: expected {expect_index:?}, found {:?}",
-                    found.index
-                ));
-            }
-            Err(details) => {
-                return OpOutcome::Failed(Failure {
-                    class: ErrorClass::Bug,
-                    details,
-                });
-            }
-        }
+        let mut lock = precondition::IndexLock::acquire_index(&self.paths, expect_index)?;
+        let scratch = precondition::ScratchDir::for_index(&self.paths)
+            .map_err(|error| environment("create private index", error))?;
+        let copy = scratch.0.join("index");
+        precondition::copy_index(&self.paths, expect_index, &copy)
+            .map_err(|error| environment("copy index", error))?;
         // Same flags both times, as `git add -p` does. `nowarn` keeps CRLF
         // lines from producing whitespace warnings (or errors, when the
         // user's config says `apply.whitespace=error`).
@@ -271,40 +289,36 @@ impl StagingRunner {
             command
                 .args(GLOBAL_ARGS)
                 .args(["apply", "--cached", "--whitespace=nowarn"])
-                .envs(self.env.iter().map(|(key, value)| (key, value)));
+                .envs(self.env.iter().map(|(key, value)| (key, value)))
+                .env("GIT_INDEX_FILE", &copy);
             if check {
                 command.arg("--check");
             }
             command.arg("-");
-            let done = match run_child(
+            let done = run_child(
                 command,
                 Some(patch.0.as_bytes().to_vec()),
                 None,
                 &Control::default(),
-            ) {
-                Ok(done) => done,
-                Err(error) => {
-                    return OpOutcome::Failed(Failure {
-                        class: ErrorClass::Environment,
-                        details: format!("start git: {error}"),
-                    });
-                }
-            };
+            )
+            .map_err(|error| environment("start git", error))?;
             if !done.success {
-                // The index id matched, so a patch that does not apply is
-                // one we built wrong, or a lock taken a moment ago.
-                let class = if done.output.contains("index.lock") {
-                    ErrorClass::PreconditionChanged
-                } else {
-                    ErrorClass::Bug
-                };
-                return OpOutcome::Failed(Failure {
-                    class,
+                // F1 `A5`: a patch that does not apply on an index someone
+                // else changed (a process that ignores `index.lock`, or one
+                // that took our lock away) is a collision, not our bug.
+                lock.still_holds(&self.paths, expect_index)?;
+                // The copy is the index the user saw, and only git wrote
+                // it: a patch that does not fit is one we built wrong.
+                return Err(Failure {
+                    class: ErrorClass::Bug,
                     details: done.output,
                 });
             }
         }
-        OpOutcome::Succeeded
+        let (bytes, modified) =
+            precondition::read_copy(&copy).map_err(|error| environment("read index", error))?;
+        lock.still_holds(&self.paths, expect_index)?;
+        lock.replace(&self.paths.git_dir, &bytes, modified)
     }
 }
 

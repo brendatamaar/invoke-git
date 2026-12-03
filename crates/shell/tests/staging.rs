@@ -1239,3 +1239,208 @@ fn hunk_stage_undo_keeps_intent_to_add_and_skip_worktree_entries() {
         driver.outside_change();
     }
 }
+
+/// A `git` that runs `outside` once, from the worktree, the first time it
+/// is started for `trigger` (a subcommand), then runs the real git: an
+/// outside process landing exactly between our guard check and git's work
+/// (F1 replays). `outside` sees the private index git was given as
+/// `$PRIVATE` and runs with `GIT_INDEX_FILE` unset, like any other process.
+/// What it printed, and its exit code, go to the returned log file.
+#[cfg(unix)]
+fn git_with_outside(repo: &TempRepo, trigger: &str, outside: &str) -> (Git, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+    let mark = repo.root.join("outside-ran");
+    let log = repo.root.join("outside.log");
+    let script = repo.root.join("git-wrapper");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             case \" $* \" in\n\
+             *\" {trigger} \"*)\n\
+             if [ ! -e '{mark}' ]; then\n\
+             : > '{mark}'\n\
+             ( PRIVATE=\"$GIT_INDEX_FILE\"; unset GIT_INDEX_FILE; cd '{workdir}' && {outside} ) > '{log}' 2>&1\n\
+             echo \"exit=$?\" >> '{log}'\n\
+             fi ;;\n\
+             esac\n\
+             exec '{real}' \"$@\"\n",
+            mark = mark.display(),
+            log = log.display(),
+            workdir = repo.paths.workdir.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    (Git::detect(&script).unwrap(), log)
+}
+
+/// F1 `A1` (replay R4): an outside `git add` that lands between the guard
+/// check and `git apply --cached` must not end up under our hunk stage.
+/// Our lock is held from the check to the install, so the outside add is
+/// refused by git's own lock and the patch applies on the index the user
+/// saw.
+#[test]
+#[cfg(unix)]
+fn a_hunk_stage_holds_the_lock_so_an_outside_add_cannot_land_under_it() {
+    let repo = TempRepo::new();
+    repo.write("a.txt", "one\ntwo\n");
+    repo.commit_all("base");
+    repo.write("a.txt", "one\nTWO\n");
+    repo.write("b.txt", "b\n");
+    let (_, based_on, patch) =
+        build_for(&repo.paths, "a.txt", Direction::Stage, &Choice::Hunk(0)).unwrap();
+    let (git, log) = git_with_outside(&repo, "apply", "git add b.txt");
+    let runner = StagingRunner::new(git, repo.paths.clone()).with_env(repo.env.clone());
+
+    let event = runner.apply(invoke_core::OpId(1), &Patch(patch), &based_on);
+
+    let log = fs::read_to_string(log).unwrap();
+    assert!(
+        log.contains("index.lock") && !log.contains("exit=0"),
+        "the outside add ran unguarded: {log}"
+    );
+    assert_eq!(
+        event,
+        Event::OpFinished(invoke_core::OpId(1), OpOutcome::Succeeded)
+    );
+    let entries = repo.index_entries();
+    assert!(!entries.contains("b.txt"), "{entries}");
+    assert_eq!(repo.index_bytes("a.txt").unwrap(), b"one\nTWO\n");
+}
+
+/// F1 `A5` (replay R7): a process that writes the index without taking
+/// `index.lock` changes it while our patch runs; the patch no longer fits.
+/// That is a collision (`PreconditionChanged`), not a bug of ours, and the
+/// outside index is left as it is.
+#[test]
+#[cfg(unix)]
+fn a_patch_that_fails_because_the_index_moved_is_a_collision_not_a_bug() {
+    let repo = TempRepo::new();
+    repo.write("a.txt", "one\ntwo\n");
+    repo.commit_all("base");
+    repo.write("a.txt", "one\nTWO\n");
+    let (_, based_on, patch) =
+        build_for(&repo.paths, "a.txt", Direction::Stage, &Choice::Hunk(0)).unwrap();
+    // The outside process's index: `a.txt` staged with other content.
+    let theirs = repo.root.join("theirs-index");
+    let blob = {
+        let output = Command::new("git")
+            .args(["hash-object", "-w", "--stdin"])
+            .current_dir(&repo.paths.workdir)
+            .envs(repo.env.iter().map(|(key, value)| (key, value)))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                child.stdin.take().unwrap().write_all(b"theirs\n")?;
+                child.wait_with_output()
+            })
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let with_theirs = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&repo.paths.workdir)
+            .envs(repo.env.iter().map(|(key, value)| (key, value)))
+            .env("GIT_INDEX_FILE", &theirs)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    };
+    with_theirs(&["read-tree", "HEAD"]);
+    with_theirs(&[
+        "update-index",
+        "--cacheinfo",
+        &format!("100644,{blob},a.txt"),
+    ]);
+    // It writes both the real index and (being careless) any private one.
+    let outside = format!(
+        "{{ [ -z \"$PRIVATE\" ] || cp '{0}' \"$PRIVATE\"; }}; cp '{0}' .git/index",
+        theirs.display()
+    );
+    let (git, _) = git_with_outside(&repo, "apply", &outside);
+    let runner = StagingRunner::new(git, repo.paths.clone()).with_env(repo.env.clone());
+
+    let event = runner.apply(invoke_core::OpId(1), &Patch(patch), &based_on);
+
+    let Event::OpFinished(_, OpOutcome::Failed(failure)) = event else {
+        panic!("{event:?}");
+    };
+    assert_eq!(
+        failure.class,
+        ErrorClass::PreconditionChanged,
+        "{failure:?}"
+    );
+    assert_eq!(repo.index_bytes("a.txt").unwrap(), b"theirs\n");
+    assert!(!repo.paths.git_dir.join("index.lock").exists());
+}
+
+/// F1 `A5`: a whole-file stage that git turns down for good (here a
+/// required clean filter that fails) is not a collision. It is reported as
+/// git's refusal, not as "the repo changed", and so not run again.
+#[test]
+fn a_whole_file_stage_git_refuses_is_not_a_collision() {
+    use invoke_core::{FileAction, FileRequest};
+
+    let repo = TempRepo::new();
+    repo.write(".gitattributes", "*.dat filter=broken\n");
+    repo.write("seed.txt", "s\n");
+    repo.commit_all("base");
+    repo.git(&["config", "filter.broken.clean", "false"]);
+    repo.git(&["config", "filter.broken.required", "true"]);
+    repo.write("x.dat", "data\n");
+    let before = fs::read(repo.paths.git_dir.join("index")).unwrap();
+    let mut driver = Driver::open(&repo);
+    let based_on = shell::precondition::current(&repo.paths).unwrap().index;
+    driver.deliver(Event::FileRequested(FileRequest {
+        path: RepoPath("x.dat".into()),
+        action: FileAction::Stage,
+        based_on,
+    }));
+    let Some(OpOutcome::Failed(failure)) = driver.last_outcome() else {
+        panic!("{:?}", driver.state.notice);
+    };
+    assert_eq!(failure.class, ErrorClass::Expected, "{failure:?}");
+    assert!(failure.details.contains("x.dat"), "{}", failure.details);
+    assert_eq!(fs::read(repo.paths.git_dir.join("index")).unwrap(), before);
+}
+
+/// F1 `A5`: a request the core should never have built (no paths, a path
+/// that leaves the worktree) is our bug, not a collision to retry.
+#[test]
+fn a_whole_file_stage_of_no_paths_or_a_bad_path_is_a_bug() {
+    let repo = TempRepo::new();
+    repo.write("seed.txt", "s\n");
+    repo.commit_all("base");
+    for paths in [Vec::new(), vec![RepoPath("../outside".into())]] {
+        let runner = shell::GitRunner::new(Git::detect("git").unwrap(), repo.paths.clone())
+            .with_env(repo.env.clone());
+        let (send, receive) = std::sync::mpsc::channel();
+        let expect = shell::precondition::current(&repo.paths).unwrap();
+        runner.run(
+            invoke_core::OpId(1),
+            invoke_core::GitArgs::AddPaths(paths.clone()),
+            expect,
+            send,
+        );
+        let outcome = receive
+            .iter()
+            .find_map(|event| match event {
+                Event::OpFinished(_, outcome) => Some(outcome),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            matches!(&outcome, OpOutcome::Failed(failure) if failure.class == ErrorClass::Bug),
+            "{paths:?}: {outcome:?}"
+        );
+    }
+}

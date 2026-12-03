@@ -733,3 +733,116 @@ fn a_commit_waits_for_the_lock() {
     assert_eq!(driver.outcome(), Some(&OpOutcome::Succeeded));
     assert_ne!(repo.head(), head);
 }
+
+/// A `git` that runs `outside` once, from the worktree and with
+/// `GIT_INDEX_FILE` unset like any other process, the first time it is
+/// started for a commit, then runs the real git: an outside process landing
+/// between our guard check and `git commit` (F1 replays R3, R3b). Returns
+/// the git and the file that logs what `outside` printed and its exit code.
+#[cfg(unix)]
+fn git_with_outside(repo: &TempRepo, outside: &str) -> (Git, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+    let mark = repo.root.join("outside-ran");
+    let log = repo.root.join("outside.log");
+    let script = repo.root.join("git-wrapper");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             case \" $* \" in\n\
+             *\" commit \"*)\n\
+             if [ ! -e '{mark}' ]; then\n\
+             : > '{mark}'\n\
+             ( unset GIT_INDEX_FILE; cd '{workdir}' && {outside} ) > '{log}' 2>&1\n\
+             echo \"exit=$?\" >> '{log}'\n\
+             fi ;;\n\
+             esac\n\
+             exec '{real}' \"$@\"\n",
+            mark = mark.display(),
+            log = log.display(),
+            workdir = repo.paths.workdir.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    (Git::detect(&script).unwrap(), log)
+}
+
+/// F1 `A2` (replay R3): a file another process stages between our guard
+/// check and `git commit` is not committed. The commit holds our lock from
+/// the check until its index is installed, so the outside add is refused.
+#[test]
+#[cfg(unix)]
+fn an_outside_add_in_the_window_is_not_committed() {
+    let repo = seeded();
+    repo.stage("a.txt", "two\n");
+    repo.write("b.txt", "outside\n");
+    let mut driver = Driver::open(&repo);
+    let (git, log) = git_with_outside(&repo, "git add b.txt");
+    driver.runner = GitRunner::new(git, repo.paths.clone()).with_env(repo.env.clone());
+
+    driver.commit("Mine", false);
+
+    let log = fs::read_to_string(log).unwrap();
+    assert!(
+        log.contains("index.lock") && !log.contains("exit=0"),
+        "the outside add ran unguarded: {log}"
+    );
+    assert_eq!(driver.outcome(), Some(&OpOutcome::Succeeded));
+    assert_eq!(repo.git(&["ls-tree", "-r", "--name-only", "HEAD"]), "a.txt");
+    assert_eq!(repo.git(&["ls-files"]), "a.txt");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "?? b.txt");
+}
+
+/// F1 `A2` (replay R3b): a commit another process makes between our guard
+/// check and `git commit` does not become our commit's parent.
+#[test]
+#[cfg(unix)]
+fn an_outside_commit_in_the_window_does_not_become_the_parent() {
+    let repo = seeded();
+    repo.stage("a.txt", "two\n");
+    let seen = repo.head().unwrap();
+    let mut driver = Driver::open(&repo);
+    let (git, log) = git_with_outside(&repo, "git commit -q --allow-empty -m outside");
+    driver.runner = GitRunner::new(git, repo.paths.clone()).with_env(repo.env.clone());
+
+    driver.commit("Mine", false);
+
+    let log = fs::read_to_string(log).unwrap();
+    assert!(
+        log.contains("index.lock") && !log.contains("exit=0"),
+        "the outside commit ran unguarded: {log}"
+    );
+    assert_eq!(driver.outcome(), Some(&OpOutcome::Succeeded));
+    assert_eq!(repo.git(&["rev-parse", "HEAD^"]), seen);
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Mine");
+}
+
+/// The A2 design keeps hooks working: a `pre-commit` hook that stages a
+/// file (as formatters do) writes the commit's private index, the file is
+/// committed, and the installed index matches the new commit.
+#[test]
+fn a_pre_commit_hook_that_stages_a_file_still_commits_it() {
+    let repo = seeded();
+    repo.hook(
+        "pre-commit",
+        "echo generated > gen.txt\ngit add gen.txt || exit 1",
+    );
+    repo.stage("a.txt", "two\n");
+    let mut driver = Driver::open(&repo);
+
+    driver.commit("With hook", false);
+
+    assert_eq!(driver.outcome(), Some(&OpOutcome::Succeeded));
+    assert_eq!(
+        repo.git(&["ls-tree", "-r", "--name-only", "HEAD"]),
+        "a.txt\ngen.txt"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert!(!repo.paths.git_dir.join("index.lock").exists());
+}

@@ -423,7 +423,7 @@ pub(crate) fn worktree_path(workdir: &Path, path: &RepoPath) -> Result<PathBuf, 
 /// should never have built is a bug; a folder on the way that is now a
 /// link, a file, or named in another case on disk is a changed
 /// precondition; a lookup the system refuses is the environment.
-fn locate(workdir: &Path, path: &RepoPath) -> Result<PathBuf, Failure> {
+pub(crate) fn locate(workdir: &Path, path: &RepoPath) -> Result<PathBuf, Failure> {
     check_repo_path(path).map_err(|details| Failure {
         class: ErrorClass::Bug,
         details,
@@ -483,14 +483,15 @@ fn outside(path: &RepoPath) -> String {
 
 /// A leaf may be a file, a symlink or absent. Directory pathspecs would
 /// affect multiple paths and cannot use a single-file undo.
+#[cfg(windows)]
 pub(crate) fn check_leaf(full: &Path, path: &RepoPath) -> Result<Option<fs::Metadata>, String> {
     leaf(full, path).map_err(|failure| failure.details)
 }
 
-/// [`check_leaf`], with what kind of failure it is: something on disk that
+/// The leaf check, with what kind of failure it is: something on disk that
 /// is not what it was (`PreconditionChanged`) or a read that failed
 /// (`Environment`).
-fn leaf(full: &Path, path: &RepoPath) -> Result<Option<fs::Metadata>, Failure> {
+pub(crate) fn leaf(full: &Path, path: &RepoPath) -> Result<Option<fs::Metadata>, Failure> {
     let fail = |class, details| Failure { class, details };
     // A cloud placeholder or dedup stub is the file it stands for.
     match fs::symlink_metadata(full) {

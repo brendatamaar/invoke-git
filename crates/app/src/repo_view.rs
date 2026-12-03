@@ -759,6 +759,24 @@ impl RepoView {
         state.ops.running.is_none() && state.ops.queued.is_empty() && state.fresh_disk().is_some()
     }
 
+    /// The diff on screen is of the index the next write would run on:
+    /// nothing of ours (core or file queue) is running or waiting, and the
+    /// newest read has the diff's index (F1 `A4`).
+    fn diff_is_current(&self, cx: &Context<Self>) -> bool {
+        let Some(based_on) = self
+            .diff
+            .read(cx)
+            .data()
+            .and_then(|data| data.inputs.as_ref())
+            .map(|inputs| inputs.based_on.clone())
+        else {
+            return false;
+        };
+        matches!(self.bulk, Bulk::Idle)
+            && self.queue.is_empty()
+            && self.session.read(cx).state.diff_is_current(&based_on)
+    }
+
     /// The session moved. Only a new read can change the list or the diff.
     fn session_changed(&mut self, cx: &mut Context<Self>) {
         let (paused, rebase_edit, rebase_done, finished) = {
@@ -1100,12 +1118,21 @@ impl RepoView {
                 return;
             }
         };
+        if discard && part == Part::File {
+            self.prepare_discard(vec![path], cx);
+            return;
+        }
+        // F1 `A4`: a hunk or line acts on the diff on screen. While one of
+        // our writes runs, waits, or is not yet read back, that diff is
+        // older than the index the request would run on, and the core
+        // would refuse it as stale. The click waits for the diff to be read
+        // again instead.
+        if !self.diff_is_current(cx) {
+            cx.notify();
+            return;
+        }
         if discard {
-            if part == Part::File {
-                self.prepare_discard(vec![path], cx);
-            } else {
-                self.ask_to_discard(&path, &part, cx);
-            }
+            self.ask_to_discard(&path, &part, cx);
             return;
         }
         let request = {
