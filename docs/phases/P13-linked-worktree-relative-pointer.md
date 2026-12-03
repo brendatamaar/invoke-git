@@ -1,5 +1,5 @@
 # P13 - Linked worktree with a relative gitdir pointer (bug)
-Status: review
+Status: done
 Depends on: F0
 Parallel-safe with: P14, F1, F3, P15a, P15b, P16, P17, P18, P19, P20
 

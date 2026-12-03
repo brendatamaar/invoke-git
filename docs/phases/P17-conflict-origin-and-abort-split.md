@@ -1,5 +1,5 @@
 # P17 - Conflict/rebase origin, AbortRequested split & pause: Other gate (bug)
-Status: review
+Status: done
 Depends on: F2
 Parallel-safe with: P13, P14, P15a, P15b, P16, P18, P19, P20, F3
 

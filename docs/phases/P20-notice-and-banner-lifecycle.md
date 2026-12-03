@@ -1,5 +1,5 @@
 # P20 - Notice & banner lifecycle fixes (bug)
-Status: review
+Status: done
 Depends on: F2
 Parallel-safe with: P13, P14, P15a, P15b, P16, P17, P18, P19, F3
 

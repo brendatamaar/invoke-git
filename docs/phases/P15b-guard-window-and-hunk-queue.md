@@ -1,5 +1,5 @@
 # P15b - Check-then-spawn guard gap, collision classification & hunk stale-diff (bug)
-Status: review
+Status: done
 Depends on: F2, P15a
 Parallel-safe with: P13, P14, P16, P17, P19, P20, F3
 

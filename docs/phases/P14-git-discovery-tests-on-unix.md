@@ -1,5 +1,5 @@
 # P14 - git_discovery tests with Windows paths fail on Unix (bug)
-Status: review
+Status: done
 Depends on: F0
 Parallel-safe with: P13, F1, F3, P15a, P15b, P16, P17, P18, P19, P20
 

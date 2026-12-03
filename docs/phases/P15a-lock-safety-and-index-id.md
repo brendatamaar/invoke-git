@@ -1,5 +1,5 @@
 # P15a - Stale-lock safety, IndexLock::replace & index.skipHash (bug)
-Status: review
+Status: done
 Depends on: F2
 Parallel-safe with: P13, P14, P16, P17, P19, P20, F3
 

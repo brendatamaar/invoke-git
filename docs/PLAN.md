@@ -37,15 +37,15 @@
 | F4 | Decision invariants | todo | F2, F3, P15a, P16, P17, P18 | - |
 | F5 | Trace validation | todo | F4 | - |
 | F6 | Model-to-code replay | todo | F5 | - |
-| P13 | Linked worktree relative gitdir pointer (bug) | review | F0 | P14, F1, F3, P15a, P15b, P16, P17, P18, P19, P20 |
-| P14 | git_discovery tests with Windows paths on Unix (bug) | review | F0 | P13, F1, F3, P15a, P15b, P16, P17, P18, P19, P20 |
-| P15a | Stale-lock safety, IndexLock::replace & index.skipHash (bug) | review | F2 | P13, P14, P16, P17, P19, P20, F3 |
-| P15b | Check-then-spawn guard gap, collision class & hunk stale-diff (bug) | review | F2, P15a | P13, P14, P16, P17, P19, P20, F3 |
-| P16 | Cancel safety & undo retention (bug) | review | F2 | P13, P14, P15a, P15b, P17, P18, P19, P20, F3 |
-| P17 | Conflict/rebase origin, AbortRequested split & pause: Other gate (bug) | review | F2 | P13, P14, P15a, P15b, P16, P18, P19, P20, F3 |
-| P18 | Exact index undo (git add -N) & UndoEntry validation (bug) | review | F2, P15a | P13, P14, P16, P17, P19, P20, F3 |
+| P13 | Linked worktree relative gitdir pointer (bug) | done | F0 | P14, F1, F3, P15a, P15b, P16, P17, P18, P19, P20 |
+| P14 | git_discovery tests with Windows paths on Unix (bug) | done | F0 | P13, F1, F3, P15a, P15b, P16, P17, P18, P19, P20 |
+| P15a | Stale-lock safety, IndexLock::replace & index.skipHash (bug) | done | F2 | P13, P14, P16, P17, P19, P20, F3 |
+| P15b | Check-then-spawn guard gap, collision class & hunk stale-diff (bug) | done | F2, P15a | P13, P14, P16, P17, P19, P20, F3 |
+| P16 | Cancel safety & undo retention (bug) | done | F2 | P13, P14, P15a, P15b, P17, P18, P19, P20, F3 |
+| P17 | Conflict/rebase origin, AbortRequested split & pause: Other gate (bug) | done | F2 | P13, P14, P15a, P15b, P16, P18, P19, P20, F3 |
+| P18 | Exact index undo (git add -N) & UndoEntry validation (bug) | done | F2, P15a | P13, P14, P16, P17, P19, P20, F3 |
 | P19 | Diff & patch data fixes (bug) | done | F2 | P13, P14, P15a, P15b, P16, P17, P18, P20 |
-| P20 | Notice & banner lifecycle fixes (bug) | review | F2 | P13, P14, P15a, P15b, P16, P17, P18, P19, F3 |
+| P20 | Notice & banner lifecycle fixes (bug) | done | F2 | P13, P14, P15a, P15b, P16, P17, P18, P19, F3 |
 
 ## Review Windows
 
