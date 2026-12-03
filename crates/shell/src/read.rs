@@ -138,6 +138,7 @@ pub(crate) fn read_markers(git_dir: &Path) -> Markers {
             step: fs::read_to_string(dir.join(step)).ok(),
             total: fs::read_to_string(dir.join(total)).ok(),
             edit: dir.join("amend").is_file(),
+            message: dir.join("message").is_file(),
             origin: rebase_origin(&dir),
         })
     };

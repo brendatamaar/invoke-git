@@ -10,7 +10,7 @@ use invoke_core::{ConflictKind, Conflicts, Operation, Phase, Sequence, StageCont
 /// Files with more lines than this are not put in the inline editor.
 pub const MAX_EDITOR_LINES: usize = 3000;
 
-pub fn operation_name(operation: Operation) -> &'static str {
+pub fn operation_name(operation: &Operation) -> &'static str {
     match operation {
         Operation::Merge => "merge",
         Operation::Rebase { .. } => "rebase",
@@ -23,11 +23,13 @@ pub fn operation_name(operation: Operation) -> &'static str {
 /// `Merging into main`, `Rebasing main: step 2 of 3`, `Cherry-picking onto
 /// main (2 left)`. The count is a multi-commit cherry-pick or revert's
 /// `sequence`; git records no total, so none is shown.
-pub fn title(operation: Operation, head: &str, sequence: Option<Sequence>) -> String {
+pub fn title(operation: &Operation, head: &str, sequence: Option<Sequence>) -> String {
     let left = sequence.map_or_else(String::new, |s| format!(" ({} left)", s.remaining));
     match operation {
         Operation::Merge => format!("Merging into {head}"),
-        Operation::Rebase { step, total } => format!("Rebasing {head}: step {step} of {total}"),
+        Operation::Rebase { step, total, .. } => {
+            format!("Rebasing {head}: step {step} of {total}")
+        }
         Operation::Apply { step, total } => {
             format!("Applying patches onto {head}: patch {step} of {total}")
         }
@@ -49,7 +51,7 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 }
 
 /// The second line of the banner: how far along, and what to do next.
-pub fn progress(conflicts: &Conflicts, operation: Operation, head: &str) -> String {
+pub fn progress(conflicts: &Conflicts, operation: &Operation, head: &str) -> String {
     let total = conflicts.files().len();
     let resolved = conflicts.resolved_count();
     if total == 0 {
@@ -72,16 +74,16 @@ pub fn progress(conflicts: &Conflicts, operation: Operation, head: &str) -> Stri
     )
 }
 
-pub fn continue_label(operation: Operation) -> String {
+pub fn continue_label(operation: &Operation) -> String {
     format!("Continue {}", operation_name(operation))
 }
 
-pub fn abort_label(operation: Operation) -> String {
+pub fn abort_label(operation: &Operation) -> String {
     format!("Abort {}", operation_name(operation))
 }
 
 /// What aborting costs, asked before it is done.
-pub fn abort_question(operation: Operation, head: &str) -> String {
+pub fn abort_question(operation: &Operation, head: &str) -> String {
     format!(
         "Abort the {}? {head} goes back exactly as it was before it started, and what you resolved so far is thrown away.",
         operation_name(operation)
@@ -89,7 +91,7 @@ pub fn abort_question(operation: Operation, head: &str) -> String {
 }
 
 /// What the two sides are called in this operation.
-pub fn side_names(operation: Operation, head: &str) -> (String, String) {
+pub fn side_names(operation: &Operation, head: &str) -> (String, String) {
     match operation {
         Operation::Merge => (head.to_owned(), "the branch being merged".to_owned()),
         Operation::Rebase { .. } => (head.to_owned(), "the commit being replayed".to_owned()),
@@ -246,6 +248,14 @@ mod tests {
 
     use super::*;
 
+    fn rebase(step: u32, total: u32) -> Operation {
+        Operation::Rebase {
+            step,
+            total,
+            origin: None,
+        }
+    }
+
     fn conflicts(open: usize, done: usize) -> Conflicts {
         Conflicts::from_parts(
             (0..open).map(|n| (RepoPath(format!("u{n}")), ConflictKind::BothModified)),
@@ -255,50 +265,50 @@ mod tests {
 
     #[test]
     fn the_banner_names_the_operation_and_the_branch() {
-        assert_eq!(title(Operation::Merge, "main", None), "Merging into main");
+        assert_eq!(title(&Operation::Merge, "main", None), "Merging into main");
         assert_eq!(
-            title(Operation::Rebase { step: 2, total: 3 }, "topic", None),
+            title(&rebase(2, 3), "topic", None),
             "Rebasing topic: step 2 of 3"
         );
         assert_eq!(
-            title(Operation::CherryPick, "main", None),
+            title(&Operation::CherryPick, "main", None),
             "Cherry-picking onto main"
         );
         let two = Some(Sequence {
             remaining: std::num::NonZeroU32::new(2).unwrap(),
         });
         assert_eq!(
-            title(Operation::CherryPick, "main", two),
+            title(&Operation::CherryPick, "main", two),
             "Cherry-picking onto main (2 left)"
         );
         assert_eq!(
-            title(Operation::Revert, "main", two),
+            title(&Operation::Revert, "main", two),
             "Reverting on main (2 left)"
         );
-        assert_eq!(continue_label(Operation::Revert), "Continue revert");
+        assert_eq!(continue_label(&Operation::Revert), "Continue revert");
         assert_eq!(lines_text(1), "1 line");
         assert_eq!(lines_text(4), "4 lines");
-        assert_eq!(abort_label(Operation::Merge), "Abort merge");
+        assert_eq!(abort_label(&Operation::Merge), "Abort merge");
     }
 
     #[test]
     fn patch_application_names_the_patch_and_the_two_sides() {
         let operation = Operation::Apply { step: 2, total: 3 };
         assert_eq!(
-            title(operation, "main", None),
+            title(&operation, "main", None),
             "Applying patches onto main: patch 2 of 3"
         );
-        assert_eq!(continue_label(operation), "Continue git am");
-        assert_eq!(abort_label(operation), "Abort git am");
+        assert_eq!(continue_label(&operation), "Continue git am");
+        assert_eq!(abort_label(&operation), "Abort git am");
         assert_eq!(
-            side_names(operation, "main"),
+            side_names(&operation, "main"),
             ("main".to_owned(), "the patch being applied".to_owned())
         );
     }
 
     #[test]
     fn the_progress_line_counts_files_and_says_what_is_next() {
-        let line = |open, done| progress(&conflicts(open, done), Operation::Merge, "main");
+        let line = |open, done| progress(&conflicts(open, done), &Operation::Merge, "main");
         assert_eq!(
             line(1, 1),
             "1 of 2 files resolved · 1 unresolved. Mark every file resolved to continue."
@@ -348,11 +358,10 @@ mod tests {
     #[test]
     fn the_sides_are_named_for_the_operation() {
         assert_eq!(
-            side_names(Operation::Merge, "main"),
+            side_names(&Operation::Merge, "main"),
             ("main".to_owned(), "the branch being merged".to_owned())
         );
-        let (current, incoming) =
-            side_names(Operation::Rebase { step: 1, total: 2 }, "HEAD at 123abcd");
+        let (current, incoming) = side_names(&rebase(1, 2), "HEAD at 123abcd");
         assert_eq!(current, "HEAD at 123abcd");
         assert_eq!(incoming, "the commit being replayed");
     }

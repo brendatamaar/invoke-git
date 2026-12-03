@@ -14,17 +14,22 @@
 
 use crate::ids::RepoPath;
 use crate::ops::GitArgs;
+use crate::rebase::{RebaseOrigin, RebasePause};
 use crate::state::{DiskState, Phase};
 
 /// A long operation that can stop on a conflict.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
     Merge,
     /// The step is part of the identity: a Continue or Skip meant for step 2
     /// must not land on step 3 (a double click must not skip two commits).
+    /// So is the origin: another branch's rebase can stop at the same step
+    /// (`R05`, law 9). `None` when git's origin files could not be read; the
+    /// shell then refuses the run.
     Rebase {
         step: u32,
         total: u32,
+        origin: Option<RebaseOrigin>,
     },
     /// `git am`. Like a rebase, the patch number is part of the identity.
     Apply {
@@ -37,7 +42,7 @@ pub enum Operation {
 
 impl Operation {
     /// Skip exists for a rebase and for `git am` (PRD -> "Repo state").
-    pub fn can_skip(self) -> bool {
+    pub fn can_skip(&self) -> bool {
         match self {
             Operation::Rebase { .. } | Operation::Apply { .. } => true,
             Operation::Merge | Operation::CherryPick | Operation::Revert => false,
@@ -52,9 +57,15 @@ impl Phase {
         match self {
             Phase::Clean | Phase::Bisecting => None,
             Phase::Merging { .. } => Some(Operation::Merge),
-            Phase::Rebasing { step, total, .. } => Some(Operation::Rebase {
+            Phase::Rebasing {
+                step,
+                total,
+                origin,
+                ..
+            } => Some(Operation::Rebase {
                 step: *step,
                 total: *total,
+                origin: origin.clone(),
             }),
             Phase::Applying { step, total, .. } => Some(Operation::Apply {
                 step: *step,
@@ -245,16 +256,27 @@ pub enum ContinueGate {
     Blocked {
         unresolved: usize,
     },
+    /// Changes are staged at a stop with no commit waiting for them
+    /// ([`RebasePause::NoCommit`]): git refuses `--continue` (`R22`).
+    StagedChanges,
     Ready,
 }
 
-pub fn continue_gate(phase: &Phase) -> ContinueGate {
-    match phase.conflicts() {
-        None => ContinueGate::NotInProgress,
-        Some(conflicts) => match conflicts.unresolved_count() {
-            0 => ContinueGate::Ready,
-            unresolved => ContinueGate::Blocked { unresolved },
-        },
+pub fn continue_gate(disk: &DiskState) -> ContinueGate {
+    let Some(conflicts) = disk.phase.conflicts() else {
+        return ContinueGate::NotInProgress;
+    };
+    let no_commit = matches!(
+        disk.phase,
+        Phase::Rebasing {
+            pause: RebasePause::NoCommit,
+            ..
+        }
+    );
+    match conflicts.unresolved_count() {
+        0 if no_commit && disk.status.staged().next().is_some() => ContinueGate::StagedChanges,
+        0 => ContinueGate::Ready,
+        unresolved => ContinueGate::Blocked { unresolved },
     }
 }
 
@@ -280,6 +302,9 @@ pub enum ConflictRefusal {
     PhaseChanged,
     /// Continue needs every file resolved.
     Unresolved { remaining: usize },
+    /// Git refuses to continue over these staged changes: the rebase stopped
+    /// with no commit to put them in.
+    StagedChanges,
     /// Skip is for a rebase and `git am`.
     SkipNotAvailable,
     /// The path is not among the conflicted files.
@@ -291,41 +316,48 @@ pub enum ConflictRefusal {
 
 /// Shared check of every conflict request: the operation the user saw must
 /// still be the one paused.
-pub fn check_operation(disk: &DiskState, expected: Operation) -> Result<(), ConflictRefusal> {
+pub fn check_operation(disk: &DiskState, expected: &Operation) -> Result<(), ConflictRefusal> {
     match disk.phase.operation() {
         None => Err(ConflictRefusal::NotInProgress),
-        Some(found) if found != expected => Err(ConflictRefusal::PhaseChanged),
+        Some(found) if &found != expected => Err(ConflictRefusal::PhaseChanged),
         Some(_) => Ok(()),
     }
 }
 
 /// Continue: allowed only when every file is Resolved.
-pub fn plan_continue(disk: &DiskState, operation: Operation) -> Result<GitArgs, ConflictRefusal> {
+pub fn plan_continue(disk: &DiskState, operation: &Operation) -> Result<GitArgs, ConflictRefusal> {
     check_operation(disk, operation)?;
-    match continue_gate(&disk.phase) {
+    match continue_gate(disk) {
         ContinueGate::NotInProgress => Err(ConflictRefusal::NotInProgress),
         ContinueGate::Blocked { unresolved } => Err(ConflictRefusal::Unresolved {
             remaining: unresolved,
         }),
-        ContinueGate::Ready => Ok(GitArgs::Continue { operation }),
+        ContinueGate::StagedChanges => Err(ConflictRefusal::StagedChanges),
+        ContinueGate::Ready => Ok(GitArgs::Continue {
+            operation: operation.clone(),
+        }),
     }
 }
 
 /// Skip the commit being replayed or the patch being applied (rebase and
 /// `git am` only).
-pub fn plan_skip(disk: &DiskState, operation: Operation) -> Result<GitArgs, ConflictRefusal> {
+pub fn plan_skip(disk: &DiskState, operation: &Operation) -> Result<GitArgs, ConflictRefusal> {
     check_operation(disk, operation)?;
     if operation.can_skip() {
-        Ok(GitArgs::Skip { operation })
+        Ok(GitArgs::Skip {
+            operation: operation.clone(),
+        })
     } else {
         Err(ConflictRefusal::SkipNotAvailable)
     }
 }
 
 /// Abort: allowed whenever something is paused, whatever the files say.
-pub fn plan_abort(disk: &DiskState, operation: Operation) -> Result<GitArgs, ConflictRefusal> {
+pub fn plan_abort(disk: &DiskState, operation: &Operation) -> Result<GitArgs, ConflictRefusal> {
     check_operation(disk, operation)?;
-    Ok(GitArgs::Abort { operation })
+    Ok(GitArgs::Abort {
+        operation: operation.clone(),
+    })
 }
 
 /// Resolving one file, against the snapshot the write runs on. A side that

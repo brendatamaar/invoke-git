@@ -97,6 +97,10 @@ impl RebaseOrigin {
 pub enum RebasePause {
     Conflict,
     Edit,
+    /// Stopped between commits (`break`, a failed `exec`, a git that was
+    /// killed): the merge backend left no `rebase-merge/message`, so there is
+    /// no commit that staged changes could go into.
+    NoCommit,
     /// For example an empty replay, a failed hook or an older apply rebase.
     #[default]
     Other,

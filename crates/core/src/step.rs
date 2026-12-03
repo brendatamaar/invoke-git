@@ -699,16 +699,16 @@ fn settle_rebase(state: &mut RepoState, commands: &mut Vec<Command>) {
 }
 
 fn resume_rebase(state: &mut RepoState, args: GitArgs) -> GitArgs {
-    let (control, step, total) = match args {
+    let (control, step, total) = match &args {
         GitArgs::Continue {
-            operation: Operation::Rebase { step, total },
-        } => (RebaseControl::Continue, step, total),
+            operation: Operation::Rebase { step, total, .. },
+        } => (RebaseControl::Continue, *step, *total),
         GitArgs::Skip {
-            operation: Operation::Rebase { step, total },
-        } => (RebaseControl::Skip, step, total),
+            operation: Operation::Rebase { step, total, .. },
+        } => (RebaseControl::Skip, *step, *total),
         GitArgs::Abort {
-            operation: Operation::Rebase { step, total },
-        } => (RebaseControl::Abort, step, total),
+            operation: Operation::Rebase { step, total, .. },
+        } => (RebaseControl::Abort, *step, *total),
         _ => return args,
     };
     if !matches!(state.rebase, RebaseState::Paused(_)) {
@@ -1156,7 +1156,7 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                 }
             }
             WriteRequest::Continue { operation } => {
-                match conflict::plan_continue(&disk, *operation) {
+                match conflict::plan_continue(&disk, operation) {
                     Ok(args) => {
                         let args = resume_rebase(state, args);
                         if matches!(args, GitArgs::GuardedRebase { .. }) {
@@ -1166,7 +1166,7 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                                 expect,
                             });
                         } else {
-                            let label = format!("Continue {}", operation_name(*operation));
+                            let label = format!("Continue {}", operation_name(operation));
                             let rewrites = IndexEffect::Rewrites;
                             run_with_point(
                                 state,
@@ -1184,7 +1184,7 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                     }
                 }
             }
-            WriteRequest::Skip { operation } => match conflict::plan_skip(&disk, *operation) {
+            WriteRequest::Skip { operation } => match conflict::plan_skip(&disk, operation) {
                 Ok(args) => {
                     let args = resume_rebase(state, args);
                     commands.push(Command::RunGit {
@@ -1198,7 +1198,7 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                     continue;
                 }
             },
-            WriteRequest::Abort { operation } => match conflict::plan_abort(&disk, *operation) {
+            WriteRequest::Abort { operation } => match conflict::plan_abort(&disk, operation) {
                 Ok(args) => {
                     let args = resume_rebase(state, args);
                     commands.push(Command::RunGit {
@@ -1665,7 +1665,7 @@ fn request_abort(state: &mut RepoState) {
     });
 }
 
-fn operation_name(operation: Operation) -> &'static str {
+fn operation_name(operation: &Operation) -> &'static str {
     match operation {
         Operation::Merge => "merge",
         Operation::Rebase { .. } => "rebase",

@@ -40,13 +40,19 @@ fn conflicts() -> impl Strategy<Value = Conflicts> {
 fn paused() -> impl Strategy<Value = Phase> {
     prop_oneof![
         conflicts().prop_map(|conflicts| Phase::Merging { conflicts }),
-        (0..6u32, 0..6u32, conflicts()).prop_map(|(step, total, conflicts)| Phase::Rebasing {
-            step,
-            total,
-            conflicts,
-            pause: Default::default(),
-            origin: None
-        }),
+        (
+            0..6u32,
+            0..6u32,
+            conflicts(),
+            proptest::option::of(origin())
+        )
+            .prop_map(|(step, total, conflicts, origin)| Phase::Rebasing {
+                step,
+                total,
+                conflicts,
+                pause: Default::default(),
+                origin
+            }),
         (0..6u32, 0..6u32, conflicts()).prop_map(|(step, total, conflicts)| Phase::Applying {
             step,
             total,
@@ -60,6 +66,26 @@ fn paused() -> impl Strategy<Value = Phase> {
             conflicts,
             sequence
         }),
+    ]
+}
+
+fn origin() -> impl Strategy<Value = RebaseOrigin> {
+    (
+        proptest::option::of(prop_oneof![Just("a"), Just("b")]),
+        prop_oneof![Just('c'), Just('d')],
+    )
+        .prop_map(|(branch, tip)| RebaseOrigin {
+            branch: branch.map(|name| BranchName(name.into())),
+            tip: oid_of(tip),
+        })
+}
+
+fn pause() -> impl Strategy<Value = RebasePause> {
+    prop_oneof![
+        Just(RebasePause::Conflict),
+        Just(RebasePause::Edit),
+        Just(RebasePause::NoCommit),
+        Just(RebasePause::Other),
     ]
 }
 
@@ -87,12 +113,18 @@ fn with_conflicts(phase: &Phase, conflicts: Conflicts) -> Phase {
             conflicts,
             sequence: *sequence,
         },
-        Phase::Rebasing { step, total, .. } => Phase::Rebasing {
+        Phase::Rebasing {
+            step,
+            total,
+            pause,
+            origin,
+            ..
+        } => Phase::Rebasing {
             step: *step,
             total: *total,
             conflicts,
-            pause: Default::default(),
-            origin: None,
+            pause: *pause,
+            origin: origin.clone(),
         },
     }
 }
@@ -190,12 +222,12 @@ proptest! {
         let remaining = unresolved_count(&phase);
         let (after, commands) = step(state, Event::ContinueRequested);
         if remaining == 0 {
-            prop_assert_eq!(continue_gate(&phase), ContinueGate::Ready);
+            prop_assert_eq!(continue_gate(&disk(phase.clone(), LockState::Free)), ContinueGate::Ready);
             let operation = phase.operation().unwrap();
             prop_assert_eq!(run_git(&commands), Some(&GitArgs::Continue { operation }));
             prop_assert_eq!(refused(&after), None);
         } else {
-            prop_assert_eq!(continue_gate(&phase), ContinueGate::Blocked { unresolved: remaining });
+            prop_assert_eq!(continue_gate(&disk(phase.clone(), LockState::Free)), ContinueGate::Blocked { unresolved: remaining });
             prop_assert!(commands.iter().all(|command| !command.is_write()), "{commands:?}");
             prop_assert_eq!(
                 refused(&after),
@@ -833,7 +865,17 @@ fn a_pick_or_revert_needs_tracked_files_unchanged() {
     }
 }
 
-// P17: `R21`.
+// P17: `R05`, `R21`, `R22`.
+
+fn rebasing(origin: Option<RebaseOrigin>, pause: RebasePause) -> Phase {
+    Phase::Rebasing {
+        step: 1,
+        total: 2,
+        conflicts: Conflicts::default(),
+        pause,
+        origin,
+    }
+}
 
 /// Lands a newer read of `disk`.
 fn reread(state: RepoState, disk: DiskState) -> (RepoState, Vec<Command>) {
@@ -842,6 +884,65 @@ fn reread(state: RepoState, disk: DiskState) -> (RepoState, Vec<Command>) {
         panic!("{commands:?}");
     };
     step(state, Event::StateRead { read: *read, disk })
+}
+
+proptest! {
+    /// `R05` (law 9): a control asked on one rebase never runs on another
+    /// branch's, even one stopped at the same step.
+    #[test]
+    fn a_control_asked_on_one_origin_never_runs_on_another(
+        seen in proptest::option::of(origin()),
+        found in proptest::option::of(origin()),
+        event in prop_oneof![
+            Just(Event::ContinueRequested),
+            Just(Event::SkipRequested),
+            Just(Event::AbortRequested),
+        ],
+    ) {
+        let mut on_disk = disk(rebasing(seen.clone(), RebasePause::Other), LockState::HeldByOther);
+        let (state, _) = step(opened(on_disk.clone()), event);
+        on_disk.phase = rebasing(found.clone(), RebasePause::Other);
+        on_disk.lock = LockState::Free;
+        let (after, commands) = reread(state, on_disk);
+        if seen == found {
+            prop_assert!(run_git(&commands).is_some(), "{commands:?}");
+        } else {
+            prop_assert!(commands.iter().all(|command| !command.is_write()), "{commands:?}");
+            prop_assert!(matches!(
+                refused(&after),
+                Some((_, Refusal::Conflict(ConflictRefusal::PhaseChanged)))
+            ));
+        }
+    }
+
+    /// `R22`: Continue is held back exactly when something is staged at a
+    /// stop with no commit waiting for it; the gate and the request agree.
+    #[test]
+    fn staged_changes_with_no_commit_waiting_hold_continue_back(
+        pause in pause(),
+        staged in any::<bool>(),
+    ) {
+        let mut on_disk = disk(rebasing(None, pause), LockState::Free);
+        on_disk.status = StatusSnapshot::from_entries([StatusEntry {
+            path: path_named("a.txt"),
+            staged: staged.then_some(FileChange::Modified),
+            unstaged: (!staged).then_some(FileChange::Modified),
+        }]);
+        let held = staged && pause == RebasePause::NoCommit;
+        let gate = continue_gate(&on_disk);
+        let (after, commands) = step(opened(on_disk), Event::ContinueRequested);
+        if held {
+            prop_assert_eq!(gate, ContinueGate::StagedChanges);
+            prop_assert!(commands.iter().all(|command| !command.is_write()), "{commands:?}");
+            prop_assert_eq!(
+                refused(&after),
+                Some((Action::Continue, Refusal::Conflict(ConflictRefusal::StagedChanges)))
+            );
+        } else {
+            prop_assert_eq!(gate, ContinueGate::Ready);
+            prop_assert!(run_git(&commands).is_some(), "{commands:?}");
+        }
+    }
 }
 
 /// An interactive rebase draft opened on a clean repo, then an outside merge.

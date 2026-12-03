@@ -17,9 +17,10 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use invoke_core::{
-    Action, BranchName, Command, ConflictKind, ConflictRefusal, Conflicts, ErrorClass, Event,
-    FileState, Irreversible, Notice, Oid, OpOutcome, Operation, Phase, PullMode, Refusal,
-    RemoteBranch, RepoId, RepoPath, RepoState, ResolveChoice, StageContent, open, step,
+    Action, BranchName, Command, ConflictKind, ConflictRefusal, Conflicts, ContinueGate,
+    ErrorClass, Event, Expect, FileState, GitArgs, Irreversible, Notice, Oid, OpId, OpOutcome,
+    Operation, Phase, PullMode, RebaseAction, RebasePause, RebasePlan, Refusal, RemoteBranch,
+    RepoId, RepoPath, RepoState, ResolveChoice, StageContent, continue_gate, open, step,
 };
 use shell::precondition::RepoPaths;
 use shell::undo::Snapshotted;
@@ -181,7 +182,10 @@ impl Fx {
         files.sort();
         Picture {
             refs: self.git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
-            head: self.git(&["symbolic-ref", "-q", "--short", "HEAD"]),
+            // The commit as well: a stopped rebase has a detached `HEAD`.
+            head: self.git(&["rev-parse", "--symbolic-full-name", "HEAD"])
+                + " "
+                + &self.git(&["rev-parse", "HEAD"]),
             index: self.git(&["ls-files", "-s"]),
             status: self.git(&["status", "--porcelain"]),
             files,
@@ -354,6 +358,14 @@ impl App {
             .filter(|file| file.state == FileState::Resolved)
             .map(|file| file.path.0.clone())
             .collect()
+    }
+}
+
+/// The step and total of the paused rebase.
+fn rebase_step(app: &App) -> (u32, u32) {
+    match app.phase().operation() {
+        Some(Operation::Rebase { step, total, .. }) => (step, total),
+        other => panic!("not rebasing: {other:?}"),
     }
 }
 
@@ -722,10 +734,7 @@ fn rebase_advances_step_by_step_with_continue_and_skip() {
     let main_before = fx.rev("main");
     let mut app = fx.app();
 
-    assert_eq!(
-        *app.phase().operation().as_ref().unwrap(),
-        Operation::Rebase { step: 1, total: 3 }
-    );
+    assert_eq!(rebase_step(&app), (1, 3));
     assert_eq!(app.unresolved(), ["a.txt"]);
     assert_eq!(
         app.continue_(),
@@ -744,10 +753,7 @@ fn rebase_advances_step_by_step_with_continue_and_skip() {
         matches!(outcome, Outcome::Failed(ErrorClass::Expected, _)),
         "{outcome:?}"
     );
-    assert_eq!(
-        *app.phase().operation().as_ref().unwrap(),
-        Operation::Rebase { step: 2, total: 3 }
-    );
+    assert_eq!(rebase_step(&app), (2, 3));
     // The new conflict is a new list: step 1's file is not carried over as
     // Resolved while it is Unresolved again.
     assert_eq!(app.unresolved(), ["a.txt"]);
@@ -760,10 +766,7 @@ fn rebase_advances_step_by_step_with_continue_and_skip() {
         matches!(outcome, Outcome::Failed(ErrorClass::Expected, _)),
         "{outcome:?}"
     );
-    assert_eq!(
-        *app.phase().operation().as_ref().unwrap(),
-        Operation::Rebase { step: 3, total: 3 }
-    );
+    assert_eq!(rebase_step(&app), (3, 3));
     assert_eq!(app.unresolved(), ["a.txt"]);
 
     // Step 3: take the replayed commit's side, then finish.
@@ -805,10 +808,7 @@ fn aborting_a_rebase_restores_the_branch_head_and_index_exactly() {
         Outcome::Succeeded
     );
     let _ = app.continue_();
-    assert_eq!(
-        *app.phase().operation().as_ref().unwrap(),
-        Operation::Rebase { step: 2, total: 3 }
-    );
+    assert_eq!(rebase_step(&app), (2, 3));
 
     // Abort is allowed whatever the files say.
     assert_eq!(app.request(Event::AbortRequested), Outcome::Succeeded);
@@ -832,10 +832,7 @@ fn a_skip_meant_for_one_step_is_not_applied_to_the_next() {
     fs::remove_file(fx.git_dir().join("index.lock")).unwrap();
     app.refresh();
     // The first skip ran (step 2 now) and the second was turned down.
-    assert_eq!(
-        *app.phase().operation().as_ref().unwrap(),
-        Operation::Rebase { step: 2, total: 3 }
-    );
+    assert_eq!(rebase_step(&app), (2, 3));
     assert_eq!(
         app.state.notice,
         Some(Notice::Refused {
@@ -862,10 +859,7 @@ fn an_empty_resolution_drops_the_commit_and_moves_on() {
         matches!(outcome, Outcome::Failed(ErrorClass::Expected, _)),
         "{outcome:?}"
     );
-    assert_eq!(
-        *app.phase().operation().as_ref().unwrap(),
-        Operation::Rebase { step: 2, total: 3 }
-    );
+    assert_eq!(rebase_step(&app), (2, 3));
     assert_eq!(fx.git(&["rev-list", "--count", "main..HEAD"]), "0");
 }
 
@@ -1529,4 +1523,212 @@ fn conflicts_helper_sanity() {
     );
     assert_eq!(list.files().len(), 2);
     assert_eq!(list.unresolved_count(), 2);
+}
+
+// --- P17: `R05`, `R21`, `R22` ----------------------------------------------
+
+impl Fx {
+    /// `a` and `b` each add two commits that conflict with `main` at their
+    /// first one. `a` is checked out and its rebase has stopped at step 1/2.
+    fn two_rebasable_branches(&self) {
+        self.commit("f.txt", "base\n", "base");
+        for branch in ["a", "b"] {
+            self.git(&["switch", "-q", "-c", branch, "main"]);
+            self.commit("f.txt", &format!("{branch}\n"), &format!("{branch}1"));
+            self.commit(&format!("{branch}.txt"), "more\n", &format!("{branch}2"));
+        }
+        self.git(&["switch", "-q", "main"]);
+        self.commit("f.txt", "main\n", "main");
+        self.git(&["switch", "-q", "a"]);
+        self.git_stops(&["rebase", "main"]);
+    }
+
+    /// Another tool gives up `a`'s rebase and starts `b`'s, which stops at
+    /// the same step.
+    fn swap_the_rebase_to_b(&self) {
+        self.git(&["rebase", "--abort"]);
+        self.git(&["switch", "-q", "b"]);
+        self.git_stops(&["rebase", "main"]);
+    }
+}
+
+/// `R05` (F1 `B-R1`): a Skip clicked on `a`'s rebase while a read is pending
+/// must not drop a commit from `b`'s.
+#[test]
+fn a_queued_control_does_not_land_on_another_branchs_rebase() {
+    for event in [Event::SkipRequested, Event::AbortRequested] {
+        let fx = Fx::new();
+        fx.two_rebasable_branches();
+        let mut app = fx.app();
+        let (state, held) = step(app.state.clone(), Event::RefreshRequested);
+        app.state = state;
+        app.deliver(Event::NoticeDismissed);
+        app.deliver(event.clone());
+        fx.swap_the_rebase_to_b();
+        let before = fx.picture();
+        for command in held {
+            app.exec(command);
+        }
+        assert!(
+            matches!(
+                app.state.notice,
+                Some(Notice::Refused {
+                    reason: Refusal::Conflict(ConflictRefusal::PhaseChanged),
+                    ..
+                })
+            ),
+            "{event:?}: {:?}",
+            app.state.notice
+        );
+        assert_eq!(fx.picture(), before, "{event:?}");
+        assert!(fx.git_dir().join("rebase-merge").is_dir());
+    }
+}
+
+/// `R05`: the shell compares the origin the user saw with the one on disk,
+/// for both rebase backends, when the swap happens after the core decided.
+#[test]
+fn the_shell_refuses_a_control_for_another_origin() {
+    for backend in ["--merge", "--apply"] {
+        let fx = Fx::new();
+        fx.two_rebasable_branches();
+        fx.git(&["rebase", "--abort"]);
+        fx.git_stops(&["rebase", backend, "main"]);
+        let app = fx.app();
+        let seen = app.phase().operation().unwrap();
+        assert!(
+            matches!(&seen, Operation::Rebase { origin: Some(origin), .. }
+                if origin.branch == Some(BranchName("a".into()))
+                    && origin.tip.as_hex() == fx.rev("a")),
+            "{backend}: {seen:?}"
+        );
+        fx.git(&["rebase", "--abort"]);
+        fx.git(&["switch", "-q", "b"]);
+        fx.git_stops(&["rebase", backend, "main"]);
+        let mut app2 = fx.app();
+        let disk = app2.state.fresh_disk().unwrap().clone();
+        let before = fx.picture();
+        let (sender, events) = mpsc::channel();
+        app2.runner.run(
+            OpId(99),
+            GitArgs::Skip { operation: seen },
+            Expect {
+                head: disk.head,
+                index: disk.index,
+            },
+            sender,
+        );
+        let outcome = events
+            .iter()
+            .find_map(|event| match event {
+                Event::OpFinished(_, outcome) => Some(outcome),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            matches!(&outcome, OpOutcome::Failed(failure)
+                if failure.class == ErrorClass::PreconditionChanged
+                    && failure.details.contains("origin changed")),
+            "{backend}: {outcome:?}"
+        );
+        assert_eq!(fx.picture(), before, "{backend}");
+        // The same control for what is really paused still runs.
+        assert_eq!(app2.request(Event::SkipRequested), Outcome::Succeeded);
+    }
+}
+
+/// `R21` (F1 `B-R2`): the conflict view's Abort aborts the merge even with a
+/// rebase draft open.
+#[test]
+fn an_open_rebase_draft_does_not_swallow_an_abort() {
+    let fx = Fx::new();
+    fx.commit("a.txt", "base\n", "base");
+    fx.git(&["switch", "-q", "-c", "topic"]);
+    fx.commit("a.txt", "topic\n", "topic");
+    fx.git(&["switch", "-q", "main"]);
+    fx.commit("a.txt", "main\n", "main");
+    let mut app = fx.app();
+    let plan = RebasePlan::new(
+        Oid::from_hex(&fx.rev("main~1")).unwrap(),
+        vec![(Oid::from_hex(&fx.rev("main")).unwrap(), RebaseAction::Pick)],
+    )
+    .unwrap();
+    app.deliver(Event::RebasePlanEdited(plan));
+    let before = fx.picture();
+    fx.git_stops(&["merge", "--no-edit", "topic"]);
+    app.refresh();
+
+    assert_eq!(app.request(Event::AbortRequested), Outcome::Succeeded);
+    assert!(!fx.git_dir().join("MERGE_HEAD").exists());
+    assert_eq!(fx.picture(), before);
+}
+
+/// `R22`: at a stop with no commit waiting, git refuses to continue over
+/// staged changes, so the app does not offer it.
+#[test]
+fn continue_is_not_offered_over_staged_changes_git_would_refuse() {
+    let fx = Fx::new();
+    fx.commit("base.txt", "base\n", "base");
+    fx.git(&["switch", "-q", "-c", "topic"]);
+    fx.commit("a.txt", "a\n", "a");
+    fx.commit("b.txt", "b\n", "b");
+    // Fails the first time only, so the rebase can be seen through.
+    let once = "test -e .git/stopped || { touch .git/stopped; false; }";
+    fx.git_stops(&["rebase", "--force-rebase", "--exec", once, "main"]);
+    let mut app = fx.app();
+    assert!(matches!(
+        app.phase(),
+        Phase::Rebasing {
+            pause: RebasePause::NoCommit,
+            ..
+        }
+    ));
+    assert_eq!(
+        continue_gate(app.state.fresh_disk().unwrap()),
+        ContinueGate::Ready
+    );
+
+    fx.write("a.txt", "changed\n");
+    fx.git(&["add", "a.txt"]);
+    app.refresh();
+    assert_eq!(
+        continue_gate(app.state.fresh_disk().unwrap()),
+        ContinueGate::StagedChanges
+    );
+    let before = fx.picture();
+    assert_eq!(app.continue_(), refused(ConflictRefusal::StagedChanges));
+    assert_eq!(fx.picture(), before);
+    // The witness: git itself refuses this.
+    fx.git_stops(&["rebase", "--continue"]);
+
+    fx.git(&["reset", "-q", "--hard"]);
+    app.refresh();
+    assert_eq!(app.continue_(), Outcome::Succeeded);
+}
+
+/// `R22`, the other side: a stop that has its commit waiting (here a
+/// resolved conflict) continues with staged changes, even without the
+/// index's resolve-undo record.
+#[test]
+fn staged_changes_with_a_commit_waiting_still_continue() {
+    let fx = Fx::new();
+    fx.two_rebasable_branches();
+    fx.write("f.txt", "resolved\n");
+    fx.git(&["add", "f.txt"]);
+    let tree = fx.git(&["write-tree"]);
+    fx.git(&["read-tree", &tree]);
+    let mut app = fx.app();
+    assert!(matches!(
+        app.phase(),
+        Phase::Rebasing {
+            pause: RebasePause::Other,
+            ..
+        }
+    ));
+    assert_eq!(
+        continue_gate(app.state.fresh_disk().unwrap()),
+        ContinueGate::Ready
+    );
+    assert_eq!(app.continue_(), Outcome::Succeeded);
+    assert_eq!(*app.phase(), Phase::Clean);
 }

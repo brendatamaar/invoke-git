@@ -31,6 +31,9 @@ pub struct RebaseFiles {
     pub step: Option<String>,
     pub total: Option<String>,
     pub edit: bool,
+    /// `message` exists: git has a commit waiting for what is staged. Read
+    /// for `rebase-merge/` only.
+    pub message: bool,
     pub origin: Option<crate::RebaseOrigin>,
 }
 
@@ -120,7 +123,7 @@ pub fn detect_phase(markers: &Markers, conflicts: Conflicts) -> Phase {
         .as_deref()
         .and_then(parse_sequencer_todo);
     if let Some(files) = &markers.rebase_merge {
-        return rebasing(files, conflicts);
+        return rebasing(files, conflicts, !files.message);
     }
     if let Some(dir) = &markers.rebase_apply {
         if dir.applying {
@@ -130,7 +133,7 @@ pub fn detect_phase(markers: &Markers, conflicts: Conflicts) -> Phase {
                 conflicts,
             };
         }
-        return rebasing(&dir.files, conflicts);
+        return rebasing(&dir.files, conflicts, false);
     }
     if markers.merge_head {
         return Phase::Merging { conflicts };
@@ -165,7 +168,7 @@ fn counter(text: Option<&str>) -> u32 {
     text.and_then(parse_counter).unwrap_or(0)
 }
 
-fn rebasing(files: &RebaseFiles, conflicts: Conflicts) -> Phase {
+fn rebasing(files: &RebaseFiles, conflicts: Conflicts, no_commit: bool) -> Phase {
     Phase::Rebasing {
         step: counter(files.step.as_deref()),
         total: counter(files.total.as_deref()),
@@ -173,6 +176,8 @@ fn rebasing(files: &RebaseFiles, conflicts: Conflicts) -> Phase {
             crate::RebasePause::Conflict
         } else if files.edit {
             crate::RebasePause::Edit
+        } else if no_commit {
+            crate::RebasePause::NoCommit
         } else if !conflicts.files().is_empty() {
             crate::RebasePause::Conflict
         } else {
@@ -191,12 +196,15 @@ mod tests {
 
     fn files() -> impl Strategy<Value = RebaseFiles> {
         let text = proptest::option::of("\\PC{0,6}");
-        (text.clone(), text, any::<bool>()).prop_map(|(step, total, edit)| RebaseFiles {
-            step,
-            total,
-            edit,
-            origin: None,
-        })
+        (text.clone(), text, any::<bool>(), any::<bool>()).prop_map(
+            |(step, total, edit, message)| RebaseFiles {
+                step,
+                total,
+                edit,
+                message,
+                origin: None,
+            },
+        )
     }
 
     /// One command line of a todo, as git or a user may write it.
@@ -539,6 +547,7 @@ mod tests {
             let files = RebaseFiles {
                 step: Some(format!("{step}\n")),
                 total: Some(format!("{total}\n")),
+                message: true,
                 ..RebaseFiles::default()
             };
             let markers = if use_apply {
@@ -593,6 +602,30 @@ mod tests {
         }
     }
 
+    proptest! {
+        /// `R22`: "no commit waiting" is the merge backend without its
+        /// `message` file, once nothing is unresolved and it is no edit stop.
+        #[test]
+        fn no_commit_is_a_merge_backend_stop_without_a_message(
+            files in files(),
+            merge in any::<bool>(),
+        ) {
+            let expected = merge && !files.message && !files.edit;
+            let markers = if merge {
+                Markers { rebase_merge: Some(files), ..Markers::default() }
+            } else {
+                Markers {
+                    rebase_apply: Some(ApplyDir { files, applying: false }),
+                    ..Markers::default()
+                }
+            };
+            let Phase::Rebasing { pause, .. } = detect_phase(&markers, Conflicts::default()) else {
+                panic!("not rebasing");
+            };
+            prop_assert_eq!(pause == crate::RebasePause::NoCommit, expected);
+        }
+    }
+
     #[test]
     fn missing_counters_read_as_zero() {
         let markers = Markers {
@@ -605,7 +638,7 @@ mod tests {
                 step: 0,
                 total: 0,
                 conflicts: Conflicts::default(),
-                pause: Default::default(),
+                pause: crate::RebasePause::NoCommit,
                 origin: None
             }
         );

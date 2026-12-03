@@ -95,11 +95,14 @@ pub fn paused_heading(step: u32, total: u32, pause: RebasePause, branch: &str) -
         RebasePause::Conflict => {
             format!("Rebasing {branch}: conflict at step {step} of {total}")
         }
-        RebasePause::Other => {
+        RebasePause::NoCommit | RebasePause::Other => {
             format!("Rebasing {branch}: paused at step {step} of {total}")
         }
     }
 }
+
+/// Shown instead of the usual instruction when git would refuse to continue.
+const STAGED_BLOCKS_CONTINUE: &str = "Git cannot continue: changes are staged and this stop has no commit to put them in. Commit or stash them in a terminal, skip (which discards them), or abort.";
 
 /// Secondary instruction text for a paused rebase banner.
 pub fn paused_detail(pause: RebasePause, unresolved: usize) -> String {
@@ -113,7 +116,7 @@ pub fn paused_detail(pause: RebasePause, unresolved: usize) -> String {
         RebasePause::Edit => {
             "Edit or amend the commit in Changes if needed, then continue the rebase.".into()
         }
-        RebasePause::Conflict | RebasePause::Other => {
+        RebasePause::Conflict | RebasePause::NoCommit | RebasePause::Other => {
             "Continue to apply the next commit, skip this commit, or abort to restore the branch."
                 .into()
         }
@@ -313,11 +316,13 @@ impl Render for RebaseView {
             let branch = origin_label(disk);
             let unresolved = conflicts.unresolved_count();
             let heading = paused_heading(*step, *total, *pause, &branch);
-            let detail = paused_detail(*pause, unresolved);
-            let ready = matches!(
-                invoke_core::continue_gate(&disk.phase),
-                invoke_core::ContinueGate::Ready
-            );
+            let gate = invoke_core::continue_gate(disk);
+            let detail = if gate == invoke_core::ContinueGate::StagedChanges {
+                STAGED_BLOCKS_CONTINUE.into()
+            } else {
+                paused_detail(*pause, unresolved)
+            };
+            let ready = gate == invoke_core::ContinueGate::Ready;
 
             let mut actions = div().flex().flex_wrap().items_center().gap(px(SPACE_2));
             if self.confirm_abort {
@@ -477,7 +482,7 @@ impl Render for RebaseView {
                                         .child(match pause {
                                             RebasePause::Edit => "Git paused at this commit because its action is edit. Open Changes to modify files and amend the commit, then click Continue rebase.",
                                             RebasePause::Conflict => "This commit has merge conflicts. Open Conflicts to resolve each file, then continue or skip the commit.",
-                                            RebasePause::Other => "Git paused the rebase. Continue when ready, skip this commit, or abort to put the branch back as it was.",
+                                            RebasePause::NoCommit | RebasePause::Other => "Git paused the rebase. Continue when ready, skip this commit, or abort to put the branch back as it was.",
                                         }),
                                 ),
                         ),
