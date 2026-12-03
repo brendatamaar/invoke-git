@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0b42ed9bfec6e6042007aa5e93cf3ff1650211d15e5ec1960b82ab2f223f3fd3 # shrinks to event = CommitRequested { message: "m", amend: false }

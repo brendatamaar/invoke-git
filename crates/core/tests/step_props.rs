@@ -341,6 +341,21 @@ proptest! {
         run(events, |_, _, _, _| Ok(()))?;
     }
 
+    /// R10: the shell is given the same answer on killing a run as the core
+    /// gave for the request.
+    #[test]
+    fn request_and_run_agree_on_killing(events in vec(event(), 0..60)) {
+        run(events, |_, _, after, commands| {
+            for command in commands {
+                if let Command::RunGit { args, .. } = command {
+                    let request = &after.ops.running.as_ref().unwrap().request;
+                    prop_assert_eq!(args.may_kill(), request.may_kill(), "{:?}", request);
+                }
+            }
+            Ok(())
+        })?;
+    }
+
     /// Law 11 (core half): a disk change never patches the snapshot; it only
     /// asks for a read, and the snapshot is no longer fresh until it lands.
     #[test]

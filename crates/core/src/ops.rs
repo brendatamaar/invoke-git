@@ -171,6 +171,64 @@ pub enum WriteRequest {
 }
 
 impl WriteRequest {
+    /// R10 (law 13): whether a running write may be killed. Never one that
+    /// changes local state in more than one step: a kill between two steps
+    /// leaves the repo half written, or in a state git cannot continue.
+    /// Such a write is left to finish.
+    pub fn may_kill(&self) -> bool {
+        match self {
+            // One ref, index or config write, or only the network and what
+            // is not yet referenced.
+            WriteRequest::Commit { .. }
+            | WriteRequest::Undo
+            | WriteRequest::Stage(_)
+            | WriteRequest::Unstage(_)
+            | WriteRequest::CreateBranch { switch: false, .. }
+            | WriteRequest::CreateTag { .. }
+            | WriteRequest::DeleteTag { .. }
+            | WriteRequest::PushTag { .. }
+            | WriteRequest::DeleteRemoteTag { .. }
+            | WriteRequest::Fetch { .. }
+            | WriteRequest::Push { .. }
+            | WriteRequest::SetUpstream { .. }
+            // P10 and P9 made these cancellable on purpose (long network or
+            // checkout work); see the P16 handoff notes.
+            | WriteRequest::WorktreeAdd { .. }
+            | WriteRequest::WorktreeRemove { .. }
+            | WriteRequest::Submodule { .. }
+            | WriteRequest::LfsPull { .. }
+            // The runner defers the cancel itself once it starts switching.
+            | WriteRequest::CheckoutPr { .. } => true,
+            // `git pull` merges or replays after it fetched.
+            WriteRequest::Pull { .. }
+            // Checkout writes the worktree and index before it moves `HEAD`;
+            // rename and delete write refs and then config.
+            | WriteRequest::CreateBranch { switch: true, .. }
+            | WriteRequest::SwitchBranch { .. }
+            | WriteRequest::RenameBranch { .. }
+            | WriteRequest::DeleteBranch { .. }
+            // `git reset --mixed` moves the ref and then writes the index.
+            | WriteRequest::Reset { .. }
+            // A discard is one patch run plus the records around it.
+            | WriteRequest::Discard(_)
+            | WriteRequest::File(_)
+            | WriteRequest::Files(_)
+            // `git stash` saves the stash, then resets the worktree.
+            | WriteRequest::StashSave { .. }
+            | WriteRequest::StashApply { .. }
+            | WriteRequest::StashPop { .. }
+            | WriteRequest::StashDrop { .. }
+            // The conflict flow: git stops between two states of its own.
+            | WriteRequest::ResolveFile { .. }
+            | WriteRequest::Continue { .. }
+            | WriteRequest::Skip { .. }
+            | WriteRequest::Abort { .. }
+            | WriteRequest::CherryPick { .. }
+            | WriteRequest::Revert { .. }
+            | WriteRequest::InteractiveRebase { .. } => false,
+        }
+    }
+
     /// Writes that take an undo point before they run. Fetch moves only
     /// remote-tracking refs and set-upstream only config: nothing an undo
     /// could restore (task 17). Task 23: only Continue leaves a marker.
@@ -416,6 +474,50 @@ pub enum GitArgs {
 }
 
 impl GitArgs {
+    /// R10: [`WriteRequest::may_kill`] for the run itself; the shell never
+    /// kills one that answers `false`.
+    pub fn may_kill(&self) -> bool {
+        match self {
+            GitArgs::Commit { .. }
+            | GitArgs::CreateBranch { switch: false, .. }
+            | GitArgs::CreateTag { .. }
+            | GitArgs::DeleteTag { .. }
+            | GitArgs::PushTag { .. }
+            | GitArgs::DeleteRemoteTag { .. }
+            | GitArgs::Fetch { .. }
+            | GitArgs::Push { .. }
+            | GitArgs::SetUpstream { .. }
+            | GitArgs::WorktreeAdd { .. }
+            | GitArgs::WorktreeRemove { .. }
+            | GitArgs::Submodule { .. }
+            | GitArgs::LfsPull { .. }
+            | GitArgs::CheckoutPr { .. } => true,
+            GitArgs::Pull { .. }
+            | GitArgs::CreateBranch { switch: true, .. }
+            | GitArgs::SwitchBranch { .. }
+            | GitArgs::RenameBranch { .. }
+            | GitArgs::DeleteBranch { .. }
+            | GitArgs::Reset { .. }
+            | GitArgs::AddPaths(_)
+            | GitArgs::RestoreStagedPaths(_)
+            | GitArgs::DiscardPath { .. }
+            | GitArgs::StashSave { .. }
+            | GitArgs::StashApply { .. }
+            | GitArgs::StashPop { .. }
+            | GitArgs::StashDrop { .. }
+            | GitArgs::ResolveTakeSide { .. }
+            | GitArgs::ResolveRemove { .. }
+            | GitArgs::ResolveStage { .. }
+            | GitArgs::Continue { .. }
+            | GitArgs::Skip { .. }
+            | GitArgs::Abort { .. }
+            | GitArgs::CherryPick { .. }
+            | GitArgs::Revert { .. }
+            | GitArgs::InteractiveRebase(_)
+            | GitArgs::GuardedRebase { .. } => false,
+        }
+    }
+
     /// The stash entry this run expects to find, as (position, commit id).
     pub fn stash_target(&self) -> Option<(usize, &Oid)> {
         match self {
