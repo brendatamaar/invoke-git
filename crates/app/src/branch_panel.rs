@@ -267,7 +267,17 @@ impl BranchPanel {
 
     fn deliver(&self, event: Event, cx: &mut Context<Self>) {
         self.session.update(cx, |session, cx| {
-            session.deliver(Event::NoticeDismissed, cx);
+            // P20 (F1 C3): never wipe a lasting ReadFailed notice when a
+            // branch action is sent while reads are still failing.
+            if !matches!(
+                session.state.reads.freshness,
+                invoke_core::Freshness::Failed { .. }
+            ) && !matches!(
+                session.state.notice,
+                Some(invoke_core::Notice::ReadFailed { .. })
+            ) {
+                session.deliver(Event::NoticeDismissed, cx);
+            }
             session.deliver(event, cx)
         });
     }

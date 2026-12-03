@@ -590,6 +590,11 @@ fn apply_read(state: &mut RepoState, read: ReadId, disk: DiskState, commands: &m
     };
     if read >= latest {
         state.reads.freshness = Freshness::Fresh;
+        // P20 (F1 C1, R23): a recovered newest read clears any ReadFailed
+        // notice so a transient read error never leaves a permanent banner.
+        if matches!(state.notice, Some(Notice::ReadFailed { .. })) {
+            state.notice = None;
+        }
         settle_rebase(state, commands);
         settle_undo(state, commands);
     }

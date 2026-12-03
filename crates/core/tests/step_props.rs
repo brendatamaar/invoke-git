@@ -1328,3 +1328,82 @@ fn a_leftover_lock_is_removed_on_request_and_nothing_else_is() {
     let (_, commands) = step(queued, Event::RemoveStaleLockRequested);
     assert!(commands.is_empty());
 }
+
+/// P20 regression (F1 C1, R23): a recovered newest read clears
+/// `Notice::ReadFailed`, while keeping unrelated refusal notices and keeping
+/// `ReadFailed` visible while a retry read is still pending.
+#[test]
+fn read_failed_notice_clears_on_recovery_and_survives_pending_retry() {
+    let disk = read_disk(&[], Phase::Clean, 'a');
+    let state = opened(disk.clone());
+
+    // Start a read and fail it.
+    let (state, commands) = step(state, Event::RefreshRequested);
+    let Command::ReadState { read: failed, .. } = commands[0] else {
+        panic!("{commands:?}");
+    };
+    let (state, _) = step(
+        state,
+        Event::ReadFailed {
+            read: failed,
+            failure: Failure {
+                class: ErrorClass::Environment,
+                details: "transient lock".into(),
+            },
+        },
+    );
+    assert!(matches!(state.reads.freshness, Freshness::Failed { .. }));
+    assert!(matches!(state.notice, Some(Notice::ReadFailed { .. })));
+
+    // Watcher triggers a retry read (Pending): ReadFailed notice stays until
+    // the retry actually succeeds.
+    let (state, commands) = step(
+        state,
+        Event::DiskChanged(ChangeSet([Area::Index].into_iter().collect())),
+    );
+    let Command::ReadState { read: retry, .. } = commands[0] else {
+        panic!("{commands:?}");
+    };
+    assert!(matches!(state.reads.freshness, Freshness::Pending { .. }));
+    assert!(matches!(state.notice, Some(Notice::ReadFailed { .. })));
+
+    // Retry succeeds -> Fresh and ReadFailed notice is cleared.
+    let (state, _) = step(
+        state,
+        Event::StateRead {
+            read: retry,
+            disk: disk.clone(),
+        },
+    );
+    assert_eq!(state.reads.freshness, Freshness::Fresh);
+    assert_eq!(state.notice, None);
+
+    // An unrelated refusal notice is NOT cleared by a subsequent fresh read.
+    let (state, _) = step(state, push(true, false));
+    assert!(matches!(state.notice, Some(Notice::Refused { .. })));
+    let (state, commands) = step(state, Event::RefreshRequested);
+    let Command::ReadState { read: next, .. } = commands[0] else {
+        panic!("{commands:?}");
+    };
+    let (state, _) = step(state, Event::StateRead { read: next, disk });
+    assert_eq!(state.reads.freshness, Freshness::Fresh);
+    assert!(matches!(state.notice, Some(Notice::Refused { .. })));
+}
+
+proptest! {
+    /// P20 (F1 C1, R23): whenever reads are fresh, `Notice::ReadFailed` is
+    /// never left behind in `state.notice`.
+    #[test]
+    fn fresh_state_never_keeps_read_failed_notice(events in vec(event(), 0..80)) {
+        run(events, |_, _, after, _| {
+            if after.reads.freshness == Freshness::Fresh {
+                prop_assert!(
+                    !matches!(after.notice, Some(Notice::ReadFailed { .. })),
+                    "ReadFailed survived recovery: {:?}",
+                    after.notice
+                );
+            }
+            Ok(())
+        })?;
+    }
+}

@@ -153,6 +153,10 @@ pub struct RepoView {
     /// Reads failing, once it has lasted: one read can land while another
     /// process rewrites a file and fail; the next one fixes it.
     read_failed: Linger,
+    /// Last `Notice::ReadFailed` while reads stay failing, kept separate from
+    /// `stuck` so an unread refusal never hides a lasting read failure (P20 C3).
+    read_failed_notice: Option<Notice>,
+    read_failed_details: bool,
     /// The running network operation and what to say when it succeeds.
     finishing_op: Option<(OpId, String)>,
     tab_visible: bool,
@@ -642,6 +646,8 @@ impl RepoView {
             stuck: None,
             seen_notice: None,
             read_failed: Linger::default(),
+            read_failed_notice: None,
+            read_failed_details: false,
             finishing_op: None,
             tab_visible: false,
             history,
@@ -832,11 +838,24 @@ impl RepoView {
                 finished,
             )
         };
-        let failing = {
+        let (is_fresh, new_read_failed, failing) = {
             let state = &self.session.read(cx).state;
-            matches!(state.reads.freshness, invoke_core::Freshness::Failed { .. })
-                || matches!(state.notice, Some(Notice::ReadFailed { .. }))
+            let is_fresh = matches!(state.reads.freshness, invoke_core::Freshness::Fresh);
+            let new_read_failed = match &state.notice {
+                Some(notice @ Notice::ReadFailed { .. }) => Some(notice.clone()),
+                _ => None,
+            };
+            let failing = !is_fresh
+                && (matches!(state.reads.freshness, invoke_core::Freshness::Failed { .. })
+                    || new_read_failed.is_some());
+            (is_fresh, new_read_failed, failing)
         };
+        if is_fresh {
+            self.read_failed_notice = None;
+            self.read_failed_details = false;
+        } else if let Some(notice) = new_read_failed {
+            self.read_failed_notice = Some(notice);
+        }
         let mut read_failed = std::mem::take(&mut self.read_failed);
         read_failed.set(failing, |view: &mut Self| &mut view.read_failed, cx);
         self.read_failed = read_failed;
@@ -1274,11 +1293,18 @@ impl RepoView {
         self.deliver(Event::UndoRequested, cx);
     }
 
-    /// Puts up the success banner and starts its clock.
+    /// Puts up the success banner and starts its clock. Replacing a banner
+    /// that is already under the pointer keeps it hovered until the pointer
+    /// leaves (P20 C4).
     fn show_success(&mut self, success: Success, cx: &mut Context<Self>) {
+        let keep_hover = self.success.is_some() && self.success_hovered;
         self.success = Some(success);
-        self.success_hovered = false;
-        self.arm_success_timer(cx);
+        self.success_hovered = keep_hover;
+        if keep_hover {
+            self.success_timer = None;
+        } else {
+            self.arm_success_timer(cx);
+        }
         cx.notify();
     }
 
@@ -1313,14 +1339,37 @@ impl RepoView {
         }
     }
 
-    fn dismiss(&mut self, cx: &mut Context<Self>) {
+    /// Dismisses the stuck error/refusal banner only; never touches the
+    /// success banner or an active lasting read failure (P20 C2, C3).
+    fn dismiss_stuck(&mut self, cx: &mut Context<Self>) {
         self.local_notice = None;
         self.stuck = None;
         self.notice_details = false;
-        self.clear_success();
         self.session.update(cx, |session, cx| {
-            session.deliver(Event::NoticeDismissed, cx)
+            if !matches!(session.state.notice, Some(Notice::ReadFailed { .. })) {
+                session.deliver(Event::NoticeDismissed, cx);
+            }
         });
+        cx.notify();
+    }
+
+    /// Dismisses the lasting read-failure banner only (P20 C2, C3).
+    fn dismiss_read_failed(&mut self, cx: &mut Context<Self>) {
+        self.read_failed_notice = None;
+        self.read_failed_details = false;
+        self.session.update(cx, |session, cx| {
+            if matches!(session.state.notice, Some(Notice::ReadFailed { .. })) {
+                session.deliver(Event::NoticeDismissed, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Dismisses the success banner only; never clears an unread error or
+    /// read failure (P20 C2).
+    fn dismiss_success(&mut self, cx: &mut Context<Self>) {
+        self.clear_success();
+        cx.notify();
     }
 }
 
@@ -1360,31 +1409,28 @@ impl Render for RepoView {
             .top()
             .ok()
             .map(|entry| entry.point.label.clone());
-        // An error or refusal stays until dismissed (`stuck`); a failed read
-        // is shown while it lasts. A rejected push is the sync strip's.
-        let notice = match &self.stuck {
-            Some((stuck, label)) => notice::message(stuck).map(|mut message| {
+        // A lasting read failure gets its own banner above any stuck error or
+        // refusal so neither hides the other (P20 C3). A rejected push is the
+        // sync strip's.
+        let read_failed_message = self
+            .read_failed
+            .shown()
+            .then(|| self.read_failed_notice.as_ref().and_then(notice::message))
+            .flatten();
+        let notice = self.stuck.as_ref().and_then(|(stuck, label)| {
+            notice::message(stuck).map(|mut message| {
                 if let Some(label) = label {
                     message.text = format!("{label} · {}", message.text);
                 }
                 message
-            }),
-            None => session
-                .state
-                .notice
-                .as_ref()
-                .filter(|notice| {
-                    matches!(notice, Notice::ReadFailed { .. }) && self.read_failed.shown()
-                })
-                .and_then(notice::message),
-        };
+            })
+        });
         let selected: Option<(Section, SharedString)> = self
             .selected
             .as_ref()
             .map(|(section, path)| (*section, path.0.clone().into()));
         let this = cx.entity();
         let undo = cx.entity();
-        let dismiss = cx.entity();
         let show_rebase_tab = self.page == Page::Rebase
             || self.was_rebase_edit
             || matches!(
@@ -1630,6 +1676,51 @@ impl Render for RepoView {
             banners = banners.child(Banner::new(BannerKind::Warning, text.clone()));
             any = true;
         }
+        if let Some(message) = read_failed_message {
+            let kind = match message.tone {
+                Tone::Warning => BannerKind::Warning,
+                Tone::Error => BannerKind::Error,
+            };
+            let mut banner = Banner::new(kind, message.text).action(
+                Button::new("dismiss-read-failed", "Dismiss")
+                    .ghost()
+                    .on_click(cx.listener(|view, _, _, cx| view.dismiss_read_failed(cx))),
+            );
+            if message.details.is_some() {
+                banner = banner.action(
+                    Button::new(
+                        "toggle-read-failed-output",
+                        if self.read_failed_details {
+                            "Hide Git output"
+                        } else {
+                            "Git output"
+                        },
+                    )
+                    .ghost()
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.read_failed_details = !view.read_failed_details;
+                        cx.notify();
+                    })),
+                );
+            }
+            banners = banners.child(banner);
+            if self.read_failed_details
+                && let Some(details) = message.details
+            {
+                banners = banners.child(
+                    div()
+                        .id("read-failed-git-output")
+                        .overflow_y_scroll()
+                        .max_h(px(SIDEBAR_MIN))
+                        .min_w(px(0.))
+                        .px(px(SPACE_3))
+                        .py(px(SPACE_2))
+                        .text_style(&TEXT_CODE_SMALL, cx)
+                        .child(details),
+                );
+            }
+            any = true;
+        }
         if let Some(message) = notice {
             let kind = match message.tone {
                 Tone::Warning => BannerKind::Warning,
@@ -1638,7 +1729,7 @@ impl Render for RepoView {
             let mut banner = Banner::new(kind, message.text).action(
                 Button::new("dismiss-notice", "Dismiss")
                     .ghost()
-                    .on_click(move |_, _, cx| dismiss.update(cx, |view, cx| view.dismiss(cx))),
+                    .on_click(cx.listener(|view, _, _, cx| view.dismiss_stuck(cx))),
             );
             if message.details.is_some() {
                 banner = banner.action(
@@ -1691,20 +1782,19 @@ impl Render for RepoView {
             };
             if let Some(banner) = banner {
                 // Hovering keeps it; see `hover_success`.
-                banners = banners.child(
-                    div()
-                        .id("success-banner")
-                        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                            view.hover_success(*hovered, cx)
-                        }))
-                        .child(
-                            banner.action(
-                                Button::new("success-dismiss", "Dismiss")
-                                    .ghost()
-                                    .on_click(cx.listener(|view, _, _, cx| view.dismiss(cx))),
-                            ),
-                        ),
-                );
+                banners =
+                    banners.child(
+                        div()
+                            .id("success-banner")
+                            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                                view.hover_success(*hovered, cx)
+                            }))
+                            .child(banner.action(
+                                Button::new("success-dismiss", "Dismiss").ghost().on_click(
+                                    cx.listener(|view, _, _, cx| view.dismiss_success(cx)),
+                                ),
+                            )),
+                    );
                 any = true;
             }
         }
