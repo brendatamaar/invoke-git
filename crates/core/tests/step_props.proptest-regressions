@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 457b3010b6332133f47cded38b1b4f2c0092f28b8a3bd67dbc3a4725e7a13787 # shrinks to events = [StaleLockRemoved, StateRead { read: ReadId(0), disk: DiskState { head: Branch { name: BranchName("main"), oid: Oid(0a0aa00aaa0a) }, phase: Clean, index: Absent, status: StatusSnapshot { entries: [] }, refs: RefsSnapshot { refs: {}, upstreams: {}, peeled_tags: {} }, stashes: [], lock: HeldByOther, advanced: AdvancedSnapshot { worktrees: [], submodules: [], lfs: LfsSnapshot { detected: false, files: [] } } } }, RemoveStaleLockRequested]

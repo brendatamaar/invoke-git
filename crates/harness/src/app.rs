@@ -126,6 +126,12 @@ impl App {
             }
             Command::ReplayUndo(replay) => self.deliver(self.undo.replay(&replay)),
             Command::PruneUndo(ops) => self.undo.prune(&ops),
+            // As the app does: remove the lock, then report the removal over
+            // whatever it found (P15a).
+            Command::RemoveStaleLock => {
+                let _ = shell::remove_index_lock(&self.repo.paths);
+                self.deliver(Event::StaleLockRemoved);
+            }
             other => panic!("the harness does not drive {other:?}"),
         }
     }

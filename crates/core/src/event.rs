@@ -143,6 +143,9 @@ pub enum Event {
     /// someone else and none of our operations is running.
     RemoveStaleLockRequested,
     // From the shell.
+    /// The removal asked for by `Command::RemoveStaleLock` is over, whatever
+    /// it found. The core reads the state again before any write starts.
+    StaleLockRemoved,
     /// The watcher saw changes (already debounced and classified).
     DiskChanged(ChangeSet),
     /// A fresh read of `.git` and status, answering `Command::ReadState`.
@@ -305,7 +308,8 @@ pub enum Command {
     PruneUndo(Vec<OpId>),
     /// Task 17: delete `index.lock` (and only it). Not a write in the sense
     /// of law 12: it exists to lift the lock that blocks writes. The shell
-    /// answers with `DiskChanged` so the state is read again.
+    /// answers with `Event::StaleLockRemoved` once the attempt is over
+    /// (whether or not a file was removed); until then no write starts.
     RemoveStaleLock,
 }
 

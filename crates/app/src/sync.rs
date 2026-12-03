@@ -10,8 +10,8 @@
 //! fetched) pulls from there, and the pull sets the upstream first.
 
 use invoke_core::{
-    BranchName, Event, Head, LockState, Phase, Progress, PullMode, RefName, RefsSnapshot,
-    RemoteBranch, RepoState, RunningOp, Snapshot, Tracking, WriteRequest,
+    BranchName, Event, Head, LockRemoval, LockState, Phase, Progress, PullMode, RefName,
+    RefsSnapshot, RemoteBranch, RepoState, RunningOp, Snapshot, Tracking, WriteRequest,
 };
 
 /// What the buttons act on, worked out from one snapshot.
@@ -203,14 +203,19 @@ impl Plan {
     }
 }
 
-/// Another process holds `index.lock` while none of our operations runs: it
-/// may be a leftover that the user can choose to remove.
+/// Another process holds `index.lock` on the fresh snapshot while none of
+/// our operations runs or waits and no removal is already out: it may be a
+/// leftover that the user can choose to remove. These are exactly the
+/// conditions the core re-checks on `RemoveStaleLockRequested` (P15a, F1
+/// `A6`; policy in `docs/DECISIONS.md` 2026-12-03), so the offer is never
+/// shown for a request the core would refuse.
 pub fn lock_to_offer(state: &RepoState) -> bool {
-    matches!(
-        &state.snapshot,
-        Snapshot::Read { disk, .. } if disk.lock == LockState::HeldByOther
-    ) && state.ops.running.is_none()
+    state
+        .fresh_disk()
+        .is_some_and(|disk| disk.lock == LockState::HeldByOther)
+        && state.ops.running.is_none()
         && state.ops.queued.is_empty()
+        && state.ops.lock_removal == LockRemoval::Idle
 }
 
 /// `origin/main`, for sentences.
@@ -810,6 +815,16 @@ mod tests {
             request: WriteRequest::Undo,
         });
         assert!(!lock_to_offer(&busy));
+        // P15a: not while an earlier removal is out, nor on a snapshot that
+        // is no longer fresh (the lock may have changed hands since).
+        let mut removing = with(LockState::HeldByOther);
+        removing.ops.lock_removal = LockRemoval::Removing;
+        assert!(!lock_to_offer(&removing));
+        let mut pending = with(LockState::HeldByOther);
+        pending.reads.freshness = invoke_core::Freshness::Pending {
+            latest: invoke_core::ReadId(2),
+        };
+        assert!(!lock_to_offer(&pending));
     }
 
     #[test]
