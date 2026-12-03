@@ -9,7 +9,7 @@ Fungsi keputusan satu langkah terbukti di Bend dan dipakai sebagai acuan di conf
 ## Tasks
 Bagian 1 (desain, hanya dokumen):
 - [x] Desain di bawah ("Desain") + entri `docs/DECISIONS.md` berstatus usulan.
-- [ ] Review silang read-only oleh keluarga model lain; temuan terverifikasi masuk desain, yang ditolak dicatat dengan alasan.
+- [x] Review silang read-only oleh keluarga model lain; temuan terverifikasi masuk desain, yang ditolak dicatat dengan alasan.
 - [ ] **Berhenti** menunggu persetujuan user.
 
 Bagian 2 (hanya setelah disetujui):
@@ -35,7 +35,7 @@ Kode produk (`specs/BRIEF.md`, "Aturan kesetiaan"): planted bug ditanam lalu dik
 
 ## Desain
 
-Status: **usulan** (menunggu review silang dan persetujuan user).
+Status: **usulan**, direvisi setelah review silang (menunggu persetujuan user).
 
 ### 0. Ringkasan
 
@@ -45,21 +45,32 @@ Tujuh fungsi keputusan (`R01`–`R06`, `R10`) ditulis sebagai reference satu lan
 
 Bentuk umum setiap reference: `decide_X(input) -> Decision`, dan law-nya: "untuk setiap input, `decide_X` memenuhi P". Law ditulis terhadap reference itu sendiri (seperti F1 area D), jadi `--verdict` menjamin reference memenuhi law; conformance menjamin Rust = reference pada input yang teramati.
 
+Prinsip fidelitas (revisi setelah review silang): **setiap pemeriksaan di kode yang bisa menolak menjadi satu fungsi Bend tersendiri**, dan urutan pemanggilannya di kode (mis. `GitRunner::execute`) menjadi fungsi komposisi `first_refusal([...])` yang meniru urutan itu persis. Keputusan aplikasi dibandingkan dengan **fungsi mana yang pertama menolak** (atau "semua menerima"), bukan hanya terima/tolak. Dengan begitu `PreconditionChanged` dari `check_refs` tidak pernah salah dibaca sebagai penolakan guard index.
+
 | ID | Reference Bend (`REF.bend`) | Meniru (Rust) | Law (`LAWS.bend`) | Law PRD |
 |---|---|---|---|---|
-| R02 | `index_id(skip, file) -> IndexId` dan lemma `index_id_injective` | `crates/shell/src/precondition.rs::index_id`, `content_digest` (P15a) | `id_eq(index_id(s, a), index_id(s, b)) -> bytes_eq(a, b)` untuk `s ∈ {checksum, skipHash}`; berkas dimodelkan sebagai seluruh byte (entri + flag + stat + ekstensi), trailer bebas tabrakan | 12, 8 (lemma) |
-| R01 | `guard(kind, expect, disk) -> Accept \| Refuse` dengan `kind ∈ {Full, IndexOnly}` | `precondition::check` (cek `index.lock` lalu `check_values`), `IndexLock::acquire` (`take` lalu `check_values`), `acquire_index`/`check_index` (tanpa `HEAD`), `IndexLock::still_holds` | `guard_sound`: `Accept -> !disk.lock ∧ (kind = Full -> disk.head = expect.head) ∧ id_eq(index_id(disk.index), expect.index)`; `guard_complete`: kondisi itu `-> Accept` (tidak ada penolakan palsu dari guard sendiri; penolakan refresh `D4` tetap sah karena byte berubah) | 12, Rule 4 |
-| R03a | `undo_plan(entry, snap) -> Replay(refs, head, index) \| Refuse(reason)` | `crates/core/src/undo.rs::plan` (+ `top`, `ref_mismatch`, `head_restore`, `current_value`, `plan_discard`, `plan_stash_store`) | `undo_overwrites_nothing`: `Replay -> ∀ r ∈ entry.refs. now(r) = after(r) ∧ head_target(snap) = entry.after_head ∧ (effect ≠ Untouched -> id_eq(snap.index, entry.after_index)) ∧ snap.phase = Clean` (stash: hanya `refs/stash`; discard: tanpa ref/index); `undo_restores_recorded`: rencana `Replay` memuat tepat ref tercatat dengan nilai `before`, kecuali `HEAD` yang dipulihkan lewat `head`; `refuse_is_named`: setiap `Refuse` membawa alasan (`NothingToUndo`, `NotUndoable`, `Changed(Ref\|Head\|Index)`, `RepoBusy`) | 8, 9 |
-| R03b | `undo_replay(replay, disk_at_run, file_now) -> Run \| Fail` | `crates/shell/src/undo.rs::replay_outcome` (`precondition::check` atas `replay.expect`, `IndexLock::acquire` untuk discard dan `Rewrites` tanpa `HEAD`, `restore_discard` membandingkan byte file dengan `-discard-after`, `tree_can_hold_the_index` untuk `RewritesTree`) | `replay_guarded`: `Run -> guard(Full, replay.expect, disk) = Accept ∧ (discard -> file_now = after_bytes) ∧ (RewritesTree -> tidak ada entri ITA/skip-worktree)` | 8 |
-| R03c | `entry_ok(entry) -> Bool` | `crates/core/src/undo.rs::UndoEntry::well_formed`, dipanggil `undo_codec::decode` | `decode_only_well_formed`: entri yang diterima `decode` memenuhi `after_refs` sejajar nama `point.refs`, `reversible = reversal.reversible()`, `RestoreBytes -> refs = [] ∧ head tetap`; dan `plan` atas entri `ok` tidak pernah melewatkan ref (`D5`) | 8 |
-| R04 | `finish_undo(pending, takes_point, report) -> Keep \| Prune \| …` dengan `report = shell_report(killed, declined, landed, success)` | `crates/core/src/step.rs::finish_undo`; `crates/shell/src/runner.rs::run_one_on` (cabang `killed`/`declined` → `landed()` → `Succeeded`/`Cancelled`) dan `run_commit` | `prune_only_unchanged`: `Prune -> ¬landed` untuk setiap kombinasi; dua langkah di kode (laporan shell, lalu `finish_undo` core) tetap dua fungsi di Bend, law-nya atas komposisinya | 8, 13 |
-| R05 | `conflict_check(expected_op, disk_phase, branch_tip_now) -> Allow \| Refuse` | `crates/core/src/conflict.rs::check_operation` (di `plan_continue`/`plan_skip`/`plan_abort`), `crates/shell/src/rebase.rs::check` (step/total, origin wajib terbaca, origin = harapan, tip branch origin untuk kontrol non-app) | `control_hits_seen_op`: `Allow -> disk_op = expected_op ∧ (rebase -> step, total, origin sama ∧ origin terbaca ∧ (¬app_run -> tip(origin.branch) = origin.tip))` | 9 |
-| R06 | `push_decide(head, phase, force, tracking) -> Refuse(reason) \| Args(lease?, refspec)` lalu `push_argv(args) -> [String]` | `crates/core/src/step.rs::request_push` (lease dari snapshot, `NoRemoteValue`), cabang `WriteRequest::Push` di `dispatch` (`still_on`, `!phase.allows_local_writes() -> RepoBusy`), `crates/shell/src/git.rs` (`invocation`, `GitArgs::Push`) | `force_only_with_lease`: `force ∧ Args -> lease = (remote_ref, tracking)` dengan `tracking` = nilai tracking ref di snapshot; `no_blind_force`: argv tidak pernah memuat `--force`, `-f`, `--force-with-lease` tanpa `:<oid>`, atau refspec ber-`+`; `no_push_while_paused`: `phase ∉ {Clean, Bisecting} -> Refuse(RepoBusy)` | 10 |
-| R10 | `may_kill(kind) -> Bool` dan `cancel_effect(kind, phase) -> SendCancel \| Ignore` | `crates/core/src/ops.rs::WriteRequest::may_kill`, `GitArgs::may_kill`, `crates/core/src/step.rs::cancel` (kecuali `AwaitingAuth`) | `non_atomic_never_killed`: `kind ∈ NonAtomic -> ¬may_kill(kind)` dengan `NonAtomic` = daftar tertutup dari `CLASSIFICATION.md` R10 (`Pull`, switch/checkout, rename/delete branch, reset, discard, stage/unstage file, stash, conflict control, cherry-pick, revert, rebase); `cancel_respects_kill`: `SendCancel -> may_kill ∨ phase = AwaitingAuth`; `request_and_args_agree`: `may_kill(request) = may_kill(args(request))` | 13 |
+| R02 | `index_id(file) -> IndexId` dan lemma `index_id_injective` | `crates/shell/src/precondition.rs::index_id`, `content_digest` (P15a) | `id_eq(index_id(a), index_id(b)) -> body_eq(a, b)` dengan `body` = byte sebelum trailer (entri + flag + stat + ekstensi); trailer bukan nol = SHA-1 `body` (bebas tabrakan), trailer nol (`skipHash`) = digest `body` yang sama, jadi kedua bentuk memberi id yang sama untuk `body` yang sama | 12, 8 (lemma) |
+| R01a | `lock_free(lock) -> Pass \| Refuse(Lock)` | `precondition::check` (`index.lock` ada → tolak) | `Pass -> ¬lock` | 12 |
+| R01b | `values(expect, found) -> Pass \| Refuse(Head \| Index)` dan `index_only(expect, found)` | `precondition::check_values` (`HEAD` dulu, lalu index), `check_index` (tanpa `HEAD`) | `Pass -> head sama ∧ id_eq(index)`; dan sebaliknya (tidak menolak palsu atas byte yang sama; refresh `D4` mengubah byte, jadi tolak-nya sah) | 12, Rule 4 |
+| R01c | `acquire(lock, expect, found)` = `take(lock)` lalu `values` | `IndexLock::acquire`, `acquire_index` (`take`: `AlreadyExists` → `PreconditionChanged`) | `Pass -> lock milik kita ∧ values Pass` | 12 |
+| R01d | `still_holds(ours, expect_index, found)` | `IndexLock::still_holds` (`ensure_ours` lalu `check_index`) | `Pass -> index.lock masih file kita ∧ id_eq(index)` (law ini justru mensyaratkan lock **ada**; terpisah dari `R01a`) | 12 |
+| R01e | `refs_ok(expected_refs, found)`, `stash_ok(index, id, found)`, `file_ok(expect_file, found_version)` | `precondition::check_refs`, `check_stash`, `crates/shell/src/discard.rs` (`file_version` vs `expect_file` dan blob `-discard`, termasuk mode dan absen vs kosong) | `Pass -> nilai = harapan` per pemeriksaan | 9, 7, Rule 4 |
+| R01 | `execute_prechecks(args, inputs) -> FirstRefusal(which) \| AllPass` | urutan `GitRunner::execute` (`check` → staging/discard → `check_refs` → `check_stash` → `rebase::check` → per-jenis), `StagingRunner`/`DiscardRunner` (`acquire`/`acquire_index` lalu `still_holds`), `run_one_on` (cek ulang `check` untuk sequencer), `run_commit` (`acquire`) | `AllPass -> ` konjungsi semua law di atas; `FirstRefusal(x)` → `x` memang gagal dan semua sebelum `x` lulus | 12, Rule 4 |
+| R03a | `undo_plan(entry, snap) -> Replay(refs, head, effect, stash?, discard?) \| Refuse(reason)` | `crates/core/src/undo.rs::plan` dengan urutan persis: `top` (`NothingToUndo`/`NotUndoable`), `ref_mismatch` → `Changed(Ref)`, `StashStore` → `plan_stash_store` (**tanpa** cek `Phase::Clean`), `phase ≠ Clean` → `RepoBusy`, `Discard` → `plan_discard`, `after_head` → `Changed(Head)`, `head_restore`, `RestoreBytes` + head → `Changed(Head)`, per ref `current_value ≠ after` → `Changed(Ref)`, index → `Changed(Index)` | `undo_overwrites_nothing`: `Replay` (non-stash, non-discard) `-> ∀ r. now(r) = after(r) ∧ head_target = after_head ∧ (effect ≠ Untouched -> id_eq(index, after_index)) ∧ phase = Clean`; stash: `refs/stash` sama; discard: phase Clean, tanpa ref/index; `undo_restores_recorded`: `refs` rencana = ref tercatat dengan nilai `before` kecuali `HEAD` lewat `head` | 8, 9 |
+| R03b | `undo_replay(replay, inputs_at_run) -> FirstRefusal(which) \| Run` | `crates/shell/src/undo.rs::replay_outcome`: `precondition::check(expect)` → stash (`restore_stash`: `stash` teratas = `expect_top`) → discard (`IndexLock::acquire`, `restore_discard`: byte+mode file = `-discard-after`) → `RestoreBytes` → `RewritesTree` + `tree_can_hold_the_index` (gagal sebagai `ErrorClass::Expected`, **bukan** `PreconditionChanged`) → `acquire` bila `Rewrites` tanpa `HEAD` → transaksi `update-ref` dengan nilai lama (CAS per ref) | `Run -> ` semua pemeriksaan lulus; `RefuseFlags` terpisah dari `Refuse(Precondition)` | 8 |
+| R03c | `entry_ok(entry) -> Bool` | `crates/core/src/undo.rs::UndoEntry::well_formed`, dipanggil `undo_codec::decode` | `decode_only_well_formed` + `plan` atas entri `ok` tidak pernah melewatkan ref (`D5`) | 8 |
+| R04a | `shell_report(killed, declined, success, landed) -> Succeeded \| Cancelled \| Failed` | `crates/shell/src/runner.rs::run_one_on` (`landed()` **hanya** di cabang `¬success ∧ (killed ∨ declined)`), `run_commit` (commit yang masuk = `Succeeded`), `landed` (per jenis; tidak terbaca → `true`) | `cancel_lost_race_is_success`: `(killed ∨ declined) ∧ landed -> Succeeded` | 13 |
+| R04b | `finish_undo(pending, request, report) -> Settle \| Prune(op) \| Rewind \| Restore \| Keep` | `crates/core/src/step.rs::finish_undo` (semua cabang, termasuk `Replaying` undo yang berhasil memangkas entri yang di-undo) | `prune_only_unchanged`: untuk `pending ∈ {Recording, Taken}`, `Prune -> report ≠ Succeeded`; komposisi dengan `R04a`: `Prune ∧ (killed ∨ declined) -> ¬landed`. Kasus `¬killed ∧ ¬declined ∧ ¬success` (git sendiri gagal) **tidak** dijamin oleh kode: law-nya memuat asumsi lingkungan bernama `git_failure_is_atomic` (git yang gagal tanpa dibunuh tidak memublikasikan tulisannya), dan asumsi itu dicek di level urutan pada setiap `Failed` (lihat §2) | 8, 13 |
+| R05a | `check_operation(expected, disk_op) -> Pass \| Refuse(NotInProgress \| PhaseChanged)` + gerbang `plan_continue` (`continue_gate`: `Unresolved`, `StagedChanges`), `plan_skip` (`can_skip`), `plan_abort` | `crates/core/src/conflict.rs` (`check_operation`, `plan_continue`, `plan_skip`, `plan_abort`, `continue_gate`) | `control_hits_seen_op`: `Pass -> disk_op = expected` (termasuk `origin` sebagai nilai, `None` dibandingkan apa adanya) | 9 |
+| R05b | `rebase_check(args, markers, branch_tip) -> Pass \| Refuse(Step \| OriginUnreadable \| Origin \| Tip \| Patch \| Busy)` | `crates/shell/src/rebase.rs::check` (merge/cherry-pick/revert → `Ok` tanpa baca disk; `InteractiveRebase` → fase harus Clean + `check_plan`; `git am` → operasi sama; rebase → step/total, origin terbaca, origin = harapan, `check_refs` tip branch hanya bila `¬app_run`) | `Pass ∧ rebase -> step, total sama ∧ origin terbaca ∧ origin = harapan ∧ (¬app_run -> tip sama)` | 9 |
+| R06a | `request_push(head, tracking, force) -> Refuse(NotRead \| NoBranch \| NoRemoteValue) \| Enqueue(lease?)` | `crates/core/src/step.rs::request_push` (saat event, atas snapshot) | `force_only_with_lease`: `force ∧ Enqueue -> lease = (remote_ref, tracking_snapshot)`; `¬force -> lease = None` | 10 |
+| R06b | `dispatch_push(head, phase) -> Refuse(BranchChanged \| RepoBusy) \| Run` | cabang `WriteRequest::Push` di `dispatch` (`still_on`, lalu `allows_local_writes`) | `no_push_while_paused`: `Run -> phase ∈ {Clean, Bisecting}` (penolakan saat berhenti bisa `NoBranch` dari R06a karena rebase memisahkan `HEAD`, atau `BranchChanged`/`RepoBusy` dari R06b; law-nya "tidak pernah `Run`", bukan alasan tertentu) | 10 |
+| R06c | `push_argv(local, to, lease, set_upstream) -> [String]` | `crates/shell/src/git.rs::invocation` (`GitArgs::Push`, sudah `pub`) | `no_blind_force`: tidak ada `--force`, `-f`, `--force-with-lease` tanpa `:<oid>`, atau refspec ber-`+`; lease di argv = lease di args | 10 |
+| R10 | `may_kill(request)`, `args_may_kill(args)`, `cancel(running_phase?, queued?, request) -> SendCancel \| Ignore \| DropQueued` | `crates/core/src/ops.rs::WriteRequest::may_kill`, `GitArgs::may_kill`, `crates/core/src/step.rs::cancel` (`AwaitingAuth` pengecualian, `Cancelling` → tidak kirim ulang, antrean → dibuang) | `non_atomic_never_killed`: `kind ∈ NonAtomic -> ¬may_kill`; `cancel_respects_kill`: `SendCancel -> may_kill ∨ AwaitingAuth`; `request_and_args_agree` hanya untuk request yang punya `GitArgs` (bukan `Undo`, `Stage`, `Unstage`, `Discard`, `File`, `Files`) | 13 |
 
 Catatan:
-- `R03` dipecah menjadi tiga fungsi karena di kode ia tiga langkah terpisah (decode saat baca DB, `plan` di `dispatch` atas snapshot, `replay_outcome` di shell atas disk saat jalan). Satu langkah atomik di kode = satu fungsi Bend; law komposisi (`undo_end_to_end`: `Run` hanya jika `plan` dan `replay` sama-sama menerima) dibuktikan di atas ketiganya.
-- `R01` dipakai ulang oleh `R03b`, `R05` (shell `rebase::check` didahului `precondition::check` untuk sequencer di `run_one_on`) dan `R04` (commit di bawah `IndexLock`).
+- `R03` adalah tiga langkah di kode (decode saat baca DB, `plan` di `dispatch` atas snapshot, `replay_outcome` di shell atas disk saat jalan), jadi tiga fungsi; `R04` dua (laporan shell, `finish_undo` core); `R05` dua (core saat event/dispatch, shell saat run); `R06` tiga (event, dispatch, argv). Law komposisi dibuktikan di atasnya.
+- `SnapshotForUndo` (`crates/shell/src/undo.rs::try_snapshot`) juga punya pemeriksaan (lock, `HEAD` target, `check_refs`, index); ia dimodelkan sebagai `snapshot_prechecks` dengan bentuk `R01` dan law yang sama, karena gangguan bisa jatuh sebelum snapshot.
 - Isi daftar `NonAtomic` di `R10` adalah bagian dari law, jadi menambah jenis request baru ke daftar `true` tanpa mengubah law membuat conformance gagal; mengubah daftarnya butuh kendali perubahan.
 - Kasus D4 (refresh isi sama → tolak) **bukan** pelanggaran `R01`: law ditulis atas byte, dan `R16` (toleransi refresh) adalah kebijakan Quint. Reference tidak dilonggarkan untuk refresh.
 
@@ -74,11 +85,13 @@ Prinsip: **input dari pengamatan harness sendiri, keputusan dari keluaran aplika
 | oid commit/ref | `git for-each-ref --format='%(refname) %(objectname)'` dan `git rev-parse` di repo aplikasi (git CLI, bukan gix) | oid → `Nat` |
 | nama ref | string ref penuh; `HEAD` = 0, `refs/stash` = 1 (seperti F1) | `Nat` |
 | `HEAD` | `git symbolic-ref -q HEAD` + `rev-parse -q --verify HEAD` → `Branch(name, oid) \| Detached(oid) \| Unborn(name)` | tipe `Head` |
-| **identitas index** | byte **seluruh** `.git/index` dibaca harness (tanpa trailer jika trailer nol), di-hash SHA-1 oleh harness sendiri → intern | `IndexFile{content: Nat, skip: Bool}`; `Absent` bila tidak ada |
+| **identitas index** | byte `.git/index` dibaca harness; `body` = semua byte sebelum trailer (lebar hash repo), di-intern apa adanya (bukan hash) → `Nat`; trailer nol/tidak dicatat terpisah. Dengan begitu file yang sama dengan `skipHash` mati atau hidup memberi identitas yang sama, seperti `index_id` | `IndexFile{body: Nat, skip: Bool}`; `Absent` bila tidak ada |
 | entri index + flag | `git ls-files --stage --debug` (flag ITA/skip-worktree/assume-unchanged) | hanya untuk twin dan tes `R03b` `RewritesTree` |
 | lock | harness sendiri yang membuat/menghapus `.git/index.lock`; diverifikasi `exists()` saat gangguan | `Bool` |
 | fase | penanda `.git/` (`MERGE_HEAD`, `rebase-merge/`, `CHERRY_PICK_HEAD`, …) dibaca harness; `rebase-merge/{msgnum,end,head-name,orig-head}` untuk step/total/origin | `Phase` |
-| byte file worktree (discard) | `fs::read` → intern | `Nat` |
+| versi file worktree (discard) | `fs::symlink_metadata` + `fs::read`: `Absent \| File{bytes, mode}` (absen ≠ kosong, mode eksekusi ikut) → intern | `Maybe<(Nat, Mode)>` |
+| ref yang diharapkan, stash teratas | `for-each-ref` + `git rev-parse -q --verify refs/stash` / `stash list` | `Nat` |
+| "landed" (R04) | ref/`HEAD` berubah **atau** entri index (+flag, `ls-files --stage --debug`) berubah; perubahan stat saja **bukan** landed | `Bool` |
 | tracking ref | `refs/remotes/origin/<b>` dari `for-each-ref` | `Nat` |
 | jenis request | dari transisi yang dibangkitkan (bukan dari aplikasi) | enum tertutup |
 
@@ -88,14 +101,13 @@ Identitas index **berbasis seluruh byte file**, bukan tree (`write-tree`) dan bu
 
 | Titik keputusan | Yang dibaca dari aplikasi |
 |---|---|
-| guard (`R01`) | `OpFinished` hasil `Command::RunGit`/`ApplyPatchToIndex`/`ApplyPatchToWorktree`/`ReplayUndo`: `Failed(PreconditionChanged)` dengan disk (fingerprint `.git` + worktree) tidak berubah → `Refuse`; selain itu → `Accept`. `PreconditionChanged` dengan disk berubah → panic "abstraction" (guard tidak boleh menolak setelah menulis) |
-| undo plan (`R03a`) | `Notice::Refused{reason}` saat `UndoRequested` → `Refuse(reason)`; `Command::ReplayUndo(replay)` terkirim → `Replay(replay.refs, replay.head, replay.index_effect)` |
-| undo replay (`R03b`) | hasil `ReplayUndo`: `Failed(PreconditionChanged)` tanpa perubahan disk → `Fail`; `Succeeded`/`Failed(Expected)` (git menolak checkout) → `Run` |
+| prechecks shell (`R01`, `R03b`, `R05b`, snapshot) | Keluaran shell hanya `Failure{class, details}`, jadi "pemeriksaan mana yang menolak" tidak bisa dibaca dari kelas saja. Usulan: recorder **tidak** menebak dari `details`; ia membandingkan **himpunan** kemungkinan. Reference mengembalikan `FirstRefusal(x)`/`AllPass`; recorder memetakan hasil aplikasi ke kelas: `Failed(PreconditionChanged)` + disk tak berubah → `Refused`; `Failed(Expected)` dari `RewritesTree` → `RefusedFlags`; lainnya → `Ran`. Lalu `RUN.bend` memeriksa `class(reference) = class(app)`, dengan `class(FirstRefusal(x)) = Refused` kecuali `x = Flags`. Karena recorder mengamati **semua** input (lock, `HEAD`, index, ref harapan, stash, file), reference tahu persis siapa yang pertama menolak, dan kode `fail` menyebutnya. `PreconditionChanged` dengan disk berubah → panic `abstraction:` (prechecks tidak boleh menolak setelah menulis; tabrakan git di tengah run = `R17`, kebijakan, tidak dinilai) |
+| undo plan (`R03a`) | `Notice::Refused{reason}` saat `UndoRequested` → `Refuse(reason)`; `Command::ReplayUndo(replay)` terkirim → `Replay(...)` (refs, head, effect, stash, discard dibandingkan persis) |
 | decode (`R03c`) | per entri undo yang tersimpan: hasil `undo_codec::decode(encode(entry))` dan dari baris rusak yang dibangkitkan (lihat tes) |
-| finish_undo (`R04`) | jumlah entri `state.undo.entries` + perintah `PruneUndo([op])` setelah `OpFinished`; `landed` diamati harness: fingerprint `HEAD`/ref/index sebelum vs sesudah run |
-| conflict/rebase (`R05`) | `Notice::Refused{ConflictRefusal::…}` dari core, atau `Failed(PreconditionChanged)` dari shell tanpa perubahan disk, atau run berjalan |
-| push (`R06`) | `Notice::Refused` atau `Command::RunGit{args: GitArgs::Push{..}}` → argv lewat fungsi render yang sama dengan shell (`shell::git` invocation, diekspos `pub` hanya bila sudah ada; kalau tidak, render dari `GitArgs` di recorder dan argv di-cek juga oleh unit test shell yang sudah ada) |
-| cancel (`R10`) | apakah `Command::CancelOp(op)` dikeluarkan core setelah `OpCancelRequested` |
+| finish_undo (`R04`) | dibaca **setelah** read berikut mendarat (`Settling` → entri baru): bertambah satu entri → `Settle`; `PruneUndo([op])` untuk op itu → `Prune`; laporan shell dari `OpFinished`. `landed` diamati harness (definisi di tabel atas). Pada setiap `Failed` tanpa kill, recorder juga mencatat kasus `git_failure_is_atomic` (`landed` harus false); bila suatu saat salah, itu temuan (kode memangkas undo operasi yang mendarat), bukan toleransi |
+| conflict/rebase (`R05`) | `Notice::Refused{ConflictRefusal::…}` dari core → `R05a` (alasan dibandingkan persis), atau kelas shell seperti baris pertama → `R05b` |
+| push (`R06`) | `Notice::Refused(reason)` saat event → `R06a`; saat dispatch → `R06b`; `Command::RunGit{args: GitArgs::Push{..}}` → `R06c` lewat `shell::git::invocation` (sudah `pub`) |
+| cancel (`R10`) | apakah `Command::CancelOp(op)` dikeluarkan core setelah `OpCancelRequested`, atau op antrean dibuang (`Cancelled` tanpa run) |
 
 **Tes abstraksi** (abstraksi tidak terbukti, jadi ia diuji; masing-masing harus pernah gagal pada bug yang ditanam di recorder sendiri):
 
@@ -131,7 +143,12 @@ Input Bend untuk undo dibangun dari **pengamatan**, dengan nama ref dari entri a
 | `ControlAfterOutsideStep` | saat rebase berhenti: proses luar melanjutkan/men-skip satu step, atau abort lalu memulai rebase branch lain sampai step yang sama, lalu aplikasi mengirim kontrol yang dilihat user | R05 |
 | `skipHash` fixture | sebagian urutan (mis. 1 dari 4) dibuat dengan `index.skipHash=true` di kedua repo | R02 |
 
-Twin: aksi luar dijalankan di kedua repo; twin hanya menjalankan write jika aplikasi menerimanya (aturan sekarang tetap). Remote bare dibandingkan sebagai bagian `Observed` (ref remote) supaya isi push dinilai twin. Nondeterminisme `CancelSoon` (git bisa selesai sebelum cancel) tidak masalah untuk pemeriksaan karena `landed` diamati; untuk pemangkasan ia bisa membuat urutan pangkasan tidak gagal lagi, jadi kegagalan dicetak lengkap sebelum pemangkasan (`PROPTEST` regression file tetap dipakai).
+Kait di `crates/harness/src/app.rs` (sekarang `exec` sinkron dan panic pada perintah tak dikenal):
+- `InWindow`: gangguan dijalankan **setelah** `SnapshotForUndo` dijawab dan **sebelum** perintah tulis (`RunGit`/`ApplyPatch…`/`ReplayUndo`) diteruskan ke shell. Varian `BeforeSnapshot` menjalankannya sebelum `SnapshotForUndo`, supaya `snapshot_prechecks` juga dilatih (snapshot yang gagal membuat run dilewati, seperti `App::skip` sekarang).
+- `CancelSoon`: loop `recv_timeout` di cabang `RunGit` mengirim `Event::OpCancelRequested(op)` ke core setelah event pertama dari runner (atau segera setelah `run` dipanggil); `exec` mendapat cabang `Command::CancelOp(op)` yang memanggil `GitRunner::cancel(op)`. Tanpa dua perubahan ini `CancelSoon` tidak bisa dibuat.
+- Kait hanya ada di crate `harness`; kode produk tidak berubah.
+
+Twin: aksi luar dijalankan di kedua repo; twin hanya menjalankan write jika aplikasi menerimanya (aturan sekarang tetap). Remote bare dibandingkan sebagai bagian `Observed` (ref remote) supaya isi push dinilai twin. Nondeterminisme `CancelSoon` (git bisa selesai sebelum cancel) tidak masalah untuk pemeriksaan karena `landed` diamati; untuk pemangkasan ia bisa membuat urutan pangkasan tidak gagal lagi, jadi kasus gagal pertama (sebelum pemangkasan) dicetak lengkap beserta skrip git-nya; `crates/harness/src/model.rs` memakai `failure_persistence: None`, jadi skrip itulah artefaknya, bukan file regression.
 
 ### 4. Pembagian dengan twin git
 
@@ -159,7 +176,7 @@ Yang dihapus adalah **bagian keputusan** model (`enum Expect`, `World::expectati
 | `Kind::Refs{index_dependent}` → `HEAD`/footprint/tree bergerak? | `R03a` (ref tercatat, `after_head`, `after_index` dengan identitas **byte**) + tes abstraksi 5 (footprint ⊆ ref tercatat) |
 | `Expect::Either` karena `ambiguous` | dihapus: dengan identitas byte, keputusan atas index yang ditulis ulang proses luar menjadi pasti (`Refuse(Changed(Index))` atau `Accept`), tidak ada "bisa dua-duanya" |
 | `(Accept\|Either, Failed(Expected))` → git menolak checkout, twin juga harus menolak | **tetap** di twin (itu keputusan git, bukan aplikasi); Bend hanya menilai bahwa replay boleh dijalankan (`R03b` = `Run`) |
-| `push_entry` re-base `after.index_tree` setelah undo | diganti pengamatan: recorder mengambil identitas index setelah undo untuk entri teratas baru; dicek terhadap `UndoPending::Rewinding` aplikasi lewat tes abstraksi 5 |
+| `undo_in_twin` re-base `after.index_tree` entri teratas setelah undo (`world.rs:1512`) | diganti pengamatan: recorder mengambil identitas index setelah undo untuk entri teratas baru; dicek terhadap `UndoPending::Rewinding` aplikasi lewat tes abstraksi 5 |
 
 Toleransi "the model cannot see" dan sejenisnya:
 
@@ -175,7 +192,12 @@ Toleransi "the model cannot see" dan sejenisnya:
 | `check_state_against_disk`: `refs/invoke-git/` boleh beda sampai event watcher berikutnya | prune ref undo terlambat satu read | — (kebijakan Law 11/`R08`, bukan keputusan Bend) | **sisa**, tidak dihapus |
 | `verification.md` "Known gaps": undo setelah git luar boleh ditolak `Changed(Index)` | sama dengan baris pertama | diganti; teks Known gaps diperbarui menjadi "keputusan tolak adalah benar menurut `R01`/`R03`; toleransinya kebijakan `R16`" | diganti |
 
-Tidak ada toleransi lain yang ditemukan (dicari: `cannot see`, `ambiguous`, `Either`, `either outcome`).
+| `interactive_rebase`: force push saat rebase berhenti boleh `NoBranch \| RepoBusy` (`world.rs:1138`–`:1144`) | dua alasan diterima | `R06a`/`R06b` atas input teramati menentukan alasan yang tepat (rebase memisahkan `HEAD` → `NoBranch`) | diganti (pemeriksaan law 10 tetap: tidak pernah `Run`) |
+| `finish_replay`: `Failed(_) if !twin.ok` saat continue (`world.rs:1029`) | kelas gagal apa pun selama git juga gagal | — keputusan git, dinilai twin; kelasnya kebijakan pelaporan (`R17`) | **sisa** |
+| `compare_rebase_result`: `Failed(_)` vs git gagal (`world.rs:1248`) | sama | — sama | **sisa** |
+| `drive_write`: `Failed(Expected)` diterima selama git juga tidak mengubah apa pun | keputusan git | — dinilai twin | **sisa** (bukan toleransi undo) |
+
+Dicari: `cannot see`, `ambiguous`, `Either`, `mark_ambiguous`, `Failed(_)`, pola `A \| B` di `matches!`. Sisa di atas tidak dihapus.
 
 ### 6. Windows
 
@@ -187,15 +209,15 @@ Tidak ada toleransi lain yang ditemukan (dicari: `cannot see`, `ambiguous`, `Eit
 
 | Aksi Quint | Model | Fungsi keputusan Bend |
 |---|---|---|
-| `shellRun` (`passes`) | `specs/quint/refresh_vs_user.qnt` (Model 1) | `guard` (R01), `index_id` (R02) |
-| `shCheckLock`, `shCheckValues`, `shAcquire` | `specs/quint/explore/a-queue/queue_guard.qnt` | `guard` (R01), `index_id` (R02) |
-| `coreOpFinished` (retry) | `queue_guard.qnt` | `guard` (R01): percobaan kedua tetap melewati guard; retry-nya sendiri kebijakan `R14` |
-| `shellCheck`, `shellRecheck` | `specs/quint/explore/b-phases/rebase_flow.qnt` | `guard` (R01), `conflict_check` (R05) |
-| `userControl` | `rebase_flow.qnt` | `conflict_check` (R05) |
-| `userForcePush` | `specs/quint/fetch_vs_local.qnt` (Model 2), `rebase_flow.qnt` | `push_decide`, `push_argv` (R06) |
-| `cancel` | `specs/quint/cancel.qnt` (Model 3) | `may_kill`, `cancel_effect` (R10) |
-| `userCancel`, `shellCheckCancel` | `specs/quint/explore/b-phases/cancel_updated.qnt` | `may_kill`, `cancel_effect` (R10) |
-| `gitDies`/`ended` (undo `UPruned`/`UKept`) | `cancel_updated.qnt` | `finish_undo` + `shell_report` (R04) |
+| `shellRun` (`passes`) | `specs/quint/refresh_vs_user.qnt` (Model 1) | `lock_free`, `values` (R01a/b), `index_id` (R02) |
+| `shCheckLock`, `shCheckValues`, `shAcquire` | `specs/quint/explore/a-queue/queue_guard.qnt` | `lock_free` (R01a), `values` (R01b), `acquire` (R01c), `index_id` (R02) |
+| `coreOpFinished` (retry) | `queue_guard.qnt` | `execute_prechecks` (R01): percobaan kedua tetap melewati prechecks; retry-nya sendiri kebijakan `R14` |
+| `shellCheck`, `shellRecheck` | `specs/quint/explore/b-phases/rebase_flow.qnt` | `lock_free`/`values` (R01a/b), `rebase_check` (R05b) |
+| `userControl` | `rebase_flow.qnt` | `check_operation` + gerbang (R05a) |
+| `userForcePush` | `specs/quint/fetch_vs_local.qnt` (Model 2), `rebase_flow.qnt` | `request_push` (R06a), `dispatch_push` (R06b), `push_argv` (R06c) |
+| `cancel` | `specs/quint/cancel.qnt` (Model 3) | `may_kill`, `cancel` (R10) |
+| `userCancel`, `shellCheckCancel` | `specs/quint/explore/b-phases/cancel_updated.qnt` | `may_kill`, `cancel` (R10) |
+| `gitDies`/`ended` (undo `UPruned`/`UKept`) | `cancel_updated.qnt` | `shell_report` (R04a) + `finish_undo` (R04b) |
 | — (tidak ada aksi Quint) | conformance level urutan, langkah undo | `undo_plan`, `undo_replay`, `entry_ok` (R03) |
 
 Model Quint tidak diubah di F4 (itu F5); tabel di `verification.md` diganti dengan tabel ini.
@@ -206,23 +228,35 @@ Setiap bug ditanam di kode produk, dijalankan terhadap (a) pemeriksaan baru dan 
 
 | # | Bug yang ditanam | Diharapkan tertangkap oleh | Undo model lama |
 |---|---|---|---|
-| 1 | `precondition::check` tidak memeriksa `index.lock` | `decision R01` (`InWindow{HoldLock}`) | diperkirakan **tidak** (core sudah menahan write saat lock terlihat; shell tidak pernah melihat lock) |
-| 2 | `check_values` membandingkan `HEAD` saja (entri index berubah diterima) | `decision R01` (`InWindow{RestageSameSize}`) | diperkirakan tidak (tanpa gangguan di jendela) |
-| 3 | `plan_discard` tidak dipakai / `restore_discard` tidak membandingkan byte (undo diterima walau file diubah sesudahnya) | `decision R03b` | **ya** (`Expect::RefuseFile`) |
+| 1 | `precondition::check` tidak memeriksa `index.lock` | `decision R01a` (`InWindow{HoldLock}`) | diperkirakan **tidak** (core sudah menahan write saat lock terlihat; shell tidak pernah melihat lock) |
+| 2 | `check_values` membandingkan `HEAD` saja (entri index berubah diterima) | `decision R01b` (`InWindow{RestageSameSize}`) | diperkirakan tidak (tanpa gangguan di jendela) |
+| 3 | `restore_discard` tidak membandingkan byte file dengan `-discard-after` (undo diterima walau file diubah sesudahnya) | `decision R03b` | **ya** (`Expect::RefuseFile`) |
 | 3b | `undo::plan` tidak membandingkan `after_index` | `decision R03a` | ya bila tidak `ambiguous`; tidak bila didahului aksi luar |
-| 4 | dispatch `Push` tidak memeriksa `allows_local_writes` (force push diterima saat rebase berhenti) | `decision R06` (`Push` saat berhenti) | tidak (harness lama tidak membangkitkan push) |
+| 4 | dispatch `Push` tidak memeriksa `allows_local_writes` (force push diterima saat operasi berhenti) | `decision R06b` (`Push` saat cherry-pick/revert berhenti; `HEAD` tetap di branch, jadi `R06a` lulus) | tidak (undo model); cek inline law 10 di `interactive_rebase` tidak (rebase memisahkan `HEAD` → `NoBranch` lebih dulu) |
 | 5 | `index_id` kembali ke size+mtime saat `skipHash` | `decision R02` (tes 3) | tidak |
 | 6 | `WriteRequest::Pull` jadi `may_kill = true` | `decision R10` | tidak |
-| 7 | `finish_undo` memangkas titik saat `Cancelled` walau `landed` (shell melaporkan `Cancelled`) | `decision R04` (`CancelSoon`) | sebagian (jumlah entri berbeda bila undo diminta) |
-| 8 | `rebase::check` tidak membandingkan origin | `decision R05` | tidak |
+| 7 | `run_one_on` melaporkan `Cancelled` tanpa memanggil `landed()` | `decision R04a`/`R04b` (`CancelSoon` pada commit) | sebagian (jumlah entri berbeda bila undo diminta) |
+| 8 | `rebase::check` tidak membandingkan origin | `decision R05b` (`ControlAfterOutsideStep`) | tidak |
 
 "Harus juga tertangkap oleh undo model lama": undo model lama hanya menilai undo, jadi untuk bug 1, 2, 4–8 perbandingannya dicatat jujur sebagai "tidak tertangkap" (lihat Q3).
 
 ## Handoff notes
+
+### Review silang Bagian 1 (2026-12-03)
+Gemini 4 Neon (`antigravity`, thought_level medium; model yang dilaporkan sama). Verdict: revisi sebelum disetujui (5 blocker). Semua temuan dicek ke kode dan **diterima**:
+- [blocker] R06 menggabungkan `request_push` (event) dan `dispatch` (run), dan `no_push_while_paused → RepoBusy` salah karena rebase memisahkan `HEAD` (`NoBranch` lebih dulu) → dipecah `R06a`/`R06b`/`R06c`; law menjadi "tidak pernah `Run`".
+- [blocker] guard tidak memuat `check_refs`, `check_stash`, cek file discard, padahal semua `PreconditionChanged` dipetakan ke guard → tiap pemeriksaan jadi fungsi Bend sendiri + `execute_prechecks` meniru urutan `GitRunner::execute`; recorder mengamati semua inputnya.
+- [blocker] R03b tanpa `restore_stash`, CAS `update-ref`, dan `tree_can_hold_the_index` = `Expected` (bukan `PreconditionChanged`) → ditambahkan, kelas `RefusedFlags` terpisah.
+- [blocker] R04 `Prune -> ¬landed` salah untuk kegagalan git tanpa kill dan untuk `Replaying` → dipecah `R04a`/`R04b`, law dibatasi ke `Recording/Taken`, asumsi lingkungan `git_failure_is_atomic` dinamai dan dicek di level urutan; `landed` didefinisikan tanpa perubahan stat; dibaca setelah read `Settling`.
+- [blocker] R05 menggabungkan `check_operation` (core) dan `rebase::check` (shell) yang berperilaku beda, tanpa `continue_gate`/`can_skip` → `R05a`/`R05b`.
+- [major] `still_holds` justru mensyaratkan lock ada → `R01d` terpisah. Identitas index skipHash vs non-skipHash tidak konsisten → identitas = byte `body` sebelum trailer. Versi file discard kehilangan mode dan absen-vs-kosong → ditambahkan. `CancelSoon`/`InWindow` butuh kait `CancelOp` dan posisi relatif `SnapshotForUndo` → §3 + `snapshot_prechecks`.
+- [minor] `StashStore` tanpa cek `Clean`, `cancel` cabang `Cancelling`/antrean, `request_and_args_agree` parsial, toleransi `NoBranch | RepoBusy` dan `Failed(_)` yang terlewat, `invocation` sudah `pub`, `failure_persistence: None`, rujukan baris re-base → semua diperbaiki di desain.
+- Tidak ada temuan yang ditolak. Gate: `cargo xtask check --core` lulus di `1143acc` (EXIT 0).
 
 ### Pertanyaan untuk user (Bagian 1)
 - **Q1 (scope generator):** Desain menambah transisi `InWindow`, `UndoInWindow`, `OutsideIntentToAdd`, `OutsideRefresh`, `Push`/`OutsideFetch`/`OutsideRemoteMoves` (remote bare lokal), `CancelSoon`, `ControlAfterOutsideStep`, dan fixture `skipHash`. Tanpa itu keputusan "tolak" guard/undo/push/cancel hampir tidak pernah terjadi di urutan dan planted bug 1, 2, 4–8 tidak bisa tertangkap. Usulan: setujui semuanya; `ControlAfterOutsideStep` (origin rebase lain) paling mahal dan boleh dipindah ke F6 bila ditolak, dengan `R05` sementara hanya dilatih oleh skip luar (step berubah).
 - **Q2 (biaya nightly):** satu proses Bend per urutan (≈ 0,8 dtk). Usulan: CI 256 urutan selalu dikirim; nightly 10.000 urutan juga dikirim (≈ 2,5 jam tambahan) — atau `INVOKE_DECISION_EVERY` untuk nightly saja. Usulan default: kirim semua.
 - **Q3 (planted bug vs undo model lama):** undo model lama hanya menilai undo; untuk bug di luar undo hasilnya dicatat "tidak tertangkap oleh model lama", bukan dipaksakan. Usulan: setujui penafsiran ini.
 - **Q4 (twin undo index):** twin memulihkan index dengan salinan byte, bukan `read-tree`, dan membandingkan flag entri. Ini pemeriksaan twin yang lebih ketat. Usulan: setujui.
+- **Q6 (asumsi `git_failure_is_atomic`, R04):** kode tidak memeriksa `landed` saat git gagal sendiri (tanpa cancel), jadi `R04` hanya bisa dibuktikan dengan asumsi bernama bahwa git yang gagal tidak memublikasikan tulisannya. Usulan: asumsi ditulis di `LAWS.bend` (bukan melemahkan law: bunyi `R04` tetap), dan level urutan mencatat setiap pelanggaran sebagai temuan. Alternatif: perlakukan sebagai temuan sekarang dan buka fase bug (mis. panggil `landed()` juga untuk `Failed`).
 - **Q5 (Law 15 owner):** owner `crates/harness/tests/decision_conformance.rs::law_15_partial_staging_changes_only_selected_lines` (nama dari registry F2): urutan yang hanya membangkitkan stage/unstage hunk/baris; setiap stage parsial yang berhasil direkam `(teks index sebelum, teks worktree, seleksi, teks index sesudah dari repo aplikasi)` dan dinilai reference diff F3 (`specs/bend/diff/REF.bend` `expected`, diimpor oleh `decisions/RUN.bend`). Usulan: setujui; `also` tetap `crates/diff/tests/conformance.rs::law_15_…`.
