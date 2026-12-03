@@ -253,6 +253,9 @@ Gemini 4 Neon (`antigravity`, thought_level medium; model yang dilaporkan sama).
 - [minor] `StashStore` tanpa cek `Clean`, `cancel` cabang `Cancelling`/antrean, `request_and_args_agree` parsial, toleransi `NoBranch | RepoBusy` dan `Failed(_)` yang terlewat, `invocation` sudah `pub`, `failure_persistence: None`, rujukan baris re-base → semua diperbaiki di desain.
 - Tidak ada temuan yang ditolak. Gate: `cargo xtask check --core` lulus di `1143acc` (EXIT 0).
 
+### Keputusan user (2026-12-03)
+Q1, Q3, Q4, Q5, Q6: disetujui sesuai usulan (Q6: asumsi `git_failure_is_atomic` di `LAWS.bend` + dicek di level urutan). Q2: menunggu jawaban (penjelasan biaya nightly diminta).
+
 ### Pertanyaan untuk user (Bagian 1)
 - **Q1 (scope generator):** Desain menambah transisi `InWindow`, `UndoInWindow`, `OutsideIntentToAdd`, `OutsideRefresh`, `Push`/`OutsideFetch`/`OutsideRemoteMoves` (remote bare lokal), `CancelSoon`, `ControlAfterOutsideStep`, dan fixture `skipHash`. Tanpa itu keputusan "tolak" guard/undo/push/cancel hampir tidak pernah terjadi di urutan dan planted bug 1, 2, 4–8 tidak bisa tertangkap. Usulan: setujui semuanya; `ControlAfterOutsideStep` (origin rebase lain) paling mahal dan boleh dipindah ke F6 bila ditolak, dengan `R05` sementara hanya dilatih oleh skip luar (step berubah).
 - **Q2 (biaya nightly):** satu proses Bend per urutan (≈ 0,8 dtk). Usulan: CI 256 urutan selalu dikirim; nightly 10.000 urutan juga dikirim (≈ 2,5 jam tambahan) — atau `INVOKE_DECISION_EVERY` untuk nightly saja. Usulan default: kirim semua.
