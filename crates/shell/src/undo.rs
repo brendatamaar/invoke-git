@@ -383,7 +383,9 @@ impl UndoRunner {
         match result {
             Ok((bytes, modified)) => match lock.replace(&self.paths.git_dir, &bytes, modified) {
                 Ok(()) => OpOutcome::Succeeded,
-                Err(error) => failed(ErrorClass::Environment, format!("restore index: {error}")),
+                Err(failure) => {
+                    failed(failure.class, format!("restore index: {}", failure.details))
+                }
             },
             Err(details) => failed(ErrorClass::Bug, details),
         }

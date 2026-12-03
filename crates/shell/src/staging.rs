@@ -236,7 +236,6 @@ impl StagingRunner {
             .and_then(|metadata| metadata.modified())
             .map_err(environment)?;
         lock.replace(&self.paths.git_dir, &bytes, Some(modified))
-            .map_err(environment)
     }
 
     fn apply_outcome(&self, patch: &Patch, expect_index: &IndexId) -> OpOutcome {
