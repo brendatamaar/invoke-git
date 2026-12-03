@@ -22,8 +22,8 @@ use crate::rebase::{
 use crate::reflog;
 use crate::stash;
 use crate::state::{
-    Action, BranchRefusal, CommitRefusal, DiskState, Freshness, Head, LockState, Notice, OpPhase,
-    Phase, QueuedOp, Refusal, RepoState, RunningOp, Snapshot, TagRefusal,
+    Action, BranchRefusal, CommitRefusal, DiskState, Freshness, Head, LockRemoval, LockState,
+    Notice, OpPhase, Phase, QueuedOp, Refusal, RepoState, RunningOp, Snapshot, TagRefusal,
 };
 use crate::tag;
 use crate::undo::{self, Irreversible, Reversal, Reversible, UndoEntry, UndoPending};
@@ -352,6 +352,12 @@ pub fn step(mut state: RepoState, event: Event) -> (RepoState, Vec<Command>) {
         Event::RefreshRequested => request_read(&mut state, ReadScope::full(), &mut commands),
         Event::NoticeDismissed => state.notice = None,
         Event::RemoveStaleLockRequested => remove_stale_lock(&mut state, &mut commands),
+        Event::StaleLockRemoved => {
+            state.ops.lock_removal = LockRemoval::Idle;
+            // Whatever the removal did, the lock state is what the user is
+            // waiting on, and the next write must start from disk.
+            request_read(&mut state, ReadScope::full(), &mut commands);
+        }
         Event::UndoStackRestored(entries) => {
             if let Some(restored) = state.undo.restore(entries) {
                 // Op ids name the saved trees of the restored points, so new
@@ -443,15 +449,21 @@ fn refuse_because(state: &mut RepoState, action: Action, reason: Refusal) {
 
 /// Task 17. A lock another process holds may be a leftover (a git we killed
 /// on cancel, a crash). It is removed only on the user's say-so, and only
-/// when the snapshot shows one and none of our own operations is running or
-/// waiting, since then the lock cannot be ours.
+/// when the *fresh* snapshot shows one, none of our own operations is
+/// running or waiting (so the lock cannot be ours), and no earlier removal
+/// is still out (P15a, F1 `A6`): an older snapshot may show a lock that has
+/// since been released and taken again by a live process.
 fn remove_stale_lock(state: &mut RepoState, commands: &mut Vec<Command>) {
-    let held = matches!(
-        &state.snapshot,
-        Snapshot::Read { disk, .. } if disk.lock == LockState::HeldByOther
-    );
-    if held && state.ops.running.is_none() && state.ops.queued.is_empty() {
+    let held = state
+        .fresh_disk()
+        .is_some_and(|disk| disk.lock == LockState::HeldByOther);
+    if held
+        && state.ops.running.is_none()
+        && state.ops.queued.is_empty()
+        && state.ops.lock_removal == LockRemoval::Idle
+    {
         state.notice = None;
+        state.ops.lock_removal = LockRemoval::Removing;
         commands.push(Command::RemoveStaleLock);
     } else {
         refuse_because(state, Action::RemoveLock, Refusal::NoStaleLock);
@@ -824,14 +836,18 @@ fn finish_undo(
     };
 }
 
-/// Starts the next queued write when nothing else is writing, the snapshot
-/// is fresh and nobody else holds `index.lock` (law 12).
+/// Starts the next queued write when nothing else is writing, no stale-lock
+/// removal is out (F1 `A7`), the snapshot is fresh and nobody else holds
+/// `index.lock` (law 12).
 ///
 /// An undo is planned here, against the snapshot the write will run on, so
 /// it is refused when anything moved since the operation it reverses.
 fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
     // A refused undo ends right here, so the next queued write may start.
-    while state.ops.running.is_none() && !state.ops.queued.is_empty() {
+    while state.ops.running.is_none()
+        && state.ops.lock_removal == LockRemoval::Idle
+        && !state.ops.queued.is_empty()
+    {
         let Some(disk) = state.fresh_disk() else {
             return;
         };

@@ -318,6 +318,21 @@ pub struct OpQueue {
     /// It runs against the index the next fresh read finds, and is not
     /// retried a second time.
     pub retry: Option<OpId>,
+    /// A `RemoveStaleLock` the shell has not answered yet. While it is out
+    /// no write starts, so a delayed removal can never delete the
+    /// `index.lock` one of our own writes holds (F1 `A6`, `A7`).
+    pub lock_removal: LockRemoval,
+}
+
+/// Whether a `Command::RemoveStaleLock` is out (P15a). It is serialized
+/// against writes like an operation of its own: it is sent only when nothing
+/// runs or waits, and `dispatch` starts nothing until the shell answers with
+/// `Event::StaleLockRemoved`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LockRemoval {
+    #[default]
+    Idle,
+    Removing,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -588,6 +603,7 @@ impl RepoState {
                 running: None,
                 queued: VecDeque::new(),
                 retry: None,
+                lock_removal: LockRemoval::Idle,
             },
             undo: UndoStack::default(),
             rebase: crate::RebaseState::Idle,

@@ -284,6 +284,7 @@ fn event() -> impl Strategy<Value = Event> {
         1 => Just(Event::RefreshRequested),
         1 => Just(Event::NoticeDismissed),
         1 => Just(Event::RemoveStaleLockRequested),
+        1 => Just(Event::StaleLockRemoved),
         2 => areas.prop_map(|areas| Event::DiskChanged(ChangeSet(areas))),
         4 => (read_id(), disk()).prop_map(|(read, disk)| Event::StateRead { read, disk }),
         1 => (read_id(), failure()).prop_map(|(read, failure)| Event::ReadFailed { read, failure }),
@@ -1090,9 +1091,10 @@ fn a_pushed_branch_leaves_a_marker() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
-    /// Task 17: the lock is removed only when the user asked, the snapshot
-    /// shows a lock held by someone else, and none of our operations is
-    /// running or waiting; otherwise the request is refused, never dropped.
+    /// Task 17 and P15a (`A6`): the lock is removed only when the user
+    /// asked, the *fresh* snapshot shows a lock held by someone else, none of
+    /// our operations is running or waiting, and no earlier removal is still
+    /// out; otherwise the request is refused, never dropped.
     #[test]
     fn a_lock_is_removed_only_when_it_cannot_be_ours(events in vec(event(), 0..60)) {
         run(events, |before, event, after, commands| {
@@ -1101,12 +1103,16 @@ proptest! {
                 prop_assert!(!removes);
                 return Ok(());
             }
-            let held = matches!(
-                &before.snapshot,
-                Snapshot::Read { disk, .. } if disk.lock == LockState::HeldByOther
-            );
-            let idle = before.ops.running.is_none() && before.ops.queued.is_empty();
+            let held = before
+                .fresh_disk()
+                .is_some_and(|disk| disk.lock == LockState::HeldByOther);
+            let idle = before.ops.running.is_none()
+                && before.ops.queued.is_empty()
+                && before.ops.lock_removal == LockRemoval::Idle;
             prop_assert_eq!(removes, held && idle);
+            if removes {
+                prop_assert_eq!(after.ops.lock_removal, LockRemoval::Removing);
+            }
             if !removes {
                 prop_assert_eq!(
                     after.notice.clone(),
@@ -1119,6 +1125,154 @@ proptest! {
             Ok(())
         })?;
     }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// P15a (`A7`): a stale-lock removal is serialized like an operation.
+    /// While one is out, no write is emitted, so the shell can never delete
+    /// the `index.lock` one of our own writes holds; and only the shell's
+    /// answer ends it, with a fresh read before the next write.
+    #[test]
+    fn no_write_starts_while_a_lock_removal_is_out(events in vec(event(), 0..60)) {
+        run(events, |before, event, after, commands| {
+            let writes = commands.iter().any(Command::is_write);
+            if before.ops.lock_removal == LockRemoval::Removing
+                || after.ops.lock_removal == LockRemoval::Removing
+            {
+                prop_assert!(!writes, "write emitted while a lock removal is out");
+            }
+            let removes = commands.iter().any(|c| matches!(c, Command::RemoveStaleLock));
+            if removes {
+                prop_assert!(after.ops.running.is_none());
+            }
+            if before.ops.lock_removal == LockRemoval::Removing
+                && after.ops.lock_removal == LockRemoval::Idle
+            {
+                prop_assert!(matches!(event, Event::StaleLockRemoved));
+                let reads = commands.iter().any(|c| matches!(c, Command::ReadState { .. }));
+                prop_assert!(reads, "no read after the removal ended");
+                prop_assert!(after.fresh_disk().is_none());
+            }
+            Ok(())
+        })?;
+    }
+}
+
+/// P15a regression for F1 `A6` (Quint `neverRemovesLiveLock`, replay R5):
+/// after a removal, a second click while the post-removal read is pending
+/// must not send another `RemoveStaleLock`, which would delete a lock a live
+/// process took in the meantime.
+#[test]
+fn a_second_removal_while_the_read_is_pending_is_refused() {
+    let mut disk = read_disk(&[], Phase::Clean, 'a');
+    disk.lock = LockState::HeldByOther;
+    let state = opened(disk.clone());
+    let (state, commands) = step(state, Event::RemoveStaleLockRequested);
+    assert_eq!(commands, vec![Command::RemoveStaleLock]);
+    assert_eq!(state.ops.lock_removal, LockRemoval::Removing);
+
+    // A second click before the shell answered.
+    let (state, commands) = step(state, Event::RemoveStaleLockRequested);
+    assert!(commands.is_empty(), "second removal sent: {commands:?}");
+
+    // The shell answers; a read is requested and the snapshot is stale.
+    let (state, commands) = step(state, Event::StaleLockRemoved);
+    assert_eq!(state.ops.lock_removal, LockRemoval::Idle);
+    assert!(state.fresh_disk().is_none());
+    let read = commands
+        .iter()
+        .find_map(|c| match c {
+            Command::ReadState { read, .. } => Some(*read),
+            _ => None,
+        })
+        .expect("a read after the removal");
+
+    // The R5 click: the snapshot still shows the old lock but is pending.
+    let (state, commands) = step(state, Event::RemoveStaleLockRequested);
+    assert!(
+        commands.is_empty(),
+        "removal on a stale snapshot: {commands:?}"
+    );
+    assert_eq!(
+        state.notice,
+        Some(Notice::Refused {
+            action: Action::RemoveLock,
+            reason: Refusal::NoStaleLock
+        })
+    );
+
+    // Once the read lands showing another holder again, a fresh request may
+    // go out (the user agreed again with a fresh view).
+    let (state, _) = step(state, Event::StateRead { read, disk });
+    let (_, commands) = step(state, Event::RemoveStaleLockRequested);
+    assert_eq!(commands, vec![Command::RemoveStaleLock]);
+}
+
+/// P15a regression for F1 `A7` (core half, Quint `clobberWitness`): a
+/// removal task still waiting in the shell must not let a write start, even
+/// when a fresh read already shows the lock free (the foreign holder let go).
+/// Otherwise the delayed removal deletes our own `index.lock` mid-write.
+#[test]
+fn a_pending_lock_removal_holds_back_writes() {
+    let mut disk = read_disk(&[], Phase::Clean, 'a');
+    disk.lock = LockState::HeldByOther;
+    let state = opened(disk.clone());
+    let (state, commands) = step(state, Event::RemoveStaleLockRequested);
+    assert_eq!(commands, vec![Command::RemoveStaleLock]);
+
+    // The foreign holder lets go; the watcher triggers a read, which lands
+    // with a free lock while the removal task is still waiting.
+    let (state, commands) = step(
+        state,
+        Event::DiskChanged(ChangeSet([Area::Index].into_iter().collect())),
+    );
+    let read = commands
+        .iter()
+        .find_map(|c| match c {
+            Command::ReadState { read, .. } => Some(*read),
+            _ => None,
+        })
+        .unwrap();
+    let mut free = disk.clone();
+    free.lock = LockState::Free;
+    let (state, _) = step(
+        state,
+        Event::StateRead {
+            read,
+            disk: free.clone(),
+        },
+    );
+    assert!(state.fresh_disk().is_some());
+
+    // A write is asked for: it waits, nothing is written.
+    let (state, commands) = step(
+        state,
+        Event::FetchRequested {
+            remote: "origin".into(),
+        },
+    );
+    assert!(
+        !commands.iter().any(Command::is_write),
+        "write started while a lock removal is out: {commands:?}"
+    );
+    assert!(state.ops.running.is_none());
+    assert_eq!(state.ops.queued.len(), 1);
+
+    // The removal ends; the write starts only after the next fresh read.
+    let (state, commands) = step(state, Event::StaleLockRemoved);
+    assert!(!commands.iter().any(Command::is_write));
+    let read = commands
+        .iter()
+        .find_map(|c| match c {
+            Command::ReadState { read, .. } => Some(*read),
+            _ => None,
+        })
+        .unwrap();
+    let (state, commands) = step(state, Event::StateRead { read, disk: free });
+    assert!(commands.iter().any(Command::is_write));
+    assert!(state.ops.running.is_some());
 }
 
 #[test]

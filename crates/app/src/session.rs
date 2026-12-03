@@ -13,9 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use gpui::{Context, Task};
-use invoke_core::{
-    Area, ChangeSet, Command, Event, OpId, RepoId, RepoState, UndoEntry, UndoPoint, open, step,
-};
+use invoke_core::{Command, Event, OpId, RepoId, RepoState, UndoEntry, UndoPoint, open, step};
 use shell::undo::Snapshotted;
 use shell::{
     DiscardRunner, Discovered, Git, GitRunner, RepoWatcher, StagingRunner, UndoRunner,
@@ -355,11 +353,11 @@ impl RepoSession {
                 cx.background_executor()
                     .spawn(async move {
                         let _ = shell::remove_index_lock(&paths);
-                        // Whether or not it worked, read again: the watcher may
-                        // be off, and the lock state is what the user is waiting on.
-                        let _ = events.send(Event::DiskChanged(ChangeSet(
-                            [Area::Index].into_iter().collect(),
-                        )));
+                        // Whether or not it worked, tell the core the removal
+                        // is over: it holds back every write until then (so
+                        // this task can never delete our own write's lock,
+                        // F1 `A7`) and reads the state again.
+                        let _ = events.send(Event::StaleLockRemoved);
                     })
                     .detach();
             }

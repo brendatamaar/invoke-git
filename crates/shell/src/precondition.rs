@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use invoke_core::{BranchName, ErrorClass, Expect, Failure, Head, IndexId, Oid, RefValue};
 
@@ -95,19 +95,21 @@ pub(crate) fn read_head(repo: &gix::Repository) -> Result<Head, String> {
 
 /// The checksum in the index file's trailer: the last `hash_len` bytes.
 ///
-/// With `index.skipHash=true` git writes an all-zero trailer, which never
-/// changes. Then the id is built from the file's size and modification time
-/// instead (padded with zeros to the hash width), so a changed index still
-/// gives a different id. A real checksum starting with 24 zero digits is
-/// beyond unlikely, so the two forms cannot be confused.
+/// With `index.skipHash=true` (also set by `feature.manyFiles`) git writes an
+/// all-zero trailer, which never changes. Then the id is the SHA-1 of the
+/// bytes before the trailer, which is the checksum git would have written
+/// (padded with zeros to the hash width in a SHA-256 repo). The file's size
+/// and modification time are not enough: on a filesystem with a coarse clock
+/// (FAT32, exFAT, some network shares) another process can restage a file
+/// with same-size bytes within one tick, and the guard and undo would accept
+/// over the change (F1 `D3`, Bend lemma `R02`).
 pub fn index_id(index: &Path, hash_len: usize) -> io::Result<IndexId> {
     let mut file = match File::open(index) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(IndexId::Absent),
         Err(error) => return Err(error),
     };
-    let metadata = file.metadata()?;
-    let len = metadata.len();
+    let len = file.metadata()?.len();
     if len < hash_len as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -118,22 +120,36 @@ pub fn index_id(index: &Path, hash_len: usize) -> io::Result<IndexId> {
     let mut trailer = vec![0; hash_len];
     file.read_exact(&mut trailer)?;
     let hex = if trailer.iter().all(|byte| *byte == 0) {
-        let modified = metadata
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let id = format!(
-            "{len:016x}{:016x}{:08x}",
-            modified.as_secs(),
-            modified.subsec_nanos()
-        );
-        format!("{id:0<width$}", width = hash_len * 2)
+        // git renames a new index into place, so the open file stays the
+        // one whose trailer was just read.
+        file.seek(SeekFrom::Start(0))?;
+        let digest = content_digest(&mut file, len - hash_len as u64)?;
+        format!("{digest:0<width$}", width = hash_len * 2)
     } else {
         trailer.iter().map(|byte| format!("{byte:02x}")).collect()
     };
     Oid::from_hex(&hex)
         .map(IndexId::Checksum)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{error:?}")))
+}
+
+/// SHA-1 (hex) of the next `len` bytes of `file`, read in bounded chunks.
+fn content_digest(file: &mut File, len: u64) -> io::Result<String> {
+    let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
+    let mut buffer = vec![0; 64 * 1024];
+    let mut left = len;
+    while left > 0 {
+        let take = buffer
+            .len()
+            .min(usize::try_from(left).unwrap_or(usize::MAX));
+        file.read_exact(&mut buffer[..take])?;
+        hasher.update(&buffer[..take]);
+        left -= take as u64;
+    }
+    let id = hasher
+        .try_finalize()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    Ok(id.to_hex().to_string())
 }
 
 /// Refuses a write when `index.lock` is held or disk moved since the core's
@@ -180,6 +196,14 @@ fn check_values(paths: &RepoPaths, expect: &Expect) -> Result<(), Failure> {
 
 /// Hold Git's index lock across a guarded write. Git commands inside this
 /// guard must use a private index if they need to write it.
+///
+/// The lock is ours only while the file at `index.lock` is the one we
+/// created: if something deleted it (a stale-lock removal, another tool) and
+/// another process created its own, renaming or deleting `index.lock` would
+/// act on *their* file. So [`IndexLock::replace`] and `Drop` first check that
+/// the path still names our file (F1 `A7`). On Windows the file is also
+/// opened without `FILE_SHARE_DELETE`, so nobody can delete or rename it
+/// while we hold it.
 pub(crate) struct IndexLock {
     path: Option<PathBuf>,
     file: Option<File>,
@@ -188,18 +212,14 @@ pub(crate) struct IndexLock {
 impl IndexLock {
     pub(crate) fn acquire(paths: &RepoPaths, expect: &Expect) -> Result<Self, Failure> {
         let path = paths.git_dir.join("index.lock");
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|error| Failure {
-                class: if error.kind() == io::ErrorKind::AlreadyExists {
-                    ErrorClass::PreconditionChanged
-                } else {
-                    ErrorClass::Environment
-                },
-                details: format!("{}: {error}", path.display()),
-            })?;
+        let file = create_lock_file(&path).map_err(|error| Failure {
+            class: if error.kind() == io::ErrorKind::AlreadyExists {
+                ErrorClass::PreconditionChanged
+            } else {
+                ErrorClass::Environment
+            },
+            details: format!("{}: {error}", path.display()),
+        })?;
         let lock = Self {
             path: Some(path),
             file: Some(file),
@@ -214,34 +234,136 @@ impl IndexLock {
 
     /// Install an index using Git's lock-and-rename protocol. An empty
     /// snapshot denotes an absent index.
+    ///
+    /// Refused with `PreconditionChanged`, without renaming or deleting
+    /// anything, when `index.lock` is no longer the file we created.
     pub(crate) fn replace(
         mut self,
         git_dir: &Path,
         bytes: &[u8],
         modified: Option<SystemTime>,
-    ) -> io::Result<()> {
+    ) -> Result<(), Failure> {
+        let environment = |error: io::Error| Failure {
+            class: ErrorClass::Environment,
+            details: error.to_string(),
+        };
         let index = git_dir.join("index");
         if bytes.is_empty() {
+            self.ensure_ours(None)?;
             return match fs::remove_file(index) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                result => result,
+                result => result.map_err(environment),
             };
         }
-        let mut file = self.file.take().expect("open lock file");
-        file.write_all(bytes)?;
+        let path = self.path.clone().expect("owned lock");
+        let file = self.file.as_mut().expect("open lock file");
+        file.write_all(bytes).map_err(environment)?;
         if let Some(modified) = modified {
-            file.set_modified(modified)?;
+            file.set_modified(modified).map_err(environment)?;
         }
-        file.sync_all()?;
-        drop(file);
-        fs::rename(self.path.as_ref().expect("owned lock"), index)?;
+        file.sync_all().map_err(environment)?;
+        // On Unix the file stays open across the check and the rename, so
+        // its inode cannot be reused by a file created in between. Windows
+        // cannot rename a file we hold open without `FILE_SHARE_DELETE`, so
+        // the handle is closed first and the path is compared with the file
+        // we just wrote.
+        #[cfg(windows)]
+        let written = {
+            let written = file.metadata().map_err(environment)?;
+            drop(self.file.take());
+            Some(written)
+        };
+        #[cfg(not(windows))]
+        let written = None;
+        self.ensure_ours(written.as_ref())?;
+        fs::rename(&path, index).map_err(environment)?;
         self.path = None;
         Ok(())
     }
+
+    /// `PreconditionChanged` unless `index.lock` is still our file: the one
+    /// whose metadata is `written` (after we closed it), else the one we
+    /// hold open. When it is not, the lock is given up without touching the
+    /// path, so someone else's lock is never renamed or deleted.
+    fn ensure_ours(&mut self, written: Option<&fs::Metadata>) -> Result<(), Failure> {
+        let path = self.path.as_ref().expect("owned lock");
+        let found = fs::symlink_metadata(path);
+        let ours = match (&found, written, self.file.as_ref()) {
+            (Ok(found), Some(written), _) => same_file(written, found),
+            (Ok(found), None, Some(file)) => {
+                file.metadata().is_ok_and(|held| same_file(&held, found))
+            }
+            _ => false,
+        };
+        if ours {
+            return Ok(());
+        }
+        let details = format!(
+            "{} is no longer the lock this write created: another process removed it{}",
+            path.display(),
+            if found.is_ok() {
+                " and created its own"
+            } else {
+                ""
+            }
+        );
+        self.path = None;
+        drop(self.file.take());
+        Err(Failure {
+            class: ErrorClass::PreconditionChanged,
+            details,
+        })
+    }
+}
+
+/// Creates `index.lock` exclusively. On Windows other processes may read and
+/// write it but not delete or rename it while we hold it (F1 `A7`).
+fn create_lock_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE.
+        const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+        options.share_mode(SHARE_READ_WRITE);
+    }
+    options.open(path)
+}
+
+/// Whether two metadata describe the same file: device and inode on Unix.
+#[cfg(unix)]
+fn same_file(held: &fs::Metadata, found: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    held.dev() == found.dev() && held.ino() == found.ino()
+}
+
+/// Std has no stable file id on Windows (`file_index` is unstable), so the
+/// files are compared by size, write time and creation time. Deletion is
+/// denied while we hold the file, so the path can only have changed in the
+/// instant between closing it and renaming it.
+#[cfg(windows)]
+fn same_file(held: &fs::Metadata, found: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    found.is_file()
+        && held.file_size() == found.file_size()
+        && held.last_write_time() == found.last_write_time()
+        && held.creation_time() == found.creation_time()
+}
+
+/// Other platforms: the best std offers without an inode.
+#[cfg(not(any(unix, windows)))]
+fn same_file(held: &fs::Metadata, found: &fs::Metadata) -> bool {
+    found.is_file() && held.len() == found.len() && held.modified().ok() == found.modified().ok()
 }
 
 impl Drop for IndexLock {
     fn drop(&mut self) {
+        // A lock that is no longer ours is left alone (`ensure_ours` gives
+        // it up); ours is closed and deleted.
+        if self.path.is_some() && self.file.is_some() && self.ensure_ours(None).is_err() {
+            return;
+        }
         drop(self.file.take());
         if let Some(path) = &self.path {
             let _ = fs::remove_file(path);
@@ -492,5 +614,83 @@ mod lock_tests {
         assert!(dir.join("HEAD.lock").exists() && dir.join("index").exists());
         assert!(!remove_index_lock(&paths).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("invoke-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn held(git_dir: &Path) -> IndexLock {
+        let path = git_dir.join("index.lock");
+        IndexLock {
+            file: Some(create_lock_file(&path).unwrap()),
+            path: Some(path),
+        }
+    }
+
+    #[test]
+    fn our_own_lock_is_installed_over_the_index() {
+        let dir = scratch("lock-own");
+        fs::write(dir.join("index"), b"old").unwrap();
+        held(&dir).replace(&dir, b"new index", None).unwrap();
+        assert_eq!(fs::read(dir.join("index")).unwrap(), b"new index");
+        assert!(!dir.join("index.lock").exists());
+        // And a lock given up unused is deleted.
+        drop(held(&dir));
+        assert!(!dir.join("index.lock").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// P15a regression for F1 `A7` (replay R6, Linux shell half): a delayed
+    /// stale-lock removal deletes our `index.lock`, another process creates
+    /// its own, and `replace` must not rename that file over `.git/index`
+    /// (nor delete it when the lock is dropped).
+    #[cfg(unix)]
+    #[test]
+    fn a_foreign_lock_is_never_renamed_over_the_index() {
+        let dir = scratch("lock-foreign");
+        fs::write(dir.join("index"), b"the user's index").unwrap();
+        let lock = held(&dir);
+        assert!(
+            remove_index_lock(&RepoPaths {
+                workdir: dir.clone(),
+                git_dir: dir.clone(),
+            })
+            .unwrap()
+        );
+        fs::write(dir.join("index.lock"), b"foreign").unwrap();
+
+        let failure = lock.replace(&dir, b"our new index", None).unwrap_err();
+        assert_eq!(
+            failure.class,
+            ErrorClass::PreconditionChanged,
+            "{failure:?}"
+        );
+        assert_eq!(fs::read(dir.join("index")).unwrap(), b"the user's index");
+        assert_eq!(fs::read(dir.join("index.lock")).unwrap(), b"foreign");
+
+        // Removing the index (an absent snapshot) is refused the same way.
+        let lock = held_after_swap(&dir);
+        let failure = lock.replace(&dir, b"", None).unwrap_err();
+        assert_eq!(failure.class, ErrorClass::PreconditionChanged);
+        assert!(dir.join("index").exists());
+
+        // A lock dropped after the swap leaves the foreign file alone.
+        drop(held_after_swap(&dir));
+        assert_eq!(fs::read(dir.join("index.lock")).unwrap(), b"foreign");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Takes the lock, then lets "another process" swap in its own file.
+    #[cfg(unix)]
+    fn held_after_swap(dir: &Path) -> IndexLock {
+        let _ = fs::remove_file(dir.join("index.lock"));
+        let lock = held(dir);
+        fs::remove_file(dir.join("index.lock")).unwrap();
+        fs::write(dir.join("index.lock"), b"foreign").unwrap();
+        lock
     }
 }
