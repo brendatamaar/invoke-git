@@ -195,6 +195,69 @@ fn linked_worktree_with_relative_git_file_pointer_is_discovered_independently() 
 }
 
 #[test]
+fn relative_gitdir_pointer_displays_no_dotdot_and_matches_remove_guard() {
+    let sb = Sandbox::new();
+    let main = sb.init_repo("main-rel-rm");
+    sb.commit(&main, "a.txt", b"main\n", "initial");
+    sb.git(&main, &["branch", "rel-feature"]);
+
+    let wt_nested = main.join("wt-rel");
+    sb.git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            wt_nested.to_str().unwrap(),
+            "rel-feature",
+        ],
+    );
+    fs::write(wt_nested.join(".git"), "gitdir: ../.git/worktrees/wt-rel\n").unwrap();
+    fs::write(
+        main.join(".git/worktrees/wt-rel/gitdir"),
+        "../../../wt-rel/.git\n",
+    )
+    .unwrap();
+
+    let found_main = discover(&main).unwrap();
+    let mut driver = Driver::open(found_main.paths.clone(), sb.env.clone());
+    let worktrees = &driver.state.fresh_disk().unwrap().advanced.worktrees;
+    assert_eq!(worktrees.len(), 2);
+    for wt in worktrees {
+        assert!(
+            !Path::new(&wt.path)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "worktree path shown to user must not contain '..': {}",
+            wt.path
+        );
+    }
+
+    // Plant an index.lock in the linked worktree admin dir so we verify
+    // `check_worktree_remove_target` matches the relative-pointer worktree
+    // and enforces its guard (instead of failing with "no longer registered"),
+    // even on git < 2.48 where `git worktree remove` itself predates relative pointers.
+    let wt_lock = main.join(".git/worktrees/wt-rel/index.lock");
+    fs::write(&wt_lock, b"busy").unwrap();
+    driver.deliver(Event::WorktreeRemoveRequested {
+        path: wt_nested.to_str().unwrap().to_owned(),
+        force: false,
+    });
+    match driver.outcome() {
+        Some(OpOutcome::Failed(f)) => {
+            assert_eq!(f.class, ErrorClass::PreconditionChanged);
+            assert!(
+                f.details.contains("another git process is running"),
+                "expected target worktree lock guard to match relative pointer, got: {}",
+                f.details
+            );
+        }
+        other => panic!("expected PreconditionChanged from target lock guard, got {other:?}"),
+    }
+    fs::remove_file(&wt_lock).unwrap();
+}
+
+#[test]
 fn worktree_list_detects_locked_and_prunable_worktrees() {
     let sb = Sandbox::new();
     let main = sb.init_repo("main-wt");

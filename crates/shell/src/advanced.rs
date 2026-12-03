@@ -129,13 +129,37 @@ pub(crate) fn is_path_lfs_tracked(
 fn clean_absolute(path: &Path) -> PathBuf {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let text = abs.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+    let stripped = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{rest}"))
     } else if let Some(rest) = text.strip_prefix(r"\\?\") {
         PathBuf::from(rest)
     } else {
         abs
+    };
+    normalize_components(&stripped)
+}
+
+fn normalize_components(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                None | Some(Component::ParentDir | Component::CurDir) => {
+                    out.push(comp.as_os_str());
+                }
+            },
+            Component::Normal(part) => out.push(part),
+        }
     }
+    out
 }
 
 fn folder_name(path: &Path, fallback: &str) -> String {
@@ -287,6 +311,9 @@ pub(crate) fn check_worktree_remove_target(
     let hash_len = repo.object_hash().len_in_bytes();
     let worktrees_dir = common_dir.join("worktrees");
 
+    let target_clean = clean_absolute(Path::new(target_path));
+    let target_str = target_clean.to_string_lossy();
+
     let mut found = None;
     if let Ok(entries) = fs::read_dir(&worktrees_dir) {
         for entry in entries.flatten() {
@@ -298,7 +325,7 @@ pub(crate) fn check_worktree_remove_target(
                 continue;
             };
             let wt_str = wt_root.to_string_lossy();
-            if same_worktree_path(&wt_str, target_path) {
+            if same_worktree_path(&wt_str, &target_str) {
                 found = Some((wt_git_dir, wt_root, gitfile_path));
                 break;
             }
