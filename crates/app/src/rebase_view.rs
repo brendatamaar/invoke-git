@@ -244,7 +244,7 @@ impl RebaseView {
                     self.session.read(cx).state.rebase,
                     RebaseState::Editing { .. }
                 ) {
-                    self.deliver(Event::AbortRequested, cx);
+                    self.deliver(Event::RebaseCancelRequested, cx);
                 }
                 self.stage = Stage::Idle;
                 cx.emit(RebaseViewEvent::BackToHistory);
@@ -515,7 +515,9 @@ impl Render for RebaseView {
                 .child(
                     Button::new("rebase-running-abort", "Abort rebase").on_click(
                         move |_, _, cx| {
-                            abort.update(cx, |this, cx| this.deliver(Event::AbortRequested, cx));
+                            abort.update(cx, |this, cx| {
+                                this.deliver(Event::RebaseCancelRequested, cx)
+                            });
                         },
                     ),
                 )

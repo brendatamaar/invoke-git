@@ -144,14 +144,27 @@ pub fn step(mut state: RepoState, event: Event) -> (RepoState, Vec<Command>) {
                 Err(ConflictRefusal::SkipNotAvailable)
             }
         }),
+        // `R21`: an open or queued draft is not a paused operation, so it
+        // never swallows this.
         Event::AbortRequested => match state.rebase {
+            RebaseState::Running { ref mut intent, .. }
+            | RebaseState::Reading { ref mut intent, .. } => *intent = RebaseIntent::AbortAtPause,
+            RebaseState::Idle
+            | RebaseState::Editing { .. }
+            | RebaseState::Queued(_)
+            | RebaseState::Paused(_)
+            | RebaseState::Done
+            | RebaseState::Aborted => request_abort(&mut state),
+        },
+        Event::RebaseCancelRequested => match state.rebase {
             RebaseState::Editing { .. } => state.rebase = RebaseState::Aborted,
             RebaseState::Queued(op) => cancel(&mut state, op, &mut commands),
             RebaseState::Running { ref mut intent, .. }
             | RebaseState::Reading { ref mut intent, .. } => *intent = RebaseIntent::AbortAtPause,
-            _ => request_conflict(&mut state, Action::Abort, |operation| {
-                Ok(WriteRequest::Abort { operation })
-            }),
+            // It reached its pause before the click landed.
+            RebaseState::Paused(_) => request_abort(&mut state),
+            // No rebase of the app's: whatever else is paused is not meant.
+            RebaseState::Idle | RebaseState::Done | RebaseState::Aborted => {}
         },
         Event::UndoRequested => match state.undo.top() {
             Ok(_) => enqueue(&mut state, WriteRequest::Undo),
@@ -1644,6 +1657,12 @@ fn request_replay(
 
 fn refuse_conflict(state: &mut RepoState, action: Action, reason: ConflictRefusal) {
     refuse_because(state, action, Refusal::Conflict(reason));
+}
+
+fn request_abort(state: &mut RepoState) {
+    request_conflict(state, Action::Abort, |operation| {
+        Ok(WriteRequest::Abort { operation })
+    });
 }
 
 fn operation_name(operation: Operation) -> &'static str {

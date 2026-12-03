@@ -832,3 +832,87 @@ fn a_pick_or_revert_needs_tracked_files_unchanged() {
         }
     }
 }
+
+// P17: `R21`.
+
+/// Lands a newer read of `disk`.
+fn reread(state: RepoState, disk: DiskState) -> (RepoState, Vec<Command>) {
+    let (state, commands) = step(state, Event::RefreshRequested);
+    let [Command::ReadState { read, .. }] = commands.as_slice() else {
+        panic!("{commands:?}");
+    };
+    step(state, Event::StateRead { read: *read, disk })
+}
+
+/// An interactive rebase draft opened on a clean repo, then an outside merge.
+fn draft_under_a_merge() -> (RepoState, DiskState) {
+    let plan = RebasePlan::new(oid_of('b'), vec![(oid_of('a'), RebaseAction::Pick)]).unwrap();
+    let (state, _) = step(
+        opened(disk(Phase::Clean, LockState::Free)),
+        Event::RebasePlanEdited(plan),
+    );
+    assert!(matches!(state.rebase, RebaseState::Editing { .. }));
+    let merging = disk(
+        Phase::Merging {
+            conflicts: Conflicts::from_parts(
+                [(path_named("a.txt"), ConflictKind::BothModified)],
+                [],
+            ),
+        },
+        LockState::Free,
+    );
+    let (state, _) = reread(state, merging.clone());
+    (state, merging)
+}
+
+/// `R21`: an open draft never swallows the Abort of a paused operation, and
+/// closing the draft never aborts it.
+#[test]
+fn abort_and_closing_the_rebase_draft_are_different_requests() {
+    let (state, _) = draft_under_a_merge();
+    let (after, commands) = step(state, Event::AbortRequested);
+    assert_eq!(
+        run_git(&commands),
+        Some(&GitArgs::Abort {
+            operation: Operation::Merge
+        })
+    );
+    assert!(matches!(after.rebase, RebaseState::Editing { .. }));
+
+    let (state, _) = draft_under_a_merge();
+    let (after, commands) = step(state, Event::RebaseCancelRequested);
+    assert!(commands.is_empty(), "{commands:?}");
+    assert_eq!(after.rebase, RebaseState::Aborted);
+    // With no rebase of the app's left, it still leaves the merge alone.
+    let (after, commands) = step(after, Event::RebaseCancelRequested);
+    assert!(commands.is_empty(), "{commands:?}");
+    assert!(after.ops.queued.is_empty() && after.ops.running.is_none());
+}
+
+/// `R21`: nor does a rebase that is only queued.
+#[test]
+fn a_queued_rebase_does_not_swallow_an_abort() {
+    let plan = RebasePlan::new(oid_of('b'), vec![(oid_of('a'), RebaseAction::Pick)]).unwrap();
+    let (state, _) = step(
+        opened(disk(Phase::Clean, LockState::Free)),
+        Event::RebasePlanEdited(plan),
+    );
+    let mut merging = disk(
+        Phase::Merging {
+            conflicts: Conflicts::default(),
+        },
+        LockState::HeldByOther,
+    );
+    let (state, _) = reread(state, merging.clone());
+    let (state, _) = step(state, Event::RebaseStartRequested);
+    assert!(matches!(state.rebase, RebaseState::Queued(_)));
+    let (state, _) = step(state, Event::AbortRequested);
+    merging.lock = LockState::Free;
+    let (_, commands) = reread(state, merging);
+    assert_eq!(
+        run_git(&commands),
+        Some(&GitArgs::Abort {
+            operation: Operation::Merge
+        })
+    );
+}

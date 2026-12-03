@@ -281,6 +281,7 @@ fn event() -> impl Strategy<Value = Event> {
         2 => Just(Event::ContinueRequested),
         1 => Just(Event::SkipRequested),
         2 => Just(Event::AbortRequested),
+        1 => Just(Event::RebaseCancelRequested),
         1 => Just(Event::RefreshRequested),
         1 => Just(Event::NoticeDismissed),
         1 => Just(Event::RemoveStaleLockRequested),

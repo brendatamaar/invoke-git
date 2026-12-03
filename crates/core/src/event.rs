@@ -69,7 +69,13 @@ pub enum Event {
         mode: ResetMode,
     },
     SkipRequested,
+    /// Abort the paused operation (during the app's own rebase run: abort at
+    /// its next pause).
     AbortRequested,
+    /// Give up the app's interactive rebase from its editor or running view:
+    /// close the draft, drop the queued run, or abort at its next pause.
+    /// Never touches an operation the app did not start from that draft.
+    RebaseCancelRequested,
     OpCancelRequested(OpId),
     AuthAnswered(OpId, AuthAnswer),
     UndoRequested,
