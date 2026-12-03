@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -20,7 +20,7 @@ use invoke_core::{
 
 use crate::askpass::AskpassServer;
 use crate::classify::{classify, classify_commit, classify_stash_save};
-use crate::git::{Git, Invocation, invocations};
+use crate::git::{Git, Invocation, invocation, invocations};
 use crate::precondition::{self, RepoPaths};
 use crate::progress::{self, Lines};
 use crate::tree::{self, ProcessTree};
@@ -414,6 +414,9 @@ impl Job {
         {
             return self.run_checkout_pr(remote, &remote_ref.0, &local_branch.0);
         }
+        if matches!(self.args, GitArgs::Commit { .. }) {
+            return self.run_commit();
+        }
         // Task 23: a request is one git run, except taking a side whole,
         // which is two; it stops at the first one that fails.
         let mut outcome = OpOutcome::Succeeded;
@@ -561,11 +564,66 @@ impl Job {
         }
     }
 
+    /// F1 `A2` (DECISIONS 2026-12-03): a commit runs with our
+    /// [`precondition::IndexLock`] held on `.git/index` from the
+    /// expected-state check until the index is installed. git commits from
+    /// a private copy (`GIT_INDEX_FILE`), which its hooks also see and may
+    /// `git add` to; no other process can stage into the commit, or commit
+    /// first and become its parent, in between. The copy is installed only
+    /// when the commit landed; a failed or cancelled commit leaves the index
+    /// as it was.
+    fn run_commit(&self) -> OpOutcome {
+        let environment = |what: &str, error: std::io::Error| {
+            failed(ErrorClass::Environment, format!("{what}: {error}"))
+        };
+        let mut lock = match precondition::IndexLock::acquire(&self.paths, &self.expect) {
+            Ok(lock) => lock,
+            Err(failure) => return OpOutcome::Failed(failure),
+        };
+        let scratch = match precondition::ScratchDir::for_index(&self.paths) {
+            Ok(scratch) => scratch,
+            Err(error) => return environment("create private index", error),
+        };
+        let copy = scratch.0.join("index");
+        if let Err(error) = precondition::copy_index(&self.paths, &self.expect.index, &copy) {
+            return environment("copy index", error);
+        }
+        if self.cancelled() {
+            return OpOutcome::Cancelled;
+        }
+        let outcome = self.run_one_on(invocation(&self.args), Some(&copy));
+        if outcome != OpOutcome::Succeeded {
+            return outcome;
+        }
+        // The commit is on disk (R04: also one whose cancel lost the race),
+        // so it is reported as made whatever happens next. Should the index
+        // not install, `.git/index` keeps the content that was committed,
+        // less what a hook staged.
+        let _ = precondition::read_copy(&copy)
+            .map_err(|error| Failure {
+                class: ErrorClass::Environment,
+                details: error.to_string(),
+            })
+            .and_then(|(bytes, modified)| {
+                lock.still_holds(&self.paths, &self.expect.index)?;
+                lock.replace(&self.paths.git_dir, &bytes, modified)
+            });
+        OpOutcome::Succeeded
+    }
+
     fn run_one(&self, run: Invocation) -> OpOutcome {
+        self.run_one_on(run, None)
+    }
+
+    /// [`Self::run_one`], with git's index at `index` when given.
+    fn run_one_on(&self, run: Invocation, index: Option<&Path>) -> OpOutcome {
         let mut command = self.git.command(&self.paths.workdir);
         command
             .args(&run.args)
             .envs(self.env.iter().map(|(key, value)| (key, value)));
+        if let Some(index) = index {
+            command.env("GIT_INDEX_FILE", index);
+        }
         // Task 23: continuing makes commits from the prepared message and
         // must never wait for an editor nobody can see. Set last, so neither
         // the user's `GIT_EDITOR` nor the extra environment brings one back.
