@@ -164,7 +164,7 @@ Undo restores refs and the index to their exact values before an operation (law 
 **What an undo point records** (taken by `SnapshotForUndo` before every write)
 
 - Every ref the operation may move, with its old object id (HEAD, the current branch, branches named in the op)
-- The index tree, written as a tree object (`git write-tree`) so it is kept in the object store
+- The index. An operation that rewrites it (commit, amend, stage, switch, mixed reset) saves the index file's bytes, its timestamp and any shared index, plus the tree it makes, in one tree object, so intent-to-add, skip-worktree and assume-unchanged entries survive (P18). Other operations save the tree the index makes (`git write-tree`). Either way the saved tree is kept in the object store
 - For discards only: the discarded content, stored as blobs, plus file paths and modes
 - The operation's label ("Commit 'Fix login'", "Discard 3 lines in auth.rs") for the UI
 
@@ -172,7 +172,7 @@ Undo restores refs and the index to their exact values before an operation (law 
 
 1. Check each recorded ref still points where the operation left it, and that `HEAD` is where the operation left it; if anything else moved them since, refuse and explain (never undo over someone else's change). This includes the index: an undo after the index changed for another reason (an outside `git add`, or a refresh that rewrote it) is refused, and the UI says the repo changed.
 2. Restore refs with `git update-ref` using the old value as the expected value, so it is atomic against races. When the operation moved `HEAD` (switch, rename, create and switch), move `HEAD` back first.
-3. Restore the index with `git read-tree` from the saved tree.
+3. Restore the index file's saved bytes through Git's lock-and-rename protocol (`index.lock`, held from the expected-state check when `HEAD` does not move). A point saved before P18 holds only a tree: it is restored with `git read-tree`, and refused while the index holds an entry a tree cannot represent.
 4. For a discard, write the saved blobs back to their paths.
 5. Undoing a branch switch also puts the old branch's files back in the worktree (it is a checkout), because the user asked for the files to change.
 

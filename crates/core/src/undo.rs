@@ -28,7 +28,9 @@ pub struct UndoEntry {
     /// What was true before the operation. `point.op` names the saved tree
     /// under `refs/invoke-git/undo/<op>`.
     pub point: UndoPoint,
-    /// The saved index tree.
+    /// The saved index: for `Rewrites` and `RestoreBytes`, a tree holding
+    /// the index file's bytes (shell `save_index_bytes`); otherwise the tree
+    /// the index makes.
     pub tree: Oid,
     /// The same refs as `point.refs`, as the operation left them. If disk
     /// differs at undo time, someone else moved them and undo refuses.
@@ -98,6 +100,55 @@ pub enum Reversal {
     Discard { path: RepoPath },
 }
 
+impl Reversal {
+    /// Whether an entry with this reversal can be undone: the one value
+    /// [`UndoEntry::reversible`] may hold for it.
+    pub fn reversible(&self) -> Reversible {
+        match self {
+            Reversal::Never(why) => Reversible::No(*why),
+            Reversal::StashKept(_) => Reversible::No(Irreversible::StashNotOnTop),
+            Reversal::Refs | Reversal::StashStore(_) | Reversal::Discard { .. } => Reversible::Yes,
+        }
+    }
+}
+
+impl UndoEntry {
+    /// P18 (`D5`, `R03`): what every entry the core records satisfies and
+    /// [`plan`] and the shell rely on. A stored entry that breaks it is
+    /// refused when it is read back (`undo_codec::decode`), never guessed at.
+    /// - `after_refs` names the same refs as `point.refs`, in the same order;
+    /// - `reversible` is what `point.reverse` implies
+    ///   ([`Reversal::reversible`]);
+    /// - a `RestoreBytes` operation recorded no ref and left `HEAD` where it
+    ///   was: its undo restores the index file and nothing else.
+    pub fn well_formed(&self) -> Result<(), String> {
+        let point = &self.point;
+        if let Some(at) = ref_mismatch(&point.refs, &self.after_refs) {
+            return Err(format!("after_refs do not match the recorded refs at {at}"));
+        }
+        if self.reversible != point.reverse.reversible() {
+            return Err(format!(
+                "reversible {:?} does not match reversal {:?}",
+                self.reversible, point.reverse
+            ));
+        }
+        if point.index_effect == IndexEffect::RestoreBytes
+            && (!point.refs.is_empty() || point.head != self.after_head)
+        {
+            return Err("an index-bytes restore records no ref and no HEAD move".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// The first position at which `after` does not name the ref `before` names
+/// (one list longer counts), if any.
+fn ref_mismatch(before: &[RefValue], after: &[RefValue]) -> Option<usize> {
+    (0..before.len().max(after.len())).find(|&at| {
+        before.get(at).map(|value| &value.name) != after.get(at).map(|value| &value.name)
+    })
+}
+
 /// Where the point of the operation in flight is in its life.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum UndoPending {
@@ -123,9 +174,9 @@ pub enum UndoPending {
 pub struct UndoReplay {
     pub op: OpId,
     pub refs: Vec<RestoreRef>,
-    /// Saved index tree to read back.
+    /// The saved index (see [`UndoEntry::tree`]).
     pub tree: Oid,
-    /// Whether `tree` is read back into the index. `Untouched` for
+    /// Whether and how `tree` is put back into the index. `Untouched` for
     /// operations that never changed it.
     pub index_effect: IndexEffect,
     /// Where `HEAD` must go back to, when the operation moved it (task 15).
@@ -247,6 +298,19 @@ impl UndoStack {
 /// recorded refs are ever touched).
 pub fn plan(undo: &UndoStack, disk: &DiskState, op: OpId) -> Result<UndoReplay, Refusal> {
     let entry = undo.top()?;
+    // P18 (`D5`): a recorded ref with no after value (or one paired with
+    // another ref's) cannot be checked, so it counts as moved: pairing by
+    // position would skip it and report an exact restore that is not.
+    if let Some(at) = ref_mismatch(&entry.point.refs, &entry.after_refs) {
+        let name = entry
+            .point
+            .refs
+            .get(at)
+            .or_else(|| entry.after_refs.get(at))
+            .map(|value| value.name.clone())
+            .expect("a mismatch is inside one of the lists");
+        return Err(Refusal::Changed(UndoMoved::Ref(name)));
+    }
     if let Reversal::StashStore(stashed) = &entry.point.reverse {
         return plan_stash_store(entry, stashed, disk, op);
     }
@@ -262,6 +326,11 @@ pub fn plan(undo: &UndoStack, disk: &DiskState, op: OpId) -> Result<UndoReplay, 
     let head = head_restore(entry, disk);
     if head.is_none() && entry.after_head != entry.point.head {
         // The operation moved `HEAD` but the old place was not recorded.
+        return Err(Refusal::Changed(UndoMoved::Head));
+    }
+    // P18 (`D5`): an index-bytes restore puts back the index file only, so
+    // `HEAD` (moved by someone else while the write ran) would stay put.
+    if entry.point.index_effect == IndexEffect::RestoreBytes && head.is_some() {
         return Err(Refusal::Changed(UndoMoved::Head));
     }
     let mut refs = Vec::with_capacity(entry.point.refs.len());

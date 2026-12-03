@@ -86,10 +86,13 @@ impl UndoRunner {
         }
     }
 
-    /// The tree is written from a private copy of the index file
-    /// (`GIT_INDEX_FILE`): `git write-tree` on the real index rewrites it
-    /// (cache-tree), which would change its id under the operation's
-    /// expected value.
+    /// An operation that rewrites the index (`Rewrites`, `RestoreBytes`)
+    /// saves the index file's bytes, so its undo puts back intent-to-add,
+    /// skip-worktree and assume-unchanged entries too (P18, `D1`; a tree
+    /// cannot hold them). Any other saves the tree the index makes, written
+    /// from a private copy of the index file (`GIT_INDEX_FILE`): `git
+    /// write-tree` on the real index rewrites it (cache-tree), which would
+    /// change its id under the operation's expected value.
     fn try_snapshot(&self, point: &UndoPoint) -> Result<Oid, Failure> {
         let op = point.op;
         let fail = |class, details: String| Failure { class, details };
@@ -118,43 +121,19 @@ impl UndoRunner {
             ));
         }
         let real = self.paths.git_dir.join("index");
-        if point.index_effect == IndexEffect::RestoreBytes {
-            let _lock = precondition::IndexLock::acquire(&self.paths, &current)?;
-            return self
-                .save_index_bytes(op, &real)
-                .map_err(|details| fail(ErrorClass::Bug, details));
-        }
-        let discard_lock = matches!(point.reverse, Reversal::Discard { .. })
+        let save_bytes = matches!(
+            point.index_effect,
+            IndexEffect::Rewrites | IndexEffect::RestoreBytes
+        );
+        let lock = (save_bytes || matches!(point.reverse, Reversal::Discard { .. }))
             .then(|| precondition::IndexLock::acquire(&self.paths, &current))
             .transpose()?;
-        let copy = self
-            .paths
-            .git_dir
-            .join(format!("invoke-undo-index-{}", op.0));
-        // An absent index is an empty one: write-tree gives the empty tree.
-        if real.exists() {
-            fs::copy(&real, &copy)
-                .map_err(|error| fail(ErrorClass::Environment, format!("copy index: {error}")))?;
-        }
-        let written = self.run_plumbing(
-            &["write-tree"],
-            &[("GIT_INDEX_FILE", copy.as_os_str())],
-            None,
-        );
-        let _ = fs::remove_file(&copy);
-        let tree = written.map_err(|details| fail(ErrorClass::Bug, details))?;
-        if let Some(lock) = &discard_lock {
-            lock.verify(&self.paths, &current)?;
-        } else if self.paths.git_dir.join("index.lock").exists() {
-            return Err(fail(
-                ErrorClass::PreconditionChanged,
-                "index.lock is held".into(),
-            ));
-        }
-        let tree = Oid::from_hex(tree.trim())
-            .map_err(|error| fail(ErrorClass::Bug, format!("write-tree: {error:?}")))?;
-        self.run(&["update-ref", &undo_ref(op), tree.as_hex()], &[], None)
-            .map_err(|details| fail(ErrorClass::Bug, details))?;
+        let tree = if save_bytes {
+            self.save_index_bytes(op, &real)
+                .map_err(|details| fail(ErrorClass::Bug, details))?
+        } else {
+            self.save_index_tree(op, &real, lock.as_ref(), &current)?
+        };
         // Task 20: a drop's undo needs the stash commit, which nothing but
         // the stash list keeps alive.
         if let Reversal::StashStore(entry) | Reversal::StashKept(entry) = &point.reverse {
@@ -170,6 +149,47 @@ impl UndoRunner {
         if let Reversal::Discard { path } = &point.reverse {
             self.save_file(&discard_ref(op), path)?;
         }
+        Ok(tree)
+    }
+
+    /// Saves the tree the index makes under [`undo_ref`], from a private
+    /// copy. With `lock` held, the index is checked again afterwards.
+    fn save_index_tree(
+        &self,
+        op: OpId,
+        real: &std::path::Path,
+        lock: Option<&precondition::IndexLock>,
+        current: &invoke_core::Expect,
+    ) -> Result<Oid, Failure> {
+        let fail = |class, details: String| Failure { class, details };
+        let copy = self
+            .paths
+            .git_dir
+            .join(format!("invoke-undo-index-{}", op.0));
+        // An absent index is an empty one: write-tree gives the empty tree.
+        if real.exists() {
+            fs::copy(real, &copy)
+                .map_err(|error| fail(ErrorClass::Environment, format!("copy index: {error}")))?;
+        }
+        let written = self.run_plumbing(
+            &["write-tree"],
+            &[("GIT_INDEX_FILE", copy.as_os_str())],
+            None,
+        );
+        let _ = fs::remove_file(&copy);
+        let tree = written.map_err(|details| fail(ErrorClass::Bug, details))?;
+        if let Some(lock) = lock {
+            lock.verify(&self.paths, current)?;
+        } else if self.paths.git_dir.join("index.lock").exists() {
+            return Err(fail(
+                ErrorClass::PreconditionChanged,
+                "index.lock is held".into(),
+            ));
+        }
+        let tree = Oid::from_hex(tree.trim())
+            .map_err(|error| fail(ErrorClass::Bug, format!("write-tree: {error:?}")))?;
+        self.run(&["update-ref", &undo_ref(op), tree.as_hex()], &[], None)
+            .map_err(|details| fail(ErrorClass::Bug, details))?;
         Ok(tree)
     }
 
@@ -263,6 +283,32 @@ impl UndoRunner {
         if replay.index_effect == IndexEffect::RestoreBytes {
             return self.restore_index_bytes(replay);
         }
+        // P18 (`D1`): an entry saved before P18 holds a plain tree, which
+        // would drop intent-to-add, skip-worktree and assume-unchanged
+        // entries. Refused while the index has one, before anything moves.
+        if replay.index_effect == IndexEffect::RewritesTree
+            && let Err(failure) = self.tree_can_hold_the_index()
+        {
+            return OpOutcome::Failed(failure);
+        }
+        // P18 (`D1`): the saved index is read before anything changes. When
+        // `HEAD` stays, the index lock is held from the expected-state check
+        // across the ref transaction to the index install; a `HEAD` move
+        // (`git switch`) needs the lock itself, so then it is taken after.
+        let saved = match replay.index_effect {
+            IndexEffect::Rewrites => match self.saved_index(&replay.tree) {
+                Ok(saved) => Some(saved),
+                Err(details) => return failed(ErrorClass::Bug, details),
+            },
+            _ => None,
+        };
+        let mut lock = None;
+        if saved.is_some() && replay.head.is_none() {
+            match precondition::IndexLock::acquire(&self.paths, &replay.expect) {
+                Ok(held) => lock = Some(held),
+                Err(failure) => return OpOutcome::Failed(failure),
+            }
+        }
         let zero = "0".repeat(replay.tree.as_hex().len());
         let transaction = |restore: bool| {
             let mut script = String::from("start\n");
@@ -325,16 +371,78 @@ impl UndoRunner {
             });
             return failed(ErrorClass::PreconditionChanged, format!("{details}{back}"));
         }
-        if replay.index_effect == IndexEffect::Rewrites
-            && let Err(details) = self.run(&["read-tree", replay.tree.as_hex()], &[], None)
-        {
-            let rollback = match refs(false) {
+        let index = match (replay.index_effect, saved) {
+            (IndexEffect::Rewrites, Some((bytes, modified))) => {
+                let held = match lock.take() {
+                    Some(held) => Ok(held),
+                    None => precondition::current(&self.paths)
+                        .map_err(|details| Failure {
+                            class: ErrorClass::Bug,
+                            details,
+                        })
+                        .and_then(|now| precondition::IndexLock::acquire(&self.paths, &now)),
+                };
+                held.and_then(|held| held.replace(&self.paths.git_dir, &bytes, modified))
+                    .map_err(|failure| Failure {
+                        class: failure.class,
+                        details: format!("restore index: {}", failure.details),
+                    })
+            }
+            (IndexEffect::RewritesTree, _) => self
+                .run(&["read-tree", replay.tree.as_hex()], &[], None)
+                .map(|_| ())
+                .map_err(|details| Failure {
+                    class: ErrorClass::Bug,
+                    details,
+                }),
+            _ => Ok(()),
+        };
+        if let Err(failure) = index {
+            let mut rollback = match refs(false) {
                 Ok(_) => "refs rolled back".to_owned(),
                 Err(error) => format!("refs could NOT be rolled back: {error}"),
             };
-            return failed(ErrorClass::Bug, format!("{details}\n{rollback}"));
+            if let Some(restore) = &replay.head {
+                rollback.push_str(&match self.rollback_head(restore, &replay.expect.head) {
+                    Ok(()) => "\nHEAD put back".to_owned(),
+                    Err(error) => format!("\nHEAD could NOT be put back: {error}"),
+                });
+            }
+            return failed(failure.class, format!("{}\n{rollback}", failure.details));
         }
         OpOutcome::Succeeded
+    }
+
+    /// P18 (`D1`): `Failed` when the index holds an entry a tree cannot
+    /// represent (intent-to-add, skip-worktree, assume-unchanged), which a
+    /// `git read-tree` of a saved tree would silently drop.
+    fn tree_can_hold_the_index(&self) -> Result<(), Failure> {
+        use gix::index::entry::Flags;
+        let repo = precondition::open(&self.paths).map_err(|details| Failure {
+            class: ErrorClass::Bug,
+            details,
+        })?;
+        let index = repo.index_or_empty().map_err(|error| Failure {
+            class: ErrorClass::Bug,
+            details: format!("read index: {error}"),
+        })?;
+        let special = Flags::INTENT_TO_ADD | Flags::SKIP_WORKTREE | Flags::ASSUME_VALID;
+        match index
+            .entries()
+            .iter()
+            .find(|entry| entry.flags.intersects(special))
+        {
+            None => Ok(()),
+            Some(entry) => Err(Failure {
+                class: ErrorClass::Expected,
+                details: format!(
+                    "this undo point saved the index as a tree, which cannot keep the \
+                     intent-to-add, skip-worktree or assume-unchanged entry {}; \
+                     undo refused so it is not lost",
+                    entry.path(&index)
+                ),
+            }),
+        }
     }
 
     fn restore_index_bytes(&self, replay: &UndoReplay) -> OpOutcome {
@@ -342,45 +450,7 @@ impl UndoRunner {
             Ok(lock) => lock,
             Err(failure) => return OpOutcome::Failed(failure),
         };
-        let result = (|| {
-            let repo = precondition::open(&self.paths)?;
-            let id = gix::ObjectId::from_hex(replay.tree.as_hex().as_bytes())
-                .map_err(|error| error.to_string())?;
-            let tree = repo.find_tree(id).map_err(|error| error.to_string())?;
-            let read = |name: &str| -> Result<gix::Blob<'_>, String> {
-                let entry = tree
-                    .lookup_entry_by_path(name)
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| format!("index snapshot is missing {name}"))?;
-                repo.find_blob(entry.object_id())
-                    .map_err(|error| error.to_string())
-            };
-            let index = read("index")?;
-            let modified = if index.data.is_empty() {
-                None
-            } else {
-                Some(index_timestamp(&read("index-time")?.data)?)
-            };
-            if let Some(name) = shared_index_name(&index.data, repo.object_hash())? {
-                let base = read(&name)?;
-                let path = self.paths.git_dir.join(&name);
-                match fs::read(&path) {
-                    Ok(bytes) if bytes == base.data => {}
-                    Ok(_) => return Err(format!("{name} differs from the saved shared index")),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        let scratch = precondition::ScratchDir::for_index(&self.paths)
-                            .map_err(|error| format!("prepare shared index restore: {error}"))?;
-                        let copy = scratch.0.join(&name);
-                        fs::write(&copy, &base.data)
-                            .and_then(|()| fs::rename(&copy, &path))
-                            .map_err(|error| format!("restore {name}: {error}"))?;
-                    }
-                    Err(error) => return Err(format!("read {name}: {error}")),
-                }
-            }
-            Ok((index.data.clone(), modified))
-        })();
-        match result {
+        match self.saved_index(&replay.tree) {
             Ok((bytes, modified)) => match lock.replace(&self.paths.git_dir, &bytes, modified) {
                 Ok(()) => OpOutcome::Succeeded,
                 Err(failure) => {
@@ -389,6 +459,48 @@ impl UndoRunner {
             },
             Err(details) => failed(ErrorClass::Bug, details),
         }
+    }
+
+    /// The index bytes and timestamp `save_index_bytes` kept in `tree`. A
+    /// split index's shared index is written back first when it is gone
+    /// (it is named by its checksum, so nothing else can be there).
+    fn saved_index(&self, tree: &Oid) -> Result<(Vec<u8>, Option<SystemTime>), String> {
+        let repo = precondition::open(&self.paths)?;
+        let id =
+            gix::ObjectId::from_hex(tree.as_hex().as_bytes()).map_err(|error| error.to_string())?;
+        let tree = repo.find_tree(id).map_err(|error| error.to_string())?;
+        let read = |name: &str| -> Result<gix::Blob<'_>, String> {
+            let entry = tree
+                .lookup_entry_by_path(name)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("index snapshot is missing {name}"))?;
+            repo.find_blob(entry.object_id())
+                .map_err(|error| error.to_string())
+        };
+        let index = read("index")?;
+        let modified = if index.data.is_empty() {
+            None
+        } else {
+            Some(index_timestamp(&read("index-time")?.data)?)
+        };
+        if let Some(name) = shared_index_name(&index.data, repo.object_hash())? {
+            let base = read(&name)?;
+            let path = self.paths.git_dir.join(&name);
+            match fs::read(&path) {
+                Ok(bytes) if bytes == base.data => {}
+                Ok(_) => return Err(format!("{name} differs from the saved shared index")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let scratch = precondition::ScratchDir::for_index(&self.paths)
+                        .map_err(|error| format!("prepare shared index restore: {error}"))?;
+                    let copy = scratch.0.join(&name);
+                    fs::write(&copy, &base.data)
+                        .and_then(|()| fs::rename(&copy, &path))
+                        .map_err(|error| format!("restore {name}: {error}"))?;
+                }
+                Err(error) => return Err(format!("read {name}: {error}")),
+            }
+        }
+        Ok((index.data.clone(), modified))
     }
 
     /// Puts `HEAD` where the operation found it.

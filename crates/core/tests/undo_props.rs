@@ -409,3 +409,71 @@ fn a_failed_commit_leaves_no_point() {
     assert!(commands.contains(&Command::PruneUndo(vec![op])));
     sim.state = state;
 }
+
+/// P18 (`D5`, Law 8): a recorded ref with no after value is never skipped.
+/// `point.refs = [main, dev]` with `after_refs = [main]` used to be paired by
+/// position (`zip`), so the plan restored `main` alone and left `dev`
+/// unchecked and unrestored. Every mismatch refuses, naming the ref.
+#[test]
+fn a_recorded_ref_without_its_after_value_refuses_the_undo() {
+    let mut sim = Sim::new();
+    sim.apply(&Step::Commit { amend: false });
+    let good = sim.state.undo.entries.back().unwrap().clone();
+    assert_eq!(good.point.refs.len(), 1);
+    let dev = RefValue {
+        name: ref_of("dev"),
+        oid: sim.world.refs.get(&ref_of("dev")).cloned(),
+    };
+    let disk = sim.world.disk();
+    let plan_of = |entry: UndoEntry| {
+        let mut stack = UndoStack::default();
+        stack.entries.push_back(entry);
+        undo::plan(&stack, &disk, OpId(77))
+    };
+    assert!(plan_of(good.clone()).is_ok(), "the good entry plans");
+
+    let mut shorter = good.clone();
+    shorter.point.refs.push(dev.clone());
+    let mut longer = good.clone();
+    longer.after_refs.push(dev.clone());
+    let mut renamed = good.clone();
+    renamed.after_refs[0].name = ref_of("topic");
+    let mut swapped = good.clone();
+    swapped.point.refs.push(dev.clone());
+    swapped.after_refs.insert(0, dev.clone());
+    for (entry, moved) in [
+        (shorter, ref_of("dev")),
+        (longer, ref_of("dev")),
+        (renamed, ref_of(sim.world.head)),
+        (swapped, ref_of(sim.world.head)),
+    ] {
+        assert_eq!(
+            plan_of(entry.clone()),
+            Err(Refusal::Changed(UndoMoved::Ref(moved))),
+            "{entry:?}"
+        );
+    }
+}
+
+/// P18 (`D5`): an index-bytes restore never moves `HEAD`, so an entry whose
+/// `HEAD` was moved while the write ran is refused, not half undone.
+#[test]
+fn an_index_bytes_restore_never_plans_a_head_move() {
+    let mut sim = Sim::new();
+    sim.apply(&Step::Commit { amend: false });
+    let mut entry = sim.state.undo.entries.back().unwrap().clone();
+    entry.point.index_effect = IndexEffect::RestoreBytes;
+    entry.point.refs.clear();
+    entry.after_refs.clear();
+    entry.point.head = HeadTarget::Branch(BranchName("dev".into()));
+    let mut stack = UndoStack::default();
+    stack.entries.push_back(entry.clone());
+    assert_eq!(
+        undo::plan(&stack, &sim.world.disk(), OpId(78)),
+        Err(Refusal::Changed(UndoMoved::Head))
+    );
+    entry.point.head = entry.after_head.clone();
+    stack.entries[0] = entry;
+    let replay = undo::plan(&stack, &sim.world.disk(), OpId(78)).unwrap();
+    assert_eq!((replay.head, replay.refs), (None, Vec::new()));
+}
