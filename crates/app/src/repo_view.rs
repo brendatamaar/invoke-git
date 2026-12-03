@@ -1700,7 +1700,16 @@ impl Render for RepoView {
             any = true;
         }
         if let Some(text) = &self.local_notice {
-            banners = banners.child(Banner::new(BannerKind::Warning, text.clone()));
+            banners = banners.child(
+                Banner::new(BannerKind::Warning, text.clone()).action(
+                    Button::new("dismiss-local-notice", "Dismiss")
+                        .ghost()
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.local_notice = None;
+                            cx.notify();
+                        })),
+                ),
+            );
             any = true;
         }
         if let Some(message) = read_failed_message {

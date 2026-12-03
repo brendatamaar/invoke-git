@@ -268,11 +268,9 @@ impl BranchPanel {
     fn deliver(&self, event: Event, cx: &mut Context<Self>) {
         self.session.update(cx, |session, cx| {
             // P20 (F1 C3): never wipe a lasting ReadFailed notice when a
-            // branch action is sent while reads are still failing.
+            // branch action is sent; other notices still clear so a repeated
+            // refusal re-triggers the stuck banner.
             if !matches!(
-                session.state.reads.freshness,
-                invoke_core::Freshness::Failed { .. }
-            ) && !matches!(
                 session.state.notice,
                 Some(invoke_core::Notice::ReadFailed { .. })
             ) {
