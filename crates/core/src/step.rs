@@ -530,25 +530,10 @@ fn running_mut(state: &mut RepoState, op: OpId) -> Option<&mut RunningOp> {
 
 fn cancel(state: &mut RepoState, op: OpId, commands: &mut Vec<Command>) {
     if let Some(running) = running_mut(state, op) {
-        // Task 20: `git stash` is not atomic (it saves the stash, then
-        // resets the worktree), so a running stash op is never killed:
-        // law 13 would not hold. It is local and quick.
-        // Task 23: the same for the conflict flow. Killing an abort or a
-        // continue half way would leave git between two states of its own.
-        // Task 13: a discard is one patch run plus the records around it;
-        // killing it between the two would lose the undo.
-        // P7: `git reset` is local and quick; killing `--mixed` mid-write could
-        // leave the ref updated without its index reset (law 13).
-        if is_stash(&running.request)
-            || is_conflict_flow(&running.request)
-            || matches!(
-                running.request,
-                WriteRequest::Discard(_)
-                    | WriteRequest::File(_)
-                    | WriteRequest::Files(_)
-                    | WriteRequest::Reset { .. }
-            )
-        {
+        // R10 (law 13): some writes are never killed. A credential prompt of
+        // one (a pull, while it fetches) can still be turned down: the shell
+        // gets the cancel, refuses the prompt, and lets git end by itself.
+        if !running.request.may_kill() && !matches!(running.phase, OpPhase::AwaitingAuth(_)) {
             return;
         }
         if !matches!(running.phase, OpPhase::Cancelling) {
@@ -565,30 +550,6 @@ fn cancel(state: &mut RepoState, op: OpId, commands: &mut Vec<Command>) {
             outcome: OpOutcome::Cancelled,
         });
     }
-}
-
-fn is_stash(request: &WriteRequest) -> bool {
-    matches!(
-        request,
-        WriteRequest::StashSave { .. }
-            | WriteRequest::StashApply { .. }
-            | WriteRequest::StashPop { .. }
-            | WriteRequest::StashDrop { .. }
-    )
-}
-
-fn is_conflict_flow(request: &WriteRequest) -> bool {
-    matches!(
-        request,
-        WriteRequest::ResolveFile { .. }
-            | WriteRequest::Continue { .. }
-            | WriteRequest::Skip { .. }
-            | WriteRequest::Abort { .. }
-            // P2: git stops half way if killed; it is local and quick.
-            | WriteRequest::CherryPick { .. }
-            | WriteRequest::Revert { .. }
-            | WriteRequest::InteractiveRebase { .. }
-    )
 }
 
 fn request_read(state: &mut RepoState, scope: ReadScope, commands: &mut Vec<Command>) {
@@ -815,7 +776,9 @@ fn finish_undo(
             UndoPending::Idle
         }
         // Failed or cancelled, or the shell never reported the snapshot:
-        // there is nothing to undo, and whatever was saved is dropped.
+        // there is nothing to undo, and whatever was saved is dropped. R04:
+        // the shell reports a write that landed before a cancel could stop
+        // it as succeeded, so `Cancelled` never drops the point of one.
         (UndoPending::Recording { .. } | UndoPending::Taken { .. }, _, _) => {
             prune(vec![op], commands);
             UndoPending::Idle
