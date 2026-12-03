@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use invoke_core::{BranchName, ErrorClass, Expect, Failure, Head, IndexId, Oid, RefValue};
 
@@ -95,19 +95,21 @@ pub(crate) fn read_head(repo: &gix::Repository) -> Result<Head, String> {
 
 /// The checksum in the index file's trailer: the last `hash_len` bytes.
 ///
-/// With `index.skipHash=true` git writes an all-zero trailer, which never
-/// changes. Then the id is built from the file's size and modification time
-/// instead (padded with zeros to the hash width), so a changed index still
-/// gives a different id. A real checksum starting with 24 zero digits is
-/// beyond unlikely, so the two forms cannot be confused.
+/// With `index.skipHash=true` (also set by `feature.manyFiles`) git writes an
+/// all-zero trailer, which never changes. Then the id is the SHA-1 of the
+/// bytes before the trailer, which is the checksum git would have written
+/// (padded with zeros to the hash width in a SHA-256 repo). The file's size
+/// and modification time are not enough: on a filesystem with a coarse clock
+/// (FAT32, exFAT, some network shares) another process can restage a file
+/// with same-size bytes within one tick, and the guard and undo would accept
+/// over the change (F1 `D3`, Bend lemma `R02`).
 pub fn index_id(index: &Path, hash_len: usize) -> io::Result<IndexId> {
     let mut file = match File::open(index) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(IndexId::Absent),
         Err(error) => return Err(error),
     };
-    let metadata = file.metadata()?;
-    let len = metadata.len();
+    let len = file.metadata()?.len();
     if len < hash_len as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -118,22 +120,36 @@ pub fn index_id(index: &Path, hash_len: usize) -> io::Result<IndexId> {
     let mut trailer = vec![0; hash_len];
     file.read_exact(&mut trailer)?;
     let hex = if trailer.iter().all(|byte| *byte == 0) {
-        let modified = metadata
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let id = format!(
-            "{len:016x}{:016x}{:08x}",
-            modified.as_secs(),
-            modified.subsec_nanos()
-        );
-        format!("{id:0<width$}", width = hash_len * 2)
+        // git renames a new index into place, so the open file stays the
+        // one whose trailer was just read.
+        file.seek(SeekFrom::Start(0))?;
+        let digest = content_digest(&mut file, len - hash_len as u64)?;
+        format!("{digest:0<width$}", width = hash_len * 2)
     } else {
         trailer.iter().map(|byte| format!("{byte:02x}")).collect()
     };
     Oid::from_hex(&hex)
         .map(IndexId::Checksum)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{error:?}")))
+}
+
+/// SHA-1 (hex) of the next `len` bytes of `file`, read in bounded chunks.
+fn content_digest(file: &mut File, len: u64) -> io::Result<String> {
+    let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
+    let mut buffer = vec![0; 64 * 1024];
+    let mut left = len;
+    while left > 0 {
+        let take = buffer
+            .len()
+            .min(usize::try_from(left).unwrap_or(usize::MAX));
+        file.read_exact(&mut buffer[..take])?;
+        hasher.update(&buffer[..take]);
+        left -= take as u64;
+    }
+    let id = hasher
+        .try_finalize()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    Ok(id.to_hex().to_string())
 }
 
 /// Refuses a write when `index.lock` is held or disk moved since the core's

@@ -787,7 +787,10 @@ fn index_id_tracks_the_index_even_with_skip_hash() {
         "git did not skip the index hash"
     );
     let before = repo.read().index;
-    assert!(matches!(&before, IndexId::Checksum(oid) if oid.as_hex().starts_with("0000")));
+    // The id is the checksum git would have written, never the zero trailer.
+    assert!(
+        matches!(&before, IndexId::Checksum(oid) if !oid.as_hex().starts_with(&"0".repeat(24)))
+    );
     repo.write("c.txt", "three\n");
     repo.git(&["add", "c.txt"]);
     let after = repo.read().index;
@@ -797,11 +800,11 @@ fn index_id_tracks_the_index_even_with_skip_hash() {
 }
 
 #[test]
-fn skip_hash_ids_depend_on_both_size_and_mtime() {
+fn skip_hash_ids_depend_on_the_content() {
     let sandbox = Sandbox::new();
-    let write = |name: &str, body_len: usize, trailer: u8, mtime_secs: u64| {
+    let write = |name: &str, body: &[u8], trailer: u8, mtime_secs: u64| {
         let path = sandbox.root.join(name);
-        let mut bytes = vec![b'x'; body_len];
+        let mut bytes = body.to_vec();
         bytes.extend([trailer; 20]);
         fs::write(&path, bytes).unwrap();
         let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
@@ -809,14 +812,68 @@ fn skip_hash_ids_depend_on_both_size_and_mtime() {
             .unwrap();
         precondition::index_id(&path, 20).unwrap()
     };
-    let base = write("base", 8, 0, 1_000);
-    assert_eq!(base, write("same", 8, 0, 1_000));
-    assert_ne!(base, write("longer", 9, 0, 1_000), "size must count");
-    assert_ne!(base, write("newer", 8, 0, 1_001), "mtime must count");
+    let base = write("base", b"xxxxxxxx", 0, 1_000);
+    assert_eq!(base, write("same", b"xxxxxxxx", 0, 1_000));
+    assert_ne!(
+        base,
+        write("longer", b"xxxxxxxxx", 0, 1_000),
+        "size must count"
+    );
+    // P15a regression for F1 `D3`: same size, same mtime, other bytes (a
+    // restage within one tick of a coarse clock) is another index.
+    assert_ne!(
+        base,
+        write("restaged", b"xxxxxxxy", 0, 1_000),
+        "content must count"
+    );
+    // The content is the identity; the clock is not part of it.
+    assert_eq!(base, write("touched", b"xxxxxxxx", 0, 1_001));
+    // A SHA-256 repo's (32-byte) trailer: the digest is padded to its width.
+    let path = sandbox.root.join("wide");
+    let mut bytes = b"xxxxxxxx".to_vec();
+    bytes.extend([0; 32]);
+    fs::write(&path, bytes).unwrap();
+    let wide = precondition::index_id(&path, 32).unwrap();
+    assert!(matches!(&wide, IndexId::Checksum(oid)
+        if oid.as_hex().len() == 64 && oid.as_hex().ends_with(&"0".repeat(24))));
     // A real trailer is used as is, whatever the size and mtime.
-    let real = write("real", 8, 0xab, 1_000);
-    assert_eq!(real, write("real2", 12, 0xab, 5_000));
+    let real = write("real", b"xxxxxxxx", 0xab, 1_000);
+    assert_eq!(real, write("real2", b"xxxxxxxxxxxx", 0xab, 5_000));
     assert!(matches!(&real, IndexId::Checksum(oid) if oid.as_hex() == "ab".repeat(20)));
+}
+
+/// P15a regression for F1 `D3` (Bend `refute_g2`, lemma `R02`), with real
+/// git: under `index.skipHash=true` another process restages a tracked file
+/// with same-size bytes within one tick of a coarse clock (FAT32, exFAT; the
+/// mtime is set back as a stand-in). The guard must see the change.
+#[test]
+fn skip_hash_guard_sees_a_same_size_restage_within_one_tick() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("skiphash-tick");
+    repo.git(&["config", "index.skipHash", "true"]);
+    repo.commit_file("a.txt", "one\n", "first");
+    repo.write("a.txt", "two\n");
+    repo.git(&["add", "a.txt"]);
+    let index = repo.dir.join(".git/index");
+    let tick = fs::metadata(&index).unwrap().modified().unwrap();
+    let size = fs::metadata(&index).unwrap().len();
+    let expect = precondition::current(&repo.paths()).unwrap();
+
+    repo.write("a.txt", "six\n");
+    repo.git(&["add", "a.txt"]);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&index)
+        .unwrap()
+        .set_modified(tick)
+        .unwrap();
+    assert_eq!(fs::metadata(&index).unwrap().len(), size);
+    assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), tick);
+
+    let found = precondition::current(&repo.paths()).unwrap();
+    assert_ne!(found.index, expect.index, "index id missed a real change");
+    let failure = precondition::check(&repo.paths(), &expect).unwrap_err();
+    assert_eq!(failure.class, ErrorClass::PreconditionChanged);
 }
 
 #[test]
