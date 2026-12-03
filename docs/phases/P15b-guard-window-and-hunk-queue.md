@@ -50,3 +50,5 @@ Stale-lock removal and `index.skipHash` (`P15a`). Whole-file retry trade-off `A3
 5. While a commit's hook runs, a terminal `git add` reports `index.lock` exists; after the commit it works.
 6. Whole-file stage of a path whose clean filter fails shows git's message once (no silent retry).
 7. `whole_file_stage_refuses_a_junction_leaf` (Windows-only) still sees `PreconditionChanged` (unchanged by design).
+
+**Verification (headless Linux, git 2.43).** `cargo fmt --all -- --check`, `cargo clippy -p invoke-core -p shell -p harness --tests -- -D warnings`, `cargo test -p invoke-core -p shell -p harness` and `cargo xtask check --core` pass. A first `xtask check --core` run stopped on a missing `harness` `self_check` binary in the shared target dir; that was a build-artifact problem, not a test failure, and the rerun passed. Planted reverts (old `apply_outcome`; no re-check after a failed apply; git refusals back to `PreconditionChanged`; no-paths and bad-path back to `PreconditionChanged`; commit via plain `run_one`; `diff_is_current` always true) each make their tests fail.
