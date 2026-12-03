@@ -556,3 +556,148 @@ proptest! {
         prop_assert!(rerun, "{commands:?}");
     }
 }
+
+/// A disk whose index is `index` and which has something staged, so a
+/// commit is planned.
+fn staged_disk(index: IndexId) -> DiskState {
+    let mut disk = disk(index, LockState::Free);
+    disk.status = StatusSnapshot::from_entries([StatusEntry {
+        path: RepoPath("a".into()),
+        staged: Some(FileChange::Modified),
+        unstaged: Some(FileChange::Modified),
+    }]);
+    disk
+}
+
+/// The read a step asked for, if any.
+fn read_asked(commands: &[Command]) -> Option<ReadId> {
+    commands.iter().rev().find_map(|command| match command {
+        Command::ReadState { read, .. } => Some(*read),
+        _ => None,
+    })
+}
+
+/// F1 `A4` (R1, R1b): a diff on screen stops being current as soon as one
+/// of our own writes is running or waiting, and stays so until the read
+/// after it lands; then only a diff of the new index is current.
+#[test]
+fn a_diff_is_current_only_when_settled_on_its_own_index() {
+    let state = ready(staged_disk(index('b')));
+    assert!(state.diff_is_current(&index('b')));
+    assert!(!state.diff_is_current(&index('c')));
+
+    // R1b: the first hunk of a diff is staged; the second click on the
+    // same diff must wait.
+    let (state, _) = step(state, Event::StageRequested(request("a", index('b'))));
+    let op = state.ops.running.as_ref().expect("running").id;
+    assert!(!state.diff_is_current(&index('b')));
+    let (state, commands) = step(state, Event::OpFinished(op, OpOutcome::Succeeded));
+    assert!(!state.diff_is_current(&index('b')), "read still pending");
+    let read = read_asked(&commands).expect("a read after the write");
+    let (state, _) = step(
+        state,
+        Event::StateRead {
+            read,
+            disk: staged_disk(index('c')),
+        },
+    );
+    assert!(
+        !state.diff_is_current(&index('b')),
+        "our own write moved it"
+    );
+    assert!(state.diff_is_current(&index('c')));
+
+    // R1: while our commit runs, no diff is current.
+    let (state, _) = step(
+        state,
+        Event::CommitRequested {
+            message: "m".into(),
+            amend: false,
+        },
+    );
+    assert!(state.ops.running.is_some());
+    assert!(!state.diff_is_current(&index('c')));
+}
+
+/// What the user does, one step at a time, with no outside process.
+#[derive(Clone, Debug)]
+enum UserStep {
+    /// Click a hunk of the diff on screen.
+    Hunk,
+    Commit,
+    /// The running write of ours ends.
+    Finish,
+    /// The read the core asked for lands; our writes changed the index.
+    Land,
+    /// The diff on screen is read again from the newest snapshot.
+    Reload,
+}
+
+fn user_step() -> impl Strategy<Value = UserStep> {
+    prop_oneof![
+        3 => Just(UserStep::Hunk),
+        1 => Just(UserStep::Commit),
+        2 => Just(UserStep::Finish),
+        2 => Just(UserStep::Land),
+        2 => Just(UserStep::Reload),
+    ]
+}
+
+proptest! {
+    /// F1 `A4`, `progressIfQuiet`: when hunk clicks wait for
+    /// `diff_is_current`, as the app does, our own writes never make a
+    /// hunk stage fail as stale, and every click that is let through runs.
+    #[test]
+    fn gated_hunk_clicks_are_never_refused_as_stale(
+        steps in vec(user_step(), 1..40)
+    ) {
+        let mut state = ready(staged_disk(index('0')));
+        let mut on_screen = index('0');
+        let mut next = 1u8;
+        let mut read = None;
+        for user in steps {
+            let event = match user {
+                UserStep::Hunk if state.diff_is_current(&on_screen) => {
+                    Event::StageRequested(request("a", on_screen.clone()))
+                }
+                UserStep::Hunk => continue,
+                UserStep::Commit => Event::CommitRequested {
+                    message: "m".into(),
+                    amend: false,
+                },
+                UserStep::Finish => match &state.ops.running {
+                    Some(running) => Event::OpFinished(running.id, OpOutcome::Succeeded),
+                    None => continue,
+                },
+                UserStep::Land => match read.take() {
+                    Some(read) => {
+                        // Each write of ours gives the index a new id.
+                        let id = char::from_digit(u32::from(next % 16), 16).unwrap();
+                        next += 1;
+                        Event::StateRead { read, disk: staged_disk(index(id)) }
+                    }
+                    None => continue,
+                },
+                UserStep::Reload => {
+                    if let Some(disk) = state.fresh_disk() {
+                        on_screen = disk.index.clone();
+                    }
+                    continue;
+                }
+            };
+            let (after, commands) = step(state, event);
+            state = after;
+            if let Some(asked) = read_asked(&commands) {
+                read = Some(asked);
+            }
+            prop_assert!(
+                !matches!(
+                    state.notice,
+                    Some(Notice::Refused { reason: Refusal::StaleDiff, .. })
+                ),
+                "{:?}",
+                state.notice
+            );
+        }
+    }
+}

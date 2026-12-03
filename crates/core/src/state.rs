@@ -618,4 +618,22 @@ impl RepoState {
             Freshness::Pending { .. } | Freshness::Failed { .. } => None,
         }
     }
+
+    /// F1 `A4`: whether a hunk, line or discard request built from a diff
+    /// read under `based_on` would run on that same index. Nothing of ours
+    /// is running or waiting (each may rewrite the index first), the newest
+    /// read has landed, and its index is `based_on`.
+    ///
+    /// The core cannot tell its own index writes from another process's,
+    /// so a request made from a diff that is older than our last write is
+    /// refused as [`crate::Refusal::StaleDiff`] at dispatch. The app asks
+    /// this before it builds such a request from the diff on screen and
+    /// waits for the diff to be read again instead.
+    pub fn diff_is_current(&self, based_on: &IndexId) -> bool {
+        self.ops.running.is_none()
+            && self.ops.queued.is_empty()
+            && self
+                .fresh_disk()
+                .is_some_and(|disk| disk.index == *based_on)
+    }
 }
