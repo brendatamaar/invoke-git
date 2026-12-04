@@ -12,7 +12,7 @@ The app is Rust. Five layers check it; Quint and Bend never run the app, and the
 
 **Function-level conformance test.** A Rust function and its Bend reference get the same inputs and must give the same output. It checks that the shipped code is the function that was proved; it does not check sequences, IO, or git.
 
-**Sequence-level conformance test (`crates/harness`).** Generated sequences of user and outside actions run on the real core and shell. Repo contents (index, worktree, refs, objects) are compared with a plain-git twin, the oracle; the app's decisions are compared with the Bend reference (target, F4); the abstract trace is checked against the Quint models (target, F5). It does not cover the UI, forge APIs, or git's own internals.
+**Sequence-level conformance test (`crates/harness`).** Generated sequences of user and outside actions run on the real core and shell. Repo contents (index, worktree, refs, objects) are compared with a plain-git twin, the oracle; the app's decisions (`R01`–`R06`, `R10`, and Law 15 partial staging) are compared with the Bend reference (`specs/bend/decisions/`, Linux only); the abstract trace is checked against the Quint models (target, F5). It does not cover the UI, forge APIs, or git's own internals.
 
 **Integration test.** Specific scenarios in a real environment: git, the filesystem, the watcher, outside processes, cancel at chosen points, and mock servers (local bare remotes, forge HTTP). It checks what the other layers cannot reach, one scenario at a time.
 
@@ -43,42 +43,42 @@ Each of the PRD's 15 laws has exactly one owning test (or a `Pending` placeholde
 | 1 | `apply(diff(a, b), a) == b` | Bend proof + function-level conformance (incl. `apply` parity, R29) | diff |
 | 2 | `diff(a, a)` is empty | Bend proof + function-level conformance (incl. over-budget E1) | diff |
 | 3 | Hunk line numbers map to real lines | Bend proof + function-level conformance (incl. `hunks_with_context`) | diff |
-| 4 | Staging never changes the worktree file | sequence-level conformance, twin git | core + shell |
-| 5 | Staging every hunk makes index = worktree | sequence-level conformance, twin git | core + shell |
-| 6 | Stage then unstage restores the index | sequence-level conformance, twin git | core + shell |
-| 7 | Discard changes only selected lines | Bend proof + function-level conformance (diff) + real git proptest (shell) | diff + shell |
-| 8 | Undo restores refs and index exactly | sequence-level conformance, twin git | core + shell |
-| 9 | No untargeted branch moves | sequence-level conformance, twin git | core |
-| 10 | Force push only with lease on last fetched value | unit test on command building + integration test with a local bare remote | shell |
+| 4 | Staging never changes the worktree file | sequence-level conformance, twin git + Bend write-guard reference (`R01`, `R02`) | core + shell |
+| 5 | Staging every hunk makes index = worktree | sequence-level conformance, twin git + Bend write-guard reference (`R01`, `R02`) | core + shell |
+| 6 | Stage then unstage restores the index | sequence-level conformance, twin git + Bend write-guard reference (`R01`, `R02`) | core + shell |
+| 7 | Discard changes only selected lines | Bend proof + function-level conformance (diff) + real git proptest (shell) + Bend discard guard (`R01e`) | diff + shell |
+| 8 | Undo restores refs and index exactly | sequence-level conformance, twin git (contents) + Bend decision reference (`R02`, `R03`, `R04`) | core + shell |
+| 9 | No untargeted branch moves | sequence-level conformance, twin git (contents) + Bend decision reference (`R01e`, `R03`, `R05`) | core + shell |
+| 10 | Force push only with lease on last fetched value | unit test on command building + integration test with a local bare remote + Bend decision reference (`R06`) | core + shell |
 | 11 | App state = state derived from disk | sequence-level conformance, with external git commands mixed in | core + shell |
-| 12 | No write while another process holds `index.lock` | integration test + Quint model | shell |
-| 13 | Cancel leaves repo unchanged or resumable | integration test, cancel at random points | shell |
+| 12 | No write while another process holds `index.lock` | integration test + Bend decision reference (`R01`, `R02`) + Quint model | core + shell |
+| 13 | Cancel leaves repo unchanged or resumable | integration test + Bend decision reference (`R04`, `R10`) + Quint model | core + shell |
 | 14 | Every commit placed once, edges point down | Bend proof + function-level conformance, random DAGs | graph |
-| 15 | Partial staging changes only selected lines in the index, never deleting unselected lines | pending (F4): Bend proof + function-level conformance (`also` in F3) + twin git owner (F4) | diff + core + shell |
+| 15 | Partial staging changes only selected lines in the index, never deleting unselected lines | Bend proof + sequence-level conformance owner (`decision_conformance.rs`) + function-level conformance (`also`, F3) + twin git | diff + core + shell |
 
 "Caught a planted bug" means: break the code on purpose (for example drop the end-of-file marker in patch building) and confirm the test fails. This proves each test can fail. The owning tests are registered in `crates/harness/src/laws.rs` and checked by `cargo test -p harness --test laws_registry`.
 
 ## Reference per law
 
-What each law is checked against (`specs/BRIEF.md`, "Acuan"): a Bend reference for data functions and decisions, the git oracle (twin) for concrete repo contents, and the Quint models through trace validation for ordering and policy. "Now" is the state after F3 (`specs/bend/{diff,graph}/` proven and wired into CI); "target" is reached in the phase named.
+What each law is checked against (`specs/BRIEF.md`, "Acuan"): a Bend reference for data functions and decisions, the git oracle (twin) for concrete repo contents, and the Quint models through trace validation for ordering and policy. "Now" is the state after F4 (`specs/bend/{diff,graph,decisions}/` proven and wired into CI); "target" is reached in the phase named.
 
 | Law | Now | Target |
 | --- | --- | --- |
 | Law 1 | Bend proof (`specs/bend/diff/PROOF.bend`: `law1_apply_sound`, `law1_ref_diff_witness`) + function-level conformance (`crates/diff/tests/conformance.rs::law_1_apply_diff_gives_new_text_per_bend`, incl. `TextDiff::apply` parity R29); direct proptest removed in F3; `InputTooLarge` (>4 GiB) unit-tested in `crates/diff/src/lib.rs::p19_input_too_large_is_not_silently_empty` | Reached (F3) |
 | Law 2 | Bend proof (`specs/bend/diff/PROOF.bend`: `law2_ref_diff_of_same_text_is_empty`, `law2_diff_eq_is_equality`) + function-level conformance (`crates/diff/tests/conformance.rs::law_2_diff_of_same_text_is_empty_per_bend`, incl. `max_work` smaller than input, R27); direct proptest removed in F3 | Reached (F3) |
 | Law 3 | Bend proof (`specs/bend/diff/PROOF.bend`: `law3_check_hunks_sound`, `law3_ref_diff_witness`) + function-level conformance (`crates/diff/tests/conformance.rs::law_3_hunk_numbers_map_to_real_lines_per_bend`, incl. `hunks_with_context` and `TooExpensive`); direct proptest removed in F3; non-exact `build_patch` refusal unit-tested in P19 | Reached (F3) |
-| Law 4 | twin git oracle in the sequence-level conformance test | twin git oracle (contents) + Bend reference for the write guard (`R01`, `R02`) and staging patch (`R30`) (F4) |
-| Law 5 | twin git oracle | twin git oracle + Bend reference for the write guard (`R01`, `R02`) and staging patch (`R30`) (F4) |
-| Law 6 | twin git oracle | twin git oracle + Bend reference for the write guard (`R01`, `R02`) and stage/unstage patch (`R30`, `R31`) (F4) |
-| Law 7 | Diff side: Bend proof (`specs/bend/diff/PROOF.bend`: `law7_patch_result_sound`) + function-level conformance (`crates/diff/tests/conformance.rs::law_7_discard_patch_matches_the_bend_reference`, literal Law 7 `UnexpressibleSelection` parity R31); shell side: real git (`crates/shell/tests/discard.rs`) + twin | Reached on diff side (F3); shell side remains twin git oracle (proptests in `patch.rs` reviewed in F4) |
-| Law 8 | twin git oracle + hand-written undo model in `crates/harness/src/world.rs` | twin git oracle for contents; Bend reference for `undo::plan`, `UndoEntry` decode (`R03`, `R02`), and `finish_undo` (`R04`) replaces the hand-written undo model (F4; after P15a, P16, P18) |
-| Law 9 | twin git oracle | twin git oracle + Bend reference for conflict/rebase operation-origin check (`R05`: `conflict::check_operation` / `rebase::check`) (F4; after P17) |
-| Law 10 | unit test on push argument building (`crates/shell/src/git.rs`) + integration test with a local bare remote; Model 2 simulated | Kept as "last fetched remote value" (F2 decision); Bend reference for the lease decision (`R06`: `request_push` + `GitArgs::Push`) (F4); Model 2 (`R07`, aligned to PRD) through trace validation (F5) |
+| Law 4 | twin git oracle (contents) + Bend decision reference for the write guard (`specs/bend/decisions/`: `R01`, `R02`) and staging patch (`R30`, F3/F4) | Reached (F4) |
+| Law 5 | twin git oracle (contents) + Bend decision reference for the write guard (`R01`, `R02`) and staging patch (`R30`, F3/F4) | Reached (F4) |
+| Law 6 | twin git oracle (contents) + Bend decision reference for the write guard (`R01`, `R02`) and stage/unstage patch (`R30`, `R31`, F3/F4) | Reached (F4) |
+| Law 7 | Diff side: Bend proof (`specs/bend/diff/PROOF.bend`: `law7_patch_result_sound`) + function-level conformance (`crates/diff/tests/conformance.rs::law_7_discard_patch_matches_the_bend_reference`, literal Law 7 `UnexpressibleSelection` parity R31); shell side: real git (`crates/shell/tests/discard.rs`) + twin + Bend discard guard (`R01e`); `patch.rs` unit proptests kept for fast cross-platform coverage | Reached (F3/F4) |
+| Law 8 | twin git oracle (contents, byte+mtime undo restore and entry flags) + Bend proof and decision reference (`specs/bend/decisions/`: `R02` `index_id`, `R03a/b/c` `undo_plan`/`undo_replay`/`entry_ok`, `R04a/b` `shell_report`/`finish_undo`); hand-written undo decision model removed from `crates/harness/src/world.rs` in F4 | Reached (F4) |
+| Law 9 | twin git oracle (contents) + Bend proof and decision reference (`specs/bend/decisions/`: `R01e` `refs_ok`, `R03a` `undo_restores_recorded`, `R05a/b` `plan_control`/`rebase_check`) | Reached (F4) |
+| Law 10 | unit test on push argument building (`crates/shell/src/git.rs`) + integration test with local bare remote + Bend proof and decision reference (`specs/bend/decisions/`: `R06a/b/c` `request_push`/`dispatch_push`/`push_argv`); Model 2 simulated | Bend reached (F4); Model 2 (`R07`, aligned to PRD) through trace validation (F5) |
 | Law 11 | fresh read from disk compared with the app's `RepoState` after every step | Same (remains a PRD law, verified in Quint as an interleaving property `R08`), plus Model 1 / `rebase_flow` through trace validation (F5) and model-to-code replay (F6) |
-| Law 12 | integration test + Model 1 simulated | Bend reference for the write-accept decision (`R01`, `R02`: `shell::precondition::check` + `index_id`) (F4; after P15a); Quint interleaving (`R09`, `R12`, `R13`) through trace validation (F5) and replay of rare interleavings (F6) |
-| Law 13 | integration test (`crates/shell/tests/runner.rs`) + Model 3 simulated | Bend reference for coarse non-killable request decision (`R10`: `may_kill`) and undo retention (`R04`: `finish_undo`) (F4; after P16); Model 3 (`cancel_updated`, `R11`: lost-race completion reports `Succeeded`) through trace validation (F5) and replay (F6) |
+| Law 12 | integration test + Bend proof and decision reference (`specs/bend/decisions/`: `R01a–e` `execute_prechecks`, `R02` `index_id`) + Model 1 simulated | Bend reached (F4); Quint interleaving (`R09`, `R12`, `R13`) through trace validation (F5) and replay of rare interleavings (F6) |
+| Law 13 | integration test (`crates/shell/tests/runner.rs`) + Bend proof and decision reference (`specs/bend/decisions/`: `R10` `may_kill`/`cancel`, `R04a/b` `shell_report`/`finish_undo`) + Model 3 simulated | Bend reached (F4); Model 3 (`cancel_updated`, `R11`: lost-race completion reports `Succeeded`) through trace validation (F5) and replay (F6) |
 | Law 14 | Bend proof (`specs/bend/graph/PROOF.bend`: `check_layout_is_sound`, `reference_is_accepted`, `wire_round_trip`) + function-level conformance (`crates/graph/tests/conformance.rs::law_14_every_commit_placed_once_edges_point_down_per_bend`, with column & colour canaries, distinct-colour coverage, and Rust frame read-back); direct proptest removed in F3 | Reached (F3) |
-| Law 15 | Diff side: Bend proof (`specs/bend/diff/PROOF.bend`: `law7_patch_result_sound`, `r30_stage_widen_keeps_text`, `r30_unstage_widen_only_adds`, `r30_unstage_never_refuses`, `r30_widen_keeps_length`) + function-level conformance (`crates/diff/tests/conformance.rs::law_15_stage_and_unstage_patches_match_the_bend_reference`, `also` in F3); owner `Pending (F4)` in `crates/harness/src/laws.rs` | Decision/twin conformance owner (F4) |
+| Law 15 | Sequence-level conformance owner (`crates/harness/tests/decision_conformance.rs::law_15_partial_staging_changes_only_selected_lines`, judged by `specs/bend/diff/REF.bend` `expected` via `specs/bend/decisions/RUN.bend` + twin git) + function-level conformance (`crates/diff/tests/conformance.rs::law_15_stage_and_unstage_patches_match_the_bend_reference`, `also`) | Reached (F4) |
 
 **Bend targets** (the functions where a bug corrupts data; before F0 they were planned as bounded proofs):
 
@@ -89,19 +89,24 @@ What each law is checked against (`specs/BRIEF.md`, "Acuan"): a Bend reference f
 | End-of-file marker handling (`Eol` in `crates/diff/src/model.rs`) | `Eol::None` survives stage, unstage and discard without deleting unselected lines (`R30`, `R31`) | active (F3: `specs/bend/diff/`) |
 | Exact diff, `InputTooLarge` & `TextDiff::apply` (`crates/diff/src/{lib,hunks,apply,patch}.rs`) | `diff(a, a)` empty past `max_work` (`R27`), explicit `InputTooLarge` & `build_patch` exact precondition (`R28`), `apply` checks `Context` (`R29`) | active (F3: `specs/bend/diff/`, `InputTooLarge` unit test) |
 | Lane placement step (`crates/graph/src/layout.rs`, `place`, `apply`) | No lane holds two commits; every parent of a placed commit stays waited for until placed (`R32`, Law 14) | active (F3: `specs/bend/graph/`) |
+| One-step decision invariants (`crates/core/src/{step,undo,conflict,ops}.rs`, `crates/shell/src/{precondition,undo,discard,runner,rebase,git}.rs`) | Write prechecks (`R01`), `index_id` soundness incl. `skipHash` (`R02`), undo plan/replay/decode (`R03`), cancel/undo retention (`R04`), conflict/rebase origin control (`R05`), force-with-lease push (`R06`), non-killable requests (`R10`) | active (F4: `specs/bend/decisions/`) |
 
 ## Bend ↔ Quint map
 
-A Quint action that relies on a decision proved in Bend is listed here, so the two never model the same thing. Populated from F2 decisions (`specs/CLASSIFICATION.md`); proofs land in F4 and trace validation in F5.
+A Quint action that relies on a decision proved in Bend is listed here, so the two never model the same thing. Proofs landed in F4 (`specs/bend/decisions/PROOF.bend`); trace validation lands in F5.
 
-| Quint action | Bend law it relies on | Status |
-| --- | --- | --- |
-| Model 1 / `queue_guard`: `shCheckLock`, `shCheckValues`, `shAcquire`; `rebase_flow`: `shellCheck`, `shellRecheck` | `R01` (write guard: lock free + expected `HEAD`/index) & `R02` (`index_id` soundness incl. `index.skipHash`) | classified (F2); proof in F4 |
-| Sequence-level conformance undo step (`crates/harness/src/world.rs`, F4) | `R03` (`undo::plan`, `UndoEntry` decode, exact byte restore) & `R02` (`index_id` soundness) | classified (F2); proof in F4 |
-| Model 3 / `cancel_updated`: `opFinished` (undo retention after cancel) | `R04` (`finish_undo`: prune undo only when disk is confirmed unchanged) | classified (F2); proof in F4 |
-| `rebase_flow`: `userControl`, `shellCheck` | `R05` (`conflict::check_operation` / `rebase::check` origin match; Law 9) | classified (F2); proof in F4 |
-| Model 2 / `fetch_vs_local`: `userForcePush` | `R06` (`request_push` + `GitArgs::Push`: `--force-with-lease=<ref>:<expected>` only; Law 10) | classified (F2); proof in F4 |
-| Model 3 / `cancel_updated`: `userCancel`, `shellCheckCancel` | `R10` (`may_kill`: non-atomic local-mutation requests such as `Pull` are never `Killable`; Law 13) | classified (F2); proof in F4 |
+| Quint action | Model | Bend decision function it relies on | Status |
+| --- | --- | --- | --- |
+| `shellRun` (`passes`) | `specs/quint/refresh_vs_user.qnt` (Model 1) | `lock_free`, `values` (`R01a/b`), `index_id` (`R02`) | proved (F4); trace validation in F5 |
+| `shCheckLock`, `shCheckValues`, `shAcquire` | `specs/quint/explore/a-queue/queue_guard.qnt` | `lock_free` (`R01a`), `values` (`R01b`), `acquire` (`R01c`), `index_id` (`R02`) | proved (F4); trace validation in F5 |
+| `coreOpFinished` (retry) | `queue_guard.qnt` | `execute_prechecks` (`R01`): second attempt still passes prechecks; retry itself is policy `R14` | proved (F4); trace validation in F5 |
+| `shellCheck`, `shellRecheck` | `specs/quint/explore/b-phases/rebase_flow.qnt` | `lock_free`/`values` (`R01a/b`), `rebase_check` (`R05b`) | proved (F4); trace validation in F5 |
+| `userControl` | `rebase_flow.qnt` | `plan_control` (`R05a`: `check_operation` + gates) | proved (F4); trace validation in F5 |
+| `userForcePush` | `specs/quint/fetch_vs_local.qnt` (Model 2), `rebase_flow.qnt` | `request_push` (`R06a`), `dispatch_push` (`R06b`), `push_argv` (`R06c`) | proved (F4); trace validation in F5 |
+| `cancel` | `specs/quint/cancel.qnt` (Model 3) | `may_kill`, `cancel` (`R10`) | proved (F4); trace validation in F5 |
+| `userCancel`, `shellCheckCancel` | `specs/quint/explore/b-phases/cancel_updated.qnt` | `may_kill`, `cancel` (`R10`) | proved (F4); trace validation in F5 |
+| `gitDies`/`ended` (undo `UPruned`/`UKept`) | `cancel_updated.qnt` | `shell_report` (`R04a`) + `finish_undo` (`R04b`) | proved (F4); trace validation in F5 |
+| — (no Quint action) | sequence-level conformance undo step (`crates/harness`) | `undo_plan`, `undo_replay`, `entry_ok` (`R03a/b/c`), `index_id` (`R02`) | active (F4) |
 
 ## Change control
 
@@ -166,32 +171,38 @@ The sequence-level conformance test (`crates/harness`) generates random sequence
 **Actions generated** (`proptest-state-machine`)
 
 - Edit, create, delete or rename files in the worktree (random content, CRLF and unicode included)
-- Stage / unstage / discard a random selection (file, hunk or lines)
-- Commit, amend, create / switch / delete branch, stash save / pop
-- Undo the last operation (on the twin, undo restores a copy of the twin's refs and index saved before that step)
-- Cherry-pick and revert commits, resolving and continuing or aborting when Git pauses
+- Stage / unstage / discard a random selection (file, hunk or lines), plus partial-staging sequences for Law 15
+- Commit, amend, create / switch / delete branch, stash save / apply / pop / drop
+- Push (plain and `--force-with-lease`) to a local bare `origin` remote per repo, outside fetch, and remote advancement from a third clone
+- Undo the last operation (on the twin, undo restores saved refs and a byte+mtime copy of `.git/index`, preserving intent-to-add and other entry flags)
+- Cherry-pick and revert commits, resolving and continuing, aborting, or outside-aborting when Git pauses (plus force-push refusal checks while paused)
 - Interactive rebase of linear commit ranges, including reordered commits, squash, fixup, edit and drop. Compare every Git pause, drive continue/skip/abort, and undo successful rebases
-- "Outside" actions run by plain git or the filesystem behind the app's back: `git commit -am`, `git checkout`, holding `index.lock` for a while
+- "Outside" actions run by plain git or the filesystem behind the app's back: `git commit -am`, `git checkout`, `git add -N`, `git update-index --refresh`, holding `index.lock`
+- In-window disturbances (`InWindow`, `UndoInWindow`: foreign lock, same-size restage, stat refresh, outside commit, intent-to-add) injected between the core's plan and the shell's prechecks (both before and after `SnapshotForUndo`), `CancelSoon` during running writes, and `index.skipHash=true` fixtures (25% of sequences)
 
 **After every step, compare**
 
-- Index tree id, HEAD, every branch ref, worktree file contents (app repo vs twin repo)
+- Index tree id and entry flags (`ls-files --stage --debug`), HEAD, every local/remote branch ref, worktree file contents (app repo vs twin repo)
 - The app's `RepoState` against a fresh state read from disk (law 11)
 - That every refused action was refused for a stated reason (precondition changed, lock held), not silently dropped
+
+**At the end of every sequence (teardown, Linux only):**
+
+- Every recorded decision point (`R01`–`R06`, `R10`, and Law 15 partial staging) — built from the recorder's own plain-git/filesystem observations rather than app state — is sent in one batch to `specs/bend/decisions/RUN.bend`. Any mismatch panics with `decision <code...>` so proptest shrinks the sequence. On Windows and macOS the recorder still runs its Rust-only abstraction checks and skips the Bend call once with `SKIPPED: decision check (Bend runs on Linux only)`.
 
 **Shrinking:** when a sequence fails, proptest shrinks it to the shortest reproducing sequence, and the failure is written out as a plain list of git commands so the bug can be replayed by hand.
 
 **Runtime budget:** 256 sequences of up to 40 steps on every CI run (32 on Windows). A longer run is started by hand when needed, e.g. `INVOKE_HARNESS_CASES=1000 cargo test -p harness --test model_based`; there is no scheduled job.
 
-**Now.** The twin is the oracle for repo contents. Laws 4, 5, 6, 8, 9 and 11 are checked directly inside `model_based_sequences` and found by their message markers (`law 4:` and so on in `crates/harness/src/world.rs`). Whether an undo must be accepted or refused is decided by a hand-written undo model in `world.rs`, built from the twin only.
+**Now.** The twin is the oracle for repo contents (index tree + flags, worktree, refs, remote refs, objects). The Bend reference (`specs/bend/decisions/RUN.bend`) is the source of truth for one-step decisions (`R01`–`R06`, `R10`) and Law 15 partial staging; the hand-written undo decision model and its "the model cannot see" tolerances in `crates/harness/src/world.rs` were removed in F4. Laws 4, 5, 6, 8, 9, 11 and 15 are checked by sequence-level conformance and registered in `crates/harness/src/laws.rs`.
 
-**Target.** After F4, the app's decisions (accept, refuse, undo allowed) are compared with the Bend reference and the hand-written undo model is removed. After F5, each sequence also writes an abstract trace that is checked against the Quint models. After F6, traces produced by the Quint model checker are replayed on the real code, to reach interleavings that random generation rarely hits.
+**Target.** After F5, each sequence also writes an abstract trace that is checked against the Quint models. After F6, traces produced by the Quint model checker are replayed on the real code, to reach interleavings that random generation rarely hits.
 
-**Known gaps** (`tasks/024.DONE.md`)
+**Known gaps** (`tasks/024.DONE.md`, updated in F4)
 
-- Any plain git command after an undo rewrites the index checksum, so a later undo may be refused with `Changed(Index)`; the sequence-level test accepts either outcome after an outside git process (finding 1, question 1).
+- Any plain git command that rewrites `.git/index` stat data (`git status` / `update-index --refresh`) changes the index checksum, so a later guard or undo refuses with `Changed(Index)`. Per `R01`/`R03` refusing over changed bytes is the right invariant decision; whether to tolerate stat-only refreshes is policy `R16` (Quint).
 - Renaming a branch to a name nested with the old one (`topic` → `topic/x`) is refused by `crates/core/src/branch.rs` (`conflicting`) although git allows it; such pairs are not generated (finding 2, question 2).
-- Not generated: push, fetch, pull, merge, ignored files, symlinks, submodules, executable-bit changes, binary files, config such as `core.autocrlf`, shallow clones, linked worktrees.
+- Not generated in random sequences: pull (covered by deterministic R10 test), merge, ignored files, symlinks, submodules, executable-bit changes, binary files, config such as `core.autocrlf`, shallow clones, linked worktrees.
 
 ## Fixtures and CI
 
@@ -211,7 +222,7 @@ Tests run against generated repos for correctness and real repos for speed; Wind
 | Build + full tests + benchmarks | Windows | Everything, including UI smoke tests | Every push |
 | Core tests | Linux, macOS | Diff, graph, core, shell, sequence-level conformance test | Every push |
 | Quint model checking | Linux | Models 1–3 | When a model or the shell changes |
-| Bend proofs + function-level conformance | Linux | `bend PROOF.bend --verdict` (`diff`, `graph`), Rust against Bend references (`INVOKE_BEND=required` in Linux Core job) | Every push |
+| Bend proofs + conformance | Linux | `bend PROOF.bend --verdict` (`diff`, `graph`, `decisions`), Rust against Bend references (`INVOKE_BEND=required` in Linux Core job for `diff`, `graph`, and `harness`) | Every push |
 | Trace validation + `quint verify` | Linux | Sequence-level traces against Models 1–3, exhaustive model checking | planned (F5) |
 
 Bend runs on Linux only. A check that needs Bend fails (never skips silently) on Linux CI when Bend is missing, and skips with a clear message on Windows.

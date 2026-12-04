@@ -148,7 +148,7 @@ jobs:
 
       - name: Proofs (--verdict)
         run: |
-          for area in diff graph; do
+          for area in diff graph decisions; do
             rc=0
             out=$(timeout 600 bend "specs/bend/$area/PROOF.bend" --verdict 2>&1) || rc=$?
             echo "$out"

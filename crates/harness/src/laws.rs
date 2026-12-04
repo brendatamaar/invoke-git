@@ -159,6 +159,14 @@ pub const LAWS: [Law; 15] = [
         owner: Owner::Test(HARNESS_TEST),
         also: &[
             test(
+                "crates/harness/tests/decision_conformance.rs",
+                "r03_undo_refuses_edited_discard_and_outside_index_change",
+            ),
+            test(
+                "crates/harness/tests/abstraction.rs",
+                "rust_index_id_partitions_like_bytes",
+            ),
+            test(
                 "crates/shell/tests/undo.rs",
                 "undo_commit_restores_head_branch_and_index",
             ),
@@ -173,13 +181,17 @@ pub const LAWS: [Law; 15] = [
                 "aborting_a_rebase_restores_the_branch_head_and_index_exactly",
             ),
         ],
-        markers: &[marker("law 8/9:")],
+        markers: &[marker("law 8/9:"), marker("decision ")],
     },
     Law {
         number: 9,
         summary: "no untargeted branch moves",
         owner: Owner::Test(HARNESS_TEST),
         also: &[
+            test(
+                "crates/harness/tests/decision_conformance.rs",
+                "r05b_rebase_control_refuses_swapped_origin",
+            ),
             test("crates/shell/tests/undo.rs", "undo_moves_no_other_branch"),
             test(
                 "crates/core/tests/branch_props.rs",
@@ -195,18 +207,23 @@ pub const LAWS: [Law; 15] = [
                 "conflict_runs_name_no_branch_and_expect_the_snapshot",
             ),
         ],
-        markers: &[marker("law 8/9:")],
+        markers: &[marker("law 8/9:"), marker("decision ")],
     },
     Law {
         number: 10,
         summary: "force push only with lease on the last fetched value",
         // Spec: a unit test on command building plus an integration test
-        // with a local bare remote (task 17).
+        // with a local bare remote (task 17) and Bend R06 decision checks (F4).
         owner: Owner::Test(test(
             "crates/shell/src/git.rs",
             "force_only_ever_comes_with_an_expected_value",
         )),
         also: &[
+            HARNESS_TEST,
+            test(
+                "crates/harness/tests/decision_conformance.rs",
+                "r06b_force_push_refused_while_cherry_pick_paused",
+            ),
             test(
                 "crates/shell/tests/sync.rs",
                 "force_with_lease_overwrites_only_the_reviewed_value",
@@ -220,7 +237,7 @@ pub const LAWS: [Law; 15] = [
                 "force_push_is_leased_against_the_reviewed_value",
             ),
         ],
-        markers: &[],
+        markers: &[marker("decision ")],
     },
     Law {
         number: 11,
@@ -242,6 +259,14 @@ pub const LAWS: [Law; 15] = [
         also: &[
             HARNESS_TEST,
             test(
+                "crates/harness/tests/decision_conformance.rs",
+                "r01_ref_only_write_refuses_lock_and_index_change_in_window",
+            ),
+            test(
+                "crates/harness/tests/abstraction.rs",
+                "rust_index_id_partitions_like_bytes",
+            ),
+            test(
                 "crates/core/tests/step_props.rs",
                 "writes_need_a_fresh_unlocked_snapshot",
             ),
@@ -255,7 +280,7 @@ pub const LAWS: [Law; 15] = [
                 "a_lock_held_by_another_process_holds_the_abort_back",
             ),
         ],
-        markers: &[marker("law 12:")],
+        markers: &[marker("law 12:"), marker("decision ")],
     },
     Law {
         number: 13,
@@ -265,6 +290,15 @@ pub const LAWS: [Law; 15] = [
             "cancel_kills_the_hook_and_leaves_head_alone",
         )),
         also: &[
+            HARNESS_TEST,
+            test(
+                "crates/harness/tests/decision_conformance.rs",
+                "r10_pull_is_never_killed_on_cancel",
+            ),
+            test(
+                "crates/harness/tests/decision_conformance.rs",
+                "r04_cancel_after_commit_lands_reports_succeeded_and_keeps_undo",
+            ),
             test(
                 "crates/shell/tests/runner.rs",
                 "cancel_right_after_start_is_cancelled",
@@ -275,7 +309,7 @@ pub const LAWS: [Law; 15] = [
                 "a_running_conflict_operation_cannot_be_cancelled",
             ),
         ],
-        markers: &[],
+        markers: &[marker("decision ")],
     },
     Law {
         number: 14,
@@ -297,11 +331,20 @@ pub const LAWS: [Law; 15] = [
             "crates/harness/tests/decision_conformance.rs",
             "law_15_partial_staging_changes_only_selected_lines",
         )),
-        also: &[test(
-            "crates/diff/tests/conformance.rs",
-            "law_15_stage_and_unstage_patches_match_the_bend_reference",
-        )],
-        markers: &[],
+        also: &[
+            test(
+                "crates/diff/tests/conformance.rs",
+                "law_15_stage_and_unstage_patches_match_the_bend_reference",
+            ),
+            HARNESS_TEST,
+        ],
+        markers: &[
+            Marker {
+                file: "crates/harness/src/l15.rs",
+                text: "law 15:",
+            },
+            marker("decision "),
+        ],
     },
 ];
 

@@ -13,13 +13,13 @@ Bagian 1 (desain, hanya dokumen):
 - [x] **Berhenti** menunggu persetujuan user (disetujui 2026-12-03).
 
 Bagian 2 (hanya setelah disetujui):
-- [ ] Orkestrator: tetapkan format antarmuka Bend (`specs/bend/decisions/WIRE.bend` kerangka + daftar kode `fail`), lalu dua subagen worktree:
-  - [ ] **bend-decisions**: `specs/bend/decisions/` (`WIRE`, `REF`, `LAWS`, `PROOF`, `RUN`), `--verdict` → `ALL PROOFS CHECK`, catatan cakupan.
-  - [ ] **recorder**: perekaman, abstraksi, generator baru, dan tes abstraksi di `crates/harness`.
-- [ ] Planted bug (lihat "Planted bug"), dibandingkan dengan undo model lama sebelum dihapus; hasil di Handoff notes.
-- [ ] Hapus undo model buatan tangan dan toleransi yang sudah punya pengganti (sebut tiap blok).
-- [ ] Registry `crates/harness/src/laws.rs` (owner + `also`, termasuk Law 15), `docs/spec/verification.md` (acuan per law, Bend ↔ Quint, level urutan), `check_docs`.
-- [ ] Pemeliharaan cakupan yang tersentuh (BRIEF "Kendali perubahan").
+- [x] Orkestrator: tetapkan format antarmuka Bend (`specs/bend/decisions/WIRE.bend` kerangka + daftar kode `fail`), lalu dua subagen worktree:
+  - [x] **bend-decisions**: `specs/bend/decisions/` (`WIRE`, `REF`, `LAWS`, `PROOF`, `RUN`), `--verdict` → `ALL PROOFS CHECK`, catatan cakupan.
+  - [x] **recorder**: perekaman, abstraksi, generator baru, dan tes abstraksi di `crates/harness`.
+- [x] Planted bug (lihat "Planted bug"), dibandingkan dengan undo model lama sebelum dihapus; hasil di Handoff notes.
+- [x] Hapus undo model buatan tangan dan toleransi yang sudah punya pengganti (sebut tiap blok).
+- [x] Registry `crates/harness/src/laws.rs` (owner + `also`, termasuk Law 15), `docs/spec/verification.md` (acuan per law, Bend ↔ Quint, level urutan), `check_docs`.
+- [x] Pemeliharaan cakupan yang tersentuh (BRIEF "Kendali perubahan").
 - [ ] Review silang akhir seluruh diff oleh keluarga model lain.
 
 ## Definition of Done
@@ -263,3 +263,53 @@ Q1, Q3, Q4, Q5, Q6: disetujui sesuai usulan (Q6: asumsi `git_failure_is_atomic` 
 - **Q4 (twin undo index):** twin memulihkan index dengan salinan byte, bukan `read-tree`, dan membandingkan flag entri. Ini pemeriksaan twin yang lebih ketat. Usulan: setujui.
 - **Q6 (asumsi `git_failure_is_atomic`, R04):** kode tidak memeriksa `landed` saat git gagal sendiri (tanpa cancel), jadi `R04` hanya bisa dibuktikan dengan asumsi bernama bahwa git yang gagal tidak memublikasikan tulisannya. Usulan: asumsi ditulis di `LAWS.bend` (bukan melemahkan law: bunyi `R04` tetap), dan level urutan mencatat setiap pelanggaran sebagai temuan. Alternatif: perlakukan sebagai temuan sekarang dan buka fase bug (mis. panggil `landed()` juga untuk `Failed`).
 - **Q5 (Law 15 owner):** owner `crates/harness/tests/decision_conformance.rs::law_15_partial_staging_changes_only_selected_lines` (nama dari registry F2): urutan yang hanya membangkitkan stage/unstage hunk/baris; setiap stage parsial yang berhasil direkam `(teks index sebelum, teks worktree, seleksi, teks index sesudah dari repo aplikasi)` dan dinilai reference diff F3 (`specs/bend/diff/REF.bend` `expected`, diimpor oleh `decisions/RUN.bend`). Usulan: setujui; `also` tetap `crates/diff/tests/conformance.rs::law_15_…`.
+
+### Pelaksanaan Bagian 2 (2026-12-04)
+
+**Amandemen law & asumsi disetujui user (2026-12-04, tercatat di `docs/DECISIONS.md`):**
+1. **`R04b` (`prune_only_unchanged`):** berlaku untuk `UndoPending::Taken` (`crates/core/src/step.rs:806` tidak punya `tree` OID saat `Recording`); level urutan tetap menggagalkan `Recording + Succeeded` (`R04b:recording`).
+2. **`git_failure_is_atomic` (Q6) & `prune_never_drops_a_landed_write`:** dikecualikan untuk kegagalan git yang berhenti pada konflik teramati di disk (fase terjeda merge/revert/cherry-pick/rebase/am **atau** entri index unmerged pada konflik `stash apply/pop`, `DECISIONS.md` 2026-11-23 & `classify.rs:116-118`). Cabang cancel (`stopped = True`) tetap mutlak `Prune -> ¬landed`.
+
+**Planted bug (semua 9 ditanam di kode Rust, diuji dengan `INVOKE_BEND=required`, lalu dikembalikan bersih):**
+
+| # | Bug yang ditanam | Pemeriksaan baru (Bend) | Undo model lama (sebelum dihapus) |
+|---|---|---|---|
+| 1 | `crates/shell/src/precondition.rs::check` tidak mengecek `index.lock` | **Tertangkap**: `decision R01a:lock:accept at step 1: R01 execute_prechecks` (`r01_ref_only_write_refuses_lock_and_index_change_in_window`) | Tidak tertangkap (hanya menilai undo) |
+| 2 | `crates/shell/src/precondition.rs::check_values` mengabaikan `found.index != expect.index` | **Tertangkap**: `decision R01b:index:accept at step 2: R01 execute_prechecks` (`r01_ref_only_write_refuses_lock_and_index_change_in_window`) | Tidak tertangkap |
+| 3 | `crates/shell/src/discard.rs::restore_discard` mengabaikan edit file pasca-discard (cek `version_on_disk` & `install_file` `after`) | **Tertangkap**: `decision R03b:discard:accept at step 2: R03b undo_replay` (diverifikasi langsung setelah undo model lama dihapus) | **Tertangkap**: `law 8: the discarded file was changed afterwards, undo must not overwrite it, the app answered Succeeded` (`Expect::RefuseFile`) |
+| 3b | `crates/core/src/undo.rs::plan` mengabaikan `disk.index != entry.after_index` (sesudah `OutsideRefresh`) | **Tertangkap**: `decision R03a:index:accept at step 7: R03a undo_plan` | **Tidak tertangkap** (setelah `OutsideRefresh`, `ambiguous = true` → `Expect::Either` meloloskan `Succeeded`) |
+| 4 | `crates/core/src/step.rs` cabang `WriteRequest::Push` melewati cek `allows_local_writes()` | **Tertangkap**: `decision R06b at step 5: R06b dispatch_push` (`r06b_force_push_refused_while_cherry_pick_paused`) | Tidak tertangkap |
+| 5 | `crates/shell/src/precondition.rs::index_id` fallback ke `(size, mtime)` saat `index.skipHash=true` | **Tertangkap**: `decision R02 failed at case 15: Fail("R02")` (`abstraction::rust_index_id_partitions_like_bytes`, dengan mtime dipin di `app_index_id`) | Tidak tertangkap |
+| 6 | `crates/core/src/ops.rs::WriteRequest::may_kill` mengembalikan `true` untuk `WriteRequest::Pull` | **Tertangkap**: `decision R10:may-kill at step 0: R10 cancel` (`r10_pull_is_never_killed_on_cancel`) | Tidak tertangkap |
+| 7 | `crates/shell/src/runner.rs::run_one_on` melaporkan `Cancelled` tanpa memanggil `self.landed()` | **Tertangkap**: `decision R04a at step 2: R04 finish_undo` (`r04_cancel_after_commit_lands_reports_succeeded_and_keeps_undo` via `post-commit` hook) | Tidak tertangkap |
+| 8 | `crates/shell/src/rebase.rs::check` tidak membandingkan `origin` | **Tertangkap**: `decision R05b:origin:accept at step 4: R01 execute_prechecks` (`r05b_rebase_control_refuses_swapped_origin`) | Tidak tertangkap |
+
+**Blok undo model lama & toleransi yang dihapus dari `crates/harness/src/world.rs` (commit `6f0ddbf`):**
+1. `Entry::ambiguous` beserta komentar `"the model cannot see"` dan inisialisasi `ambiguous: false` di `push_entry`.
+2. `Kind::Discard.after` (hanya dipakai `expectation()`).
+3. `enum Expect` (`Refuse`, `RefuseFile`, `Accept`, `Either`).
+4. `World::mark_ambiguous` dan seluruh 9 titik panggilnya (`outside`, `outside_disturb`, `mirror_window`, `drive_write` cabang stash-ITA, `drive_write` cabang `Failed` + komentar finding 1, `recover_from_conflicts`, `finish_replay` abort + komentar `"the model cannot see"`, `control_after_outside_abort`, `interactive_rebase` cabang gagal, `drive_undo` cabang `Failed(Expected)`).
+5. `World::expectation`.
+6. Tabel keputusan `match (&expect, &outcome)` di `World::drive_undo` (diganti mirroring twin untuk `Succeeded` + verifikasi penolakan checkout git pada `Failed(Expected)`; keputusan terima/tolak/alasan dinilai Bend `R03a`/`R03b`).
+7. Re-base `top.after.index_tree` di `undo_in_twin` (diganti observasi recorder + tes abstraksi 5).
+8. Toleransi `Outcome::Refused(Refusal::NoBranch | Refusal::RepoBusy)` di `interactive_rebase` (diperketat menjadi `Outcome::Refused(Refusal::NoBranch)` karena rebase memisahkan `HEAD`, sedangkan `RepoBusy` diuji di `finish_replay`).
+
+**Toleransi sisa yang TIDAK dihapus (tidak punya pengganti di Bend):**
+- `check_state_against_disk`: `refs/invoke-git/` boleh tertinggal satu read (`R08` / Law 11).
+- `finish_replay`: `Outcome::Failed(_) if !twin.ok` (keputusan git + kebijakan pelaporan `R17`).
+- `compare_rebase_result`: `Outcome::Failed(_) && !run.ok` (`R17`).
+- `drive_write`: `Failed(Expected)` diterima selama git juga tidak mengubah apa pun (keputusan git, dinilai twin).
+
+**Temuan kode produk dari F4 (dicatat, TIDAK diperbaiki di F4 sesuai `specs/BRIEF.md`):**
+- **Temuan B (PRIORITAS TINGGI — bug nyata Law 8):** `crates/app/src/session.rs:299-313` (`Command::ApplyPatchToIndex`) lupa memeriksa `self.skip.remove(&op)` setelah `SnapshotForUndo` gagal (berbeda dari `RunGit` dan `ApplyPatchToWorktree`). Akibatnya, ketika snapshot undo gagal namun index cocok/lock bebas sesaat kemudian, `staging.apply` tetap mengubah `.git/index` tanpa titik undo sementara core sudah melaporkan operasi gagal (plus leak `OpId` di `self.skip`). **Tindak lanjut wajib:** jadwalkan fase perbaikan kecil khusus bug ini, lalu hapus *workaround* `patch_after_failed_snapshot` di `crates/harness/src/app.rs` & `crates/harness/src/world.rs`.
+- **Temuan A (rendah–sedang — kebijakan `R17`):** `git stash` dengan entri intent-to-add menolak dengan `"not uptodate. Cannot merge"`, yang belum ada di `MARKERS` `crates/shell/src/classify.rs` sehingga diklasifikasikan `ErrorClass::Bug` alih-alih `Expected` (data aman; workaround sementara berpenanda `finding:` ada di `world.rs`).
+- **Temuan C (rendah — ref leak):** saat `index.lock` dipegang, `UndoRunner::prune` (`crates/shell/src/undo.rs:568-570`) langsung `return` tanpa retry sehingga ref `refs/invoke-git/undo/*` tertinggal.
+
+**Pemeliharaan cakupan & proptest `patch.rs`:**
+- Seluruh file `specs/bend/decisions/{REF,WIRE,LAWS,PROOF,RUN}.bend` berstatus **`in sync`** pada commit `6f0ddbf` (tidak ada perubahan kode produk `crates/core`/`crates/shell` sejak `166692d`; sisi encoder `crates/harness/src/record.rs` & `decision_conformance.rs` terkonfirmasi cocok dan lulus `--verdict` + `INVOKE_BEND=required`).
+- Tiga proptest unit di `crates/diff/src/patch.rs` (`line_selection_gives_exactly_the_selected_change`, `discarding_a_hunk_keeps_the_other_hunks`, `header_counts_match_the_body`) ditinjau dan sengaja **dipertahankan** karena cepat (<10 ms) dan memberi cakupan langsung di Windows tempat Bend tidak berjalan.
+
+**Checklist verifikasi Windows (belum dijalankan di VPS headless Linux):**
+- [ ] Jalankan `cargo test -p harness --test abstraction --test decision_conformance --test laws_registry` di Windows: pastikan semua tes abstraksi murni Rust (1, 2, 4, 5, 6) dan `laws_registry` lulus, serta teardown mencetak `SKIPPED: decision check (Bend runs on Linux only)` sekali per tes tanpa gagal.
+- [ ] Jalankan `cargo test -p harness --test model_based` (32 urutan default Windows): pastikan generator baru (`HoldLock`, remote bare lokal dengan path pendek, `index.skipHash=true`, byte+mtime undo restore di twin) berjalan bersih tanpa masalah file locking atau CRLF.
+- [ ] Jalankan `cargo xtask check` penuh di Windows.
