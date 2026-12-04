@@ -13,6 +13,7 @@ Read `specs/BRIEF.md` first. Vocabulary (brief, "Kosakata"): a **law** is a beha
 
 - `diff/` — PRD Laws 1, 2, 3, diff side of Law 7, and Stage/Unstage (`R30`, `also` Law 15): `WIRE.bend`, `REF.bend`, `LAWS.bend`, `PROOF.bend`, `RUN.bend` (invoked by `crates/diff/tests/conformance.rs`).
 - `graph/` — PRD Law 14: `WIRE.bend`, `REF.bend`, `LAWS.bend`, `PROOF.bend`, `RUN.bend` (invoked by `crates/graph/tests/conformance.rs`).
+- `decisions/` — one-step decisions `R01`–`R06`, `R10` and the sequence side of Law 15 (F4): `WIRE.bend`, `REF.bend`, `LAWS.bend`, `PROOF.bend`, `RUN.bend` (mode 40, invoked by the `harness` recorder).
 - `LAWS.bend` states the laws; nobody but the user changes a law (`specs/BRIEF.md`, "Kendali perubahan").
 - `PROOF.bend` imports `LAWS.bend` and proves each law with a def of the same name.
 - `RUN.bend` is the IO conformance runner (reads binary LEB128 batches from stdin, imports `WIRE.bend` and `REF.bend` directly); not a proof file.

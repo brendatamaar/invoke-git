@@ -5,11 +5,10 @@
 # sync: 166692d (layout as fixed by the orchestrator; record.rs not yet
 #   written, so the encoder side is unconfirmed)
 #
-# STATUS: skeleton written by the orchestrator. The layout below is fixed;
-# the bend-decisions subagent writes the code (LEB128 and frame copied from
-# specs/bend/diff/WIRE.bend, typed readers per kind, the round-trip law in
-# LAWS.bend/PROOF.bend). Changing a layout needs both sides changed in the
-# same commit.
+# STATUS: layout fixed by the orchestrator; code (LEB128 and frame copied
+# from specs/bend/diff/WIRE.bend, typed readers per kind, echo writers) and
+# the round-trip law (LAWS.bend/PROOF.bend) by the bend-decisions subagent.
+# Changing a layout needs both sides changed in the same commit.
 #
 # ---------------------------------------------------------------- frame
 #
