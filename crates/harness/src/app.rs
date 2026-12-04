@@ -964,6 +964,17 @@ impl App {
             self.recorder.push(ns, precheck.kind);
             let _ = &run.planned;
         }
+        // `finish_undo` runs only for the running op, and not while a rebase
+        // runs (`finish_rebase` instead; crates/core/src/step.rs OpFinished).
+        if matches!(old.rebase, invoke_core::rebase::RebaseState::Running { .. })
+            || old
+                .ops
+                .running
+                .as_ref()
+                .is_none_or(|running| running.id != op)
+        {
+            return;
+        }
         let pending = match &old.undo.pending {
             UndoPending::Recording { .. } => 0,
             UndoPending::Taken { .. } => 1,

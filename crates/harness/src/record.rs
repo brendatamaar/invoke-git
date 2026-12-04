@@ -14,8 +14,8 @@
 //! Closed enums numbered here and in `REF.bend` in the same order:
 //! [`request_kind`] (`WriteRequest`) and [`args_kind`] (`GitArgs`), both in
 //! declaration order of `crates/core/src/ops.rs`, with
-//! `CreateBranch { switch: true }` as the extra last number (36) because
-//! `may_kill` tells the two apart.
+//! `CreateBranch { switch: true }` numbered right after `switch: false`
+//! (as `REF.bend` `WReq`/`GArg`) because `may_kill` tells the two apart.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -832,7 +832,8 @@ pub fn report(outcome: &OpOutcome) -> u64 {
     }
 }
 
-/// The `WriteRequest` kinds of R10, in declaration order (see module docs).
+/// The `WriteRequest` kinds of R10, in declaration order, `CreateBranch { switch: true }`
+/// right after `switch: false` (REF.bend `WReq`/`GArg`).
 pub fn request_kind(request: &WriteRequest) -> u64 {
     match request {
         WriteRequest::Commit { .. } => 0,
@@ -844,38 +845,39 @@ pub fn request_kind(request: &WriteRequest) -> u64 {
         WriteRequest::File(_) => 6,
         WriteRequest::Files(_) => 7,
         WriteRequest::CreateBranch { switch: false, .. } => 8,
-        WriteRequest::SwitchBranch { .. } => 9,
-        WriteRequest::RenameBranch { .. } => 10,
-        WriteRequest::DeleteBranch { .. } => 11,
-        WriteRequest::CreateTag { .. } => 12,
-        WriteRequest::DeleteTag { .. } => 13,
-        WriteRequest::PushTag { .. } => 14,
-        WriteRequest::DeleteRemoteTag { .. } => 15,
-        WriteRequest::StashSave { .. } => 16,
-        WriteRequest::StashApply { .. } => 17,
-        WriteRequest::StashPop { .. } => 18,
-        WriteRequest::StashDrop { .. } => 19,
-        WriteRequest::Fetch { .. } => 20,
-        WriteRequest::Pull { .. } => 21,
-        WriteRequest::Push { .. } => 22,
-        WriteRequest::SetUpstream { .. } => 23,
-        WriteRequest::ResolveFile { .. } => 24,
-        WriteRequest::Continue { .. } => 25,
-        WriteRequest::Skip { .. } => 26,
-        WriteRequest::Abort { .. } => 27,
-        WriteRequest::CherryPick { .. } => 28,
-        WriteRequest::Revert { .. } => 29,
-        WriteRequest::Reset { .. } => 30,
-        WriteRequest::WorktreeAdd { .. } => 31,
-        WriteRequest::WorktreeRemove { .. } => 32,
-        WriteRequest::Submodule { .. } => 33,
-        WriteRequest::LfsPull { .. } => 34,
-        WriteRequest::CheckoutPr { .. } => 35,
-        WriteRequest::CreateBranch { switch: true, .. } => 36,
+        WriteRequest::CreateBranch { switch: true, .. } => 9,
+        WriteRequest::SwitchBranch { .. } => 10,
+        WriteRequest::RenameBranch { .. } => 11,
+        WriteRequest::DeleteBranch { .. } => 12,
+        WriteRequest::CreateTag { .. } => 13,
+        WriteRequest::DeleteTag { .. } => 14,
+        WriteRequest::PushTag { .. } => 15,
+        WriteRequest::DeleteRemoteTag { .. } => 16,
+        WriteRequest::StashSave { .. } => 17,
+        WriteRequest::StashApply { .. } => 18,
+        WriteRequest::StashPop { .. } => 19,
+        WriteRequest::StashDrop { .. } => 20,
+        WriteRequest::Fetch { .. } => 21,
+        WriteRequest::Pull { .. } => 22,
+        WriteRequest::Push { .. } => 23,
+        WriteRequest::SetUpstream { .. } => 24,
+        WriteRequest::ResolveFile { .. } => 25,
+        WriteRequest::Continue { .. } => 26,
+        WriteRequest::Skip { .. } => 27,
+        WriteRequest::Abort { .. } => 28,
+        WriteRequest::CherryPick { .. } => 29,
+        WriteRequest::Revert { .. } => 30,
+        WriteRequest::Reset { .. } => 31,
+        WriteRequest::WorktreeAdd { .. } => 32,
+        WriteRequest::WorktreeRemove { .. } => 33,
+        WriteRequest::Submodule { .. } => 34,
+        WriteRequest::LfsPull { .. } => 35,
+        WriteRequest::CheckoutPr { .. } => 36,
     }
 }
 
-/// The `GitArgs` kinds of R10, in declaration order (see module docs).
+/// The `GitArgs` kinds of R10, in declaration order, `CreateBranch { switch: true }`
+/// right after `switch: false` (REF.bend `WReq`/`GArg`).
 pub fn args_kind(args: &GitArgs) -> u64 {
     match args {
         GitArgs::AddPaths(_) => 0,
@@ -883,38 +885,38 @@ pub fn args_kind(args: &GitArgs) -> u64 {
         GitArgs::DiscardPath { .. } => 2,
         GitArgs::Commit { .. } => 3,
         GitArgs::CreateBranch { switch: false, .. } => 4,
-        GitArgs::SwitchBranch { .. } => 5,
-        GitArgs::RenameBranch { .. } => 6,
-        GitArgs::DeleteBranch { .. } => 7,
-        GitArgs::CreateTag { .. } => 8,
-        GitArgs::DeleteTag { .. } => 9,
-        GitArgs::PushTag { .. } => 10,
-        GitArgs::DeleteRemoteTag { .. } => 11,
-        GitArgs::StashSave { .. } => 12,
-        GitArgs::StashApply { .. } => 13,
-        GitArgs::StashPop { .. } => 14,
-        GitArgs::StashDrop { .. } => 15,
-        GitArgs::Fetch { .. } => 16,
-        GitArgs::Pull { .. } => 17,
-        GitArgs::Push { .. } => 18,
-        GitArgs::SetUpstream { .. } => 19,
-        GitArgs::ResolveTakeSide { .. } => 20,
-        GitArgs::ResolveRemove { .. } => 21,
-        GitArgs::ResolveStage { .. } => 22,
-        GitArgs::Continue { .. } => 23,
-        GitArgs::Skip { .. } => 24,
-        GitArgs::Abort { .. } => 25,
-        GitArgs::CherryPick { .. } => 26,
-        GitArgs::Revert { .. } => 27,
-        GitArgs::InteractiveRebase(_) => 28,
-        GitArgs::GuardedRebase { .. } => 29,
-        GitArgs::Reset { .. } => 30,
-        GitArgs::WorktreeAdd { .. } => 31,
-        GitArgs::WorktreeRemove { .. } => 32,
-        GitArgs::Submodule { .. } => 33,
-        GitArgs::LfsPull { .. } => 34,
-        GitArgs::CheckoutPr { .. } => 35,
-        GitArgs::CreateBranch { switch: true, .. } => 36,
+        GitArgs::CreateBranch { switch: true, .. } => 5,
+        GitArgs::SwitchBranch { .. } => 6,
+        GitArgs::RenameBranch { .. } => 7,
+        GitArgs::DeleteBranch { .. } => 8,
+        GitArgs::CreateTag { .. } => 9,
+        GitArgs::DeleteTag { .. } => 10,
+        GitArgs::PushTag { .. } => 11,
+        GitArgs::DeleteRemoteTag { .. } => 12,
+        GitArgs::StashSave { .. } => 13,
+        GitArgs::StashApply { .. } => 14,
+        GitArgs::StashPop { .. } => 15,
+        GitArgs::StashDrop { .. } => 16,
+        GitArgs::Fetch { .. } => 17,
+        GitArgs::Pull { .. } => 18,
+        GitArgs::Push { .. } => 19,
+        GitArgs::SetUpstream { .. } => 20,
+        GitArgs::ResolveTakeSide { .. } => 21,
+        GitArgs::ResolveRemove { .. } => 22,
+        GitArgs::ResolveStage { .. } => 23,
+        GitArgs::Continue { .. } => 24,
+        GitArgs::Skip { .. } => 25,
+        GitArgs::Abort { .. } => 26,
+        GitArgs::CherryPick { .. } => 27,
+        GitArgs::Revert { .. } => 28,
+        GitArgs::InteractiveRebase(_) => 29,
+        GitArgs::GuardedRebase { .. } => 30,
+        GitArgs::Reset { .. } => 31,
+        GitArgs::WorktreeAdd { .. } => 32,
+        GitArgs::WorktreeRemove { .. } => 33,
+        GitArgs::Submodule { .. } => 34,
+        GitArgs::LfsPull { .. } => 35,
+        GitArgs::CheckoutPr { .. } => 36,
     }
 }
 
