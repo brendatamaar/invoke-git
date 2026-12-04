@@ -103,6 +103,7 @@ const MARKERS: [(ErrorClass, &[&str]); 6] = [
             // Branches (task 15): git refuses before it changes anything.
             "is not fully merged",
             "would be overwritten",
+            "would be removed by",
             "Please commit your changes or stash them",
             "resolve your current index first",
             "used by worktree at",
@@ -126,6 +127,10 @@ const MARKERS: [(ErrorClass, &[&str]); 6] = [
             "No stash entries found",
             "No local changes to save",
             "You do not have the initial commit yet",
+            // P21 (F4 Finding A): `git stash push` refuses over intent-to-add
+            // entries without changing anything.
+            "not uptodate. Cannot merge",
+            "Cannot save the current worktree state",
             // P10: worktrees and submodules.
             "is not a working tree",
             "contains modified or untracked files",
@@ -401,6 +406,15 @@ mod tests {
             ),
             (
                 "fatal: Could not parse object '0123456789abcdef0123456789abcdef01234567'.",
+                Expected,
+            ),
+            // P21: Finding A (stash over intent-to-add) and Nightly untracked checkout refusal.
+            (
+                "error: Entry 'b.txt' not uptodate. Cannot merge.\nCannot save the current worktree state",
+                Expected,
+            ),
+            (
+                "error: The following untracked working tree files would be removed by checkout:\n\tc.txt\nPlease move or remove them before you switch branches.",
                 Expected,
             ),
             ("fatal: something nobody expected", Bug),

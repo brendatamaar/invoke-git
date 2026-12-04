@@ -758,3 +758,31 @@ fn replaying_a_drop_checks_the_stash_list_first() {
         vec![(entry.id.to_string(), entry.message.clone())]
     );
 }
+
+/// P21 (F4 Finding A): `git stash push` refuses when the index holds an
+/// intent-to-add entry (`git add -N`); the shell must classify that refusal
+/// as `ErrorClass::Expected`, never `ErrorClass::Bug`, and leave the repo
+/// untouched.
+#[test]
+fn stash_save_with_intent_to_add_entry_is_classified_expected() {
+    let repo = seeded();
+    repo.write("ita.txt", "intent\n");
+    repo.git(&["add", "-N", "ita.txt"]);
+    let mut driver = Driver::open(&repo);
+    driver.deliver(Event::StashSaveRequested {
+        message: String::new(),
+        include_untracked: false,
+    });
+    match driver.state.notice {
+        Some(Notice::OpEnded {
+            outcome: OpOutcome::Failed(failure),
+            ..
+        }) => assert_eq!(
+            failure.class,
+            ErrorClass::Expected,
+            "unexpected class: {failure:?}"
+        ),
+        other => panic!("expected an Expected failure notice, got {other:?}"),
+    }
+    assert!(repo.stash_list().is_empty());
+}
