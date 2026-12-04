@@ -102,12 +102,14 @@
 #          in the index, from `ls-files --stage --debug`)
 #          obs:Obs app:Class
 # 6  R03c  entry:UEntry app_ok:Bool  (undo_codec::decode accepted it)
-# 7  R04   cancel_sent:Bool landed:Bool report:(0 Succeeded | 1 Cancelled
-#          | 2 Failed) pending:(0 Recording | 1 Taken | 2 Replaying
-#          | 3 other) app:(0 Settle | 1 Prune | 2 Rewind | 3 Restore
-#          | 4 Keep)
+# 7  R04   cancel_sent:Bool landed:Bool conflicted:Bool report:(0 Succeeded
+#          | 1 Cancelled | 2 Failed) pending:(0 Recording | 1 Taken
+#          | 2 Replaying | 3 other) app:(0 Settle | 1 Prune | 2 Rewind
+#          | 3 Restore | 4 Keep)
 #          report is the shell's OpOutcome, app the core's finish_undo.
-#          Failed && !cancel_sent && landed is the named assumption
+#          conflicted is true when disk shows a paused operation or unmerged
+#          index entries (DECISIONS.md 2026-12-04). Failed && !cancel_sent
+#          && landed && !conflicted is the named assumption
 #          git_failure_is_atomic: RUN reports it as `fail R04b:atomic`.
 # 8  R05a  control:(0 continue | 1 skip | 2 abort) expected:Op obs:Obs
 #          app:(0 Pass | 1 Refuse reason)
@@ -842,7 +844,7 @@ type C03c is Data:
   C03c{entry: R.UEntry, app_ok: Bool}
 
 type C04 is Data:
-  C04{cancel_sent: Bool, landed: Bool, report: R.Report, pending: R.Pend, app: R.Fin}
+  C04{cancel_sent: Bool, landed: Bool, conflicted: Bool, report: R.Report, pending: R.Pend, app: R.Fin}
 
 type C05a is Data:
   C05a{control: R.Control, expected: R.Op, obs: R.Obs, app: R.Ctl}
@@ -878,7 +880,7 @@ def p_c03c(ns: List<&2, Nat>) -> Maybe<&2, Got<C03c>>:
   pbind(R.UEntry, C03c, p_uentry(ns), e => r => pbind(Bool, C03c, p_bool(r), ok => r2 => Some{Got{C03c{e, ok}, r2}}))
 
 def p_c04(ns: List<&2, Nat>) -> Maybe<&2, Got<C04>>:
-  pbind(Bool, C04, p_bool(ns), c => r => pbind(Bool, C04, p_bool(r), l => r2 => pbind(R.Report, C04, p_report(r2), rp => r3 => pbind(R.Pend, C04, p_pend(r3), p => r4 => pbind(R.Fin, C04, p_fin(r4), a => r5 => Some{Got{C04{c, l, rp, p, a}, r5}})))))
+  pbind(Bool, C04, p_bool(ns), c => r => pbind(Bool, C04, p_bool(r), l => r2 => pbind(Bool, C04, p_bool(r2), cf => r3 => pbind(R.Report, C04, p_report(r3), rp => r4 => pbind(R.Pend, C04, p_pend(r4), p => r5 => pbind(R.Fin, C04, p_fin(r5), a => r6 => Some{Got{C04{c, l, cf, rp, p, a}, r6}}))))))
 
 def p_c05a(ns: List<&2, Nat>) -> Maybe<&2, Got<C05a>>:
   pbind(R.Control, C05a, p_control(ns), c => r => pbind(R.Op, C05a, p_op(r), e => r2 => pbind(R.Obs, C05a, p_obs(r2), o => r3 => pbind(R.Ctl, C05a, p_ctl(r3), a => r4 => Some{Got{C05a{c, e, o, a}, r4}}))))
@@ -1471,8 +1473,8 @@ def w_c03c(c: C03c) -> List<&2, Nat>:
 
 def w_c04(c: C04) -> List<&2, Nat>:
   match c:
-    case C04{s, l, r, p, a}:
-      [w_bool(s), w_bool(l), w_report(r), w_pend(p), w_fin(a)]
+    case C04{s, l, cf, r, p, a}:
+      [w_bool(s), w_bool(l), w_bool(cf), w_report(r), w_pend(p), w_fin(a)]
 
 def w_c05a(c: C05a) -> List<&2, Nat>:
   match c:

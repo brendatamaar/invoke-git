@@ -342,14 +342,15 @@ def is_failed(r: R.Report) -> Bool:
       False{}
 
 # R04a first (the shell's report), then finish_undo, then the two named
-# assumptions of LAWS.bend: git that failed by itself left nothing
-# (git_failure_is_atomic), and an op is never reported Succeeded before its
-# snapshot was (Recording with Succeeded prunes a landed write's point).
+# assumptions of LAWS.bend: git that failed by itself left nothing unless it
+# stopped on a conflict (git_failure_is_atomic), and an op is never reported
+# Succeeded before its snapshot was (Recording with Succeeded prunes a landed
+# write's point).
 def v04(c: W.C04) -> V:
   match c:
-    case W.C04{+sent, +landed, +rep, +p, +a}:
+    case W.C04{+sent, +landed, +conflicted, +rep, +p, +a}:
       +ok = R.is_succeeded(rep)
-      guardv(report_possible(sent, landed, rep), "R04a", guardv(fin_eq(R.finish_undo(p, True{}, True{}, ok), a), "R04b", guardv(Bool.not(Bool.and(is_failed(rep), landed)), "R04b:atomic", guardv(Bool.not(Bool.and(is_pend_recording(p), ok)), "R04b:recording", VOk{}))))
+      guardv(report_possible(sent, landed, rep), "R04a", guardv(fin_eq(R.finish_undo(p, True{}, True{}, ok), a), "R04b", guardv(Bool.not(Bool.and(is_failed(rep), Bool.and(landed, Bool.not(conflicted)))), "R04b:atomic", guardv(Bool.not(Bool.and(is_pend_recording(p), ok)), "R04b:recording", VOk{}))))
 
 # ================================================================ R05a, R06, R10
 

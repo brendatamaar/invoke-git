@@ -511,22 +511,27 @@ law prune_only_unchanged:
   for +h: {R.finish_undo(R.PTaken{}, u, True{}, R.is_succeeded(rep)) == R.FPrune{} : R.Fin}
   {R.is_succeeded(rep) == False{} : Bool}
 
-# Named assumption (docs/phases/F4 Q6): git that fails by itself (not
-# stopped) publishes nothing. Not guaranteed by the code; RUN.bend checks it
-# on every Failed (`R04b:atomic`).
-def git_failure_is_atomic(success: Bool, stopped: Bool, landed: Bool) -> Data:
-  {Bool.and(Bool.not(success), Bool.and(Bool.not(stopped), landed)) == False{} : Bool}
+# Named assumption (docs/phases/F4 Q6, amended 2026-12-04): git that fails by
+# itself (not stopped) publishes nothing unless it stopped on a conflict
+# observed on disk (paused operation: merge/revert/cherry-pick/rebase/am, or
+# unmerged index entries such as stash apply/pop conflict). Not guaranteed by
+# the code; RUN.bend checks it on every Failed (`R04b:atomic`).
+def git_failure_is_atomic(success: Bool, stopped: Bool, landed: Bool, conflicted: Bool) -> Data:
+  {Bool.and(Bool.not(success), Bool.and(Bool.not(stopped), Bool.and(landed, Bool.not(conflicted)))) == False{} : Bool}
 
 # R04a with R04b: under git_failure_is_atomic, a taken point is pruned only
-# when the write did not land.
+# when the write did not land, or git failed on its own into a conflict
+# (DECISIONS.md 2026-11-23: conflict drops the undo point; recovery is abort).
+# For a stopped (cancelled/declined) write, a landed write is never pruned.
 law prune_never_drops_a_landed_write:
   for +success: Bool
   for +stopped: Bool
   for +landed: Bool
+  for +conflicted: Bool
   for +u: Bool
-  for +atomic: git_failure_is_atomic(success, stopped, landed)
+  for +atomic: git_failure_is_atomic(success, stopped, landed, conflicted)
   for +h: {R.finish_undo(R.PTaken{}, u, True{}, R.is_succeeded(R.shell_report(success, stopped, landed))) == R.FPrune{} : R.Fin}
-  {landed == False{} : Bool}
+  {Bool.or(Bool.not(landed), Bool.and(Bool.not(stopped), conflicted)) == True{} : Bool}
 
 # ================================================================ R05a (law 9)
 

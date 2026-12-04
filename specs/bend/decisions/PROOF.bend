@@ -807,20 +807,28 @@ def Laws.prune_only_unchanged(u, rep, h):
     case R.RFailed{}:
       {==}
 
-def Laws.prune_never_drops_a_landed_write(success, stopped, landed, u, atomic, h):
+def Laws.prune_never_drops_a_landed_write(success, stopped, landed, conflicted, u, atomic, h):
   match success:
     case True{}:
-      settle_ne_prune({landed == False{} : Bool}, h)
+      settle_ne_prune({Bool.or(Bool.not(landed), Bool.and(Bool.not(stopped), conflicted)) == True{} : Bool}, h)
     case False{}:
       match stopped:
         case True{}:
           match landed:
             case True{}:
-              settle_ne_prune({True{} == False{} : Bool}, h)
+              settle_ne_prune({Bool.or(False{}, Bool.and(False{}, conflicted)) == True{} : Bool}, h)
             case False{}:
               {==}
         case False{}:
-          atomic
+          match landed:
+            case False{}:
+              {==}
+            case True{}:
+              match conflicted:
+                case True{}:
+                  {==}
+                case False{}:
+                  absurd({False{} == True{} : Bool}, true_ne_false(atomic))
 
 # ================================================================ R05a
 
