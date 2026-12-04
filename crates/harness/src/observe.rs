@@ -17,7 +17,8 @@ pub struct Observed {
     pub refs: BTreeMap<String, String>,
     /// Every ref, bookkeeping included.
     pub all_refs: BTreeMap<String, String>,
-    /// `git ls-files -s`: mode, blob, stage and path of every entry.
+    /// `git ls-files -s`: mode, blob, stage and path of every entry, and
+    /// the entry flags a tree cannot hold.
     pub index: String,
     /// The stash reflog, byte for byte (ids, messages, order).
     pub stash_log: Vec<u8>,
@@ -35,11 +36,17 @@ pub fn observe(dir: &RepoDir) -> Observed {
         .filter(|(name, _)| !name.starts_with("refs/invoke-git/"))
         .map(|(name, oid)| (name.clone(), oid.clone()))
         .collect();
-    let index = dir
-        .git(&["ls-files", "-s", "-z"])
-        .stdout
-        .split(|byte| *byte == 0)
-        .map(|entry| String::from_utf8_lossy(entry).into_owned())
+    // F4 (Q4): entries with the flags a tree cannot hold (intent-to-add,
+    // skip-worktree, assume-unchanged), so an undo that drops one differs.
+    let index = crate::record::index_entries(dir)
+        .into_iter()
+        .map(|(entry, flags)| {
+            if flags == 0 {
+                entry
+            } else {
+                format!("{entry}\t[flags {flags:x}]")
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let stash_log =

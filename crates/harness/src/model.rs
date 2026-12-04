@@ -45,10 +45,12 @@ pub fn config(shards: u32) -> Config {
     }
 }
 
-/// Counts steps only.
+/// Counts steps, and picks the fixture once per sequence.
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
     pub steps: usize,
+    /// F4: both repos write `index.skipHash` index files (one in four).
+    pub skip_hash: bool,
 }
 
 pub struct Reference;
@@ -58,7 +60,12 @@ impl ReferenceStateMachine for Reference {
     type Transition = Transition;
 
     fn init_state() -> BoxedStrategy<Plan> {
-        Just(Plan::default()).boxed()
+        prop::bool::weighted(0.25)
+            .prop_map(|skip_hash| Plan {
+                steps: 0,
+                skip_hash,
+            })
+            .boxed()
     }
 
     fn transitions(_: &Plan) -> BoxedStrategy<Transition> {
@@ -68,6 +75,7 @@ impl ReferenceStateMachine for Reference {
     fn apply(state: Plan, _: &Transition) -> Plan {
         Plan {
             steps: state.steps + 1,
+            ..state
         }
     }
 }
@@ -82,8 +90,8 @@ impl<Editor: TestEditor> StateMachineTest for Harness<Editor> {
     type SystemUnderTest = World;
     type Reference = Reference;
 
-    fn init_test(_: &Plan) -> World {
-        World::with_rebase_editor(Some(std::path::Path::new(Editor::PROGRAM)))
+    fn init_test(plan: &Plan) -> World {
+        World::with_options(Some(std::path::Path::new(Editor::PROGRAM)), plan.skip_hash)
     }
 
     fn apply(mut world: World, _: &Plan, transition: Transition) -> World {
@@ -91,7 +99,9 @@ impl<Editor: TestEditor> StateMachineTest for Harness<Editor> {
         world
     }
 
-    fn teardown(_: World, _: Plan) {
+    fn teardown(world: World, _: Plan) {
+        // F4: the decisions of the whole sequence, judged by Bend once.
+        world.check_decisions();
         // With INVOKE_HARNESS_STATS set, print how often each kind of step
         // ended each way, every 250 sequences.
         static DONE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
