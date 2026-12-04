@@ -1,5 +1,5 @@
 # P21 - F4 product findings (patch skip, stash ITA, undo prune) (bug)
-Status: in-progress
+Status: done
 Depends on: F4
 Parallel-safe with: -
 
@@ -11,7 +11,7 @@ Perbaiki ketiga temuan kode produk yang ditemukan selama F4 (`Finding B`, `Findi
 - [x] **Temuan A + Nightly (`classify.rs`, kebijakan `R17`):** tambahkan marker penolakan git yang belum terpetakan di `crates/shell/src/classify.rs` (`"not uptodate. Cannot merge"` / `"Cannot save the current worktree state"` untuk `git stash` dengan entri intent-to-add, serta `"would be removed by"` untuk `git switch`/`checkout` yang menolak menghapus file untracked — penyebab kegagalan Nightly 2026-12-03 & 2026-12-04). Cabut workaround sementara di `crates/harness/src/world.rs`, dan tambah unit + integration test yang terbukti gagal tanpa perbaikan.
 - [x] **Temuan C (`UndoRunner::prune` saat `index.lock` dipegang):** tambahkan antrean `deferred_prunes` di `crates/shell/src/undo.rs::UndoRunner` agar `prune` tetap tidak menulis ke `.git/` saat `index.lock` dipegang (menjaga Law 12), tetapi menyapu ref yatim `refs/invoke-git/undo/*` secara otomatis pada `prune` atau `try_snapshot` berikutnya setelah lock bebas (sesudah cek prakondisi lulus). Tambah integration test di `crates/shell/tests/undo.rs` yang terbukti gagal tanpa perbaikan.
 - [x] **Investigasi Nightly CI:** catat hasil audit log GitHub Actions Nightly (`47257402064`, `47003708282`), dan perbaiki guard loop `interactive_rebase` di `crates/harness/src/world.rs` bila `rebase --skip` gagal tanpa memajukan step.
-- [ ] **Pemeliharaan & dokumentasi:** perbarui `docs/spec/verification.md` (hapus Temuan A/B/C dari `Known gaps`), catat keputusan teknis `deferred_prunes` di `docs/DECISIONS.md`, jalankan pemeliharaan cakupan `specs/bend/decisions/` (`try_snapshot` tersentuh → pastikan `in sync`, majukan `sync:`, `bend PROOF.bend --verdict`), dan review silang akhir.
+- [x] **Pemeliharaan & dokumentasi:** perbarui `docs/spec/verification.md` (hapus Temuan A/B/C dari `Known gaps`), catat keputusan teknis `deferred_prunes` di `docs/DECISIONS.md`, jalankan pemeliharaan cakupan `specs/bend/decisions/` (`try_snapshot` tersentuh → pastikan `in sync`, majukan `sync:`, `bend PROOF.bend --verdict`), dan review silang akhir.
 
 ## Definition of Done
 - Setiap tes regresi untuk Temuan A, B (sisi harness), dan C terbukti gagal tanpa perbaikan dan lulus sesudah perbaikan.
@@ -35,7 +35,11 @@ Perbaiki ketiga temuan kode produk yang ditemukan selama F4 (`Finding B`, `Findi
   - Temuan B (`p21_failed_undo_snapshot_skips_index_patch`): RED gagal `index must stay untouched when SnapshotForUndo failed`; GREEN lulus setelah fix (`2acce06`, `852506c`).
   - Temuan A + Nightly (`classify::tests::real_messages_classify` & `stash::stash_save_with_intent_to_add_entry_is_classified_expected`): RED gagal `class: Bug`; GREEN lulus (`f4930e9`, `e53ebc5`).
   - Temuan C (`undo::prune_defers_while_index_lock_is_held_and_cleans_up_once_free`): RED gagal `deferred prune ref 70 must be deleted once the lock is free`; GREEN lulus (`c67f347`).
-- **Pemeliharaan cakupan (`specs/bend/decisions/`):** `crates/shell/src/undo.rs::try_snapshot` hanya menambah `flush_deferred_prunes()` sesudah seluruh cek prakondisi lulus (tidak mengubah keputusan `snapshot_prechecks`); status **`in sync`**.
+- **Pemeliharaan cakupan (`specs/bend/decisions/`):** `crates/shell/src/undo.rs::try_snapshot` hanya menambah `flush_deferred_prunes()` sesudah `drop(lock)` di akhir snapshot (tidak mengubah keputusan `snapshot_prechecks`); status **`in sync`**, `sync:` dimajukan ke `ed39e53` (`9626ff2`).
+- **Review silang read-only:** Claude Opus 5.5 (`claude-opus-5-5`, effort medium) — **Verdict: LULUS** (0 blocker, 0 major, 4 minor). Keempat saran minor diterapkan di `ed39e53`: hapus marker over-broad `"Cannot save the current worktree state"` dari `classify.rs` (+ tes negatif `Bug`), pindahkan `flush_deferred_prunes()` setelah `drop(lock)` di akhir `try_snapshot`, lengkapi tes `undo.rs` (cek ref 71 saat terkunci + jalur sweep dari `prune()`), dan catat `stat(...)` saat guard rebase macet memicu abort.
+- **Gerbang DoD final (`9626ff2`):**
+  - `timeout 600 bend specs/bend/decisions/PROOF.bend --verdict` → `ALL PROOFS CHECK`
+  - `INVOKE_BEND=required cargo xtask check --core` → **EXIT 0** (`fmt`, `clippy`, seluruh suite core termasuk `diff`/`graph`/`decisions` conformance + 256 urutan `model_based`)
 - **Checklist verifikasi Windows (`crates/app/src/session.rs` tidak di-build di VPS headless Linux):**
   - [ ] `cargo check -p app` / `cargo xtask check` kompilasi bersih tanpa warning pada `crates/app/src/session.rs` (`Command::ApplyPatchToIndex` memakai `self.skip.clone()` + `skip.lock().is_ok_and(|mut skip| skip.remove(&op))`).
   - [ ] Uji manual/Windows: saat `index.lock` sempat aktif ketika stage hunk diminta sehingga `SnapshotForUndo` gagal, pastikan tidak ada perubahan yang masuk ke `.git/index` sesudah lock dilepas dan banner error cocok dengan keadaan disk.

@@ -46,7 +46,7 @@
 | P18 | Exact index undo (git add -N) & UndoEntry validation (bug) | done | F2, P15a | P13, P14, P16, P17, P19, P20, F3 |
 | P19 | Diff & patch data fixes (bug) | done | F2 | P13, P14, P15a, P15b, P16, P17, P18, P20 |
 | P20 | Notice & banner lifecycle fixes (bug) | done | F2 | P13, P14, P15a, P15b, P16, P17, P18, P19, F3 |
-| P21 | F4 product findings (patch skip, stash ITA, undo prune) (bug) | in-progress | F4 | - |
+| P21 | F4 product findings (patch skip, stash ITA, undo prune) (bug) | done | F4 | - |
 
 ## Review Windows
 
