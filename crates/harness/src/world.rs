@@ -1475,12 +1475,36 @@ impl World {
                 && !self.twin_obs.has_unmerged()
                 && self.twin.paths.git_dir.join("rebase-merge").is_dir()
             {
+                let before_skip =
+                    fs::read_to_string(self.twin.paths.git_dir.join("rebase-merge/msgnum")).ok();
                 // Git can stop at an empty resolution. Skip it to exercise
                 // the rest of the plan rather than retrying the same step.
                 let outcome = self.request(Event::SkipRequested, locked);
                 run = self.twin_git(&TwinOp::git(&["-c", "core.editor=:", "rebase", "--skip"]));
                 Self::compare_rebase_result(&outcome, &run);
                 self.refresh_twin();
+                let after_skip =
+                    fs::read_to_string(self.twin.paths.git_dir.join("rebase-merge/msgnum")).ok();
+                if !run.ok
+                    && self.twin.paths.git_dir.join("rebase-merge").is_dir()
+                    && before_skip == after_skip
+                {
+                    // An untracked worktree file can block both `--continue`
+                    // and `--skip` at the same step (Nightly 2026-12-03);
+                    // abort to verify Law 13 recovery rather than looping.
+                    let outcome = self.request(Event::AbortRequested, locked);
+                    run =
+                        self.twin_git(&TwinOp::git(&["-c", "core.editor=:", "rebase", "--abort"]));
+                    Self::compare_rebase_result(&outcome, &run);
+                    self.refresh_twin();
+                    assert!(run.ok);
+                    assert!(
+                        first_difference(&before, &self.twin_obs).is_none(),
+                        "law 13: rebase abort did not restore the original repository"
+                    );
+                    self.check();
+                    return;
+                }
             }
         }
 
