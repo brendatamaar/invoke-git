@@ -1,5 +1,5 @@
 # F4 - Decision invariants
-Status: in-progress
+Status: done
 Depends on: F2, F3, P15a, P16, P17, P18
 Parallel-safe with: -
 
@@ -324,4 +324,8 @@ Claude Opus 5.5 (`claudeAgent`, `claude-opus-5-5`, effort `medium`; model yang d
 3. **[minor]** `Run::planned` / `let _ = &run.planned;` di `crates/harness/src/app.rs` dead code → dihapus.
 4. **[minor]** Tindak lanjut investigasi 4/5 kegagalan nightly (exit 101) → dicatat di Handoff notes di atas.
 
-Selain itu, run penuh 256 urutan `cargo xtask check --core` menemukan dua bug encoder di `crates/harness/src/record.rs` pada counterexample 3 langkah (`CreateBranch(topic, switch=true) → SwitchBranch(main) → Undo`, `decision R03a:replay`): (a) `Interner::ref_name` belum mengikuti konvensi `WIRE.bend` (`2 + 2b` untuk `refs/heads/<b>`, cocok dengan `REF.bend::branch_ref`), dan (b) `uentry` memakai `Enc::refs` yang mengurutkan `point.refs`/`after_refs` alih-alih mempertahankan urutan asli (`Enc::refs_ordered`). Keduanya diperbaiki dan ditutup dengan tes regresi `r03a_undo_switch_back_to_non_main_branch_matches_branch_ref`.
+Selain itu, run penuh 256 urutan `cargo xtask check --core` menemukan dua bug encoder di `crates/harness/src/record.rs` pada counterexample 3 langkah (`CreateBranch(topic, switch=true) → SwitchBranch(main) → Undo`, `decision R03a:replay`): (a) `Interner::ref_name` belum mengikuti konvensi `WIRE.bend` (`2 + 2b` untuk `refs/heads/<b>`, cocok dengan `REF.bend::branch_ref`), dan (b) `uentry` memakai `Enc::refs` yang mengurutkan `point.refs`/`after_refs` alih-alih mempertahankan urutan asli (`Enc::refs_ordered`), serta satu kelalaian re-anchor di `watch_undo_stack` saat `git rebase --abort` (`step.rs::settle_rebase`). Ketiganya diperbaiki (`04ad048`, `90dbccd`) dan ditutup dengan tes regresi.
+
+**Gerbang DoD final (2026-12-04, commit `5b42048`):**
+- `timeout 600 bend specs/bend/decisions/PROOF.bend --verdict` → **ALL PROOFS CHECK** (tanpa `@unsafe`, `def f?`, atau `foreign`).
+- `INVOKE_BEND=required cargo xtask check --core` → **EXIT 0** (fmt, clippy `-D warnings`, seluruh tes core termasuk 256 urutan `model_based`, 12 `decision_conformance`, 6 `abstraction`, 8 `laws_registry`, dan conformance F3 `diff`/`graph`).
