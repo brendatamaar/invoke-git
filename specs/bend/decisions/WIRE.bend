@@ -2,7 +2,7 @@
 # the recorder (crates/harness/src/record.rs, Rust encoder) and RUN.bend.
 #
 # covers: crates/harness/src/record.rs (the encoder this decodes)
-# sync: 90dbccd
+# sync: eb1e0f6
 #
 # STATUS: layout fixed by the orchestrator; code (LEB128 and frame copied
 # from specs/bend/diff/WIRE.bend, typed readers per kind, echo writers) and
