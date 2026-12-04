@@ -1012,20 +1012,6 @@ impl World {
                     );
                 }
             }
-            Outcome::Failed(failure)
-                if failure.class == ErrorClass::Bug
-                    && !twin.ok
-                    && !changed
-                    && twin.stderr.contains("not uptodate. Cannot merge")
-                    && crate::record::index_only_flags(&self.twin) =>
-            {
-                // F4 finding (reported, not fixed: product code): with an
-                // intent-to-add entry in the index `git stash` refuses, and
-                // the shell classifies that as `Bug`, not `Expected`. The
-                // class is reporting policy (`R17`); git and the app both
-                // changed nothing, which the twin comparison still checks.
-                stat("finding: stash refused over an intent-to-add entry is classified Bug");
-            }
             Outcome::Failed(failure) => {
                 if failure.class != ErrorClass::Expected && !(windowed && precondition) {
                     panic!(
