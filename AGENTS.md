@@ -5,7 +5,7 @@ Fast, native desktop git client with a first-class pre-push review step. **Stack
 ## Source of truth
 
 Read only the docs for your phase area (`tasks/` and `docs/PLAN-v0.1-archive.md` are historical archives):
-- Scope, 14 laws, perf budgets, build-vs-library → `docs/PRD.md`
+- Scope, 15 laws, perf budgets, build-vs-library → `docs/PRD.md`
 - Diff/staging → `docs/spec/diff-engine.md` | Graph/history → `docs/spec/commit-graph.md`
 - State/shell/undo/errors → `docs/spec/core-design.md` | Tests/laws → `docs/spec/verification.md`
 - UI → `docs/design/tokens.json`, `docs/design/README.md`, `docs/design/screens/*.dc.html`
@@ -28,7 +28,7 @@ Read only the docs for your phase area (`tasks/` and `docs/PLAN-v0.1-archive.md`
 
 ## Laws, environment & conventions
 
-- **Laws & tests:** Each of the 14 PRD laws has one owning test (`docs/spec/verification.md`). New pure logic gets `proptest` (prove each test can fail once). Tests use generated temp fixtures only and never touch real user repos; normal git in this checkout is fine. Benchmark regressions past `docs/perf-budgets.toml` fail CI.
+- **Laws & tests:** Each of the 15 PRD laws has one owning test (`docs/spec/verification.md`). New pure logic gets `proptest` (prove each test can fail once). Tests use generated temp fixtures only and never touch real user repos; normal git in this checkout is fine. Benchmark regressions past `docs/perf-budgets.toml` fail CI.
 - **Formal verification:** follow specs/BRIEF.md. Bend laws and Quint models change only through its change control; never weaken a law or a model to make a check pass.
 - **Dependencies:** Do not add crates beyond the `docs/PRD.md` build-vs-library table without asking.
 - **Headless VPS vs Windows:** On headless Linux (no display), never build or run `ui`, `app`, or `spike-*`, and never claim a UI change works; verify core DoD with `cargo xtask check --core` and put a Windows verification checklist in the phase's `Handoff notes`. On Windows, watch for path length, case-insensitive paths, CRLF, and file locking. One machine owns a branch at a time.

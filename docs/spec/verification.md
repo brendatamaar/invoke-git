@@ -126,13 +126,16 @@ covers: <Rust file> (<function or type>), ...
 sync: <commit at which the model or reference was confirmed to match the code> | unconfirmed
 ```
 
-| Model | covers | sync |
+| Spec | covers | sync |
 | --- | --- | --- |
+| `specs/bend/diff/` (F3) | `crates/diff/src/{lib,lines,hunks,apply,patch,model}.rs` (`diff_text`, `TextDiff::apply`, `hunks_with_context`, `build_patch`, `Eol`) | `42e06c7` |
+| `specs/bend/graph/` (F3) | `crates/graph/src/layout.rs` (`Layout::place`, `Layout::apply`) | `42e06c7` |
+| `specs/bend/decisions/` (F4) | `crates/core/src/{step,undo,undo_codec,conflict,ops}.rs`, `crates/shell/src/{precondition,undo,discard,runner,rebase,git}.rs` (`R01`–`R06`, `R10`, Law 15) | `ed39e53` |
 | `specs/quint/refresh_vs_user.qnt` (Model 1) | `crates/core/src/step.rs` (`step`: `Event::DiskChanged`, `Event::OpFinished`, write queue), `crates/core/src/state.rs` (`OpQueue`), `crates/shell/src/precondition.rs` (`check`, `acquire`), `crates/shell/src/read.rs` (`read_state`), `crates/shell/src/watch.rs` (`start`) | unconfirmed |
 | `specs/quint/fetch_vs_local.qnt` (Model 2) | `crates/core/src/ops.rs` (`Fetch`, `Lease`), `crates/shell/src/git.rs` (push argument building, `--force-with-lease`) | unconfirmed |
 | `specs/quint/cancel.qnt` (Model 3) | `crates/core/src/step.rs` (`cancel`, `Event::OpCancelRequested`), `crates/shell/src/runner.rs` (`cancel`) | unconfirmed |
 
-The records are confirmed against the code in F1.
+Bend coverage records are confirmed and maintained on every phase touching covered code. The three CI Quint models remain `unconfirmed` after F1 (which found code bugs and the Model 2 / PRD Law 10 mismatch `M2-1`) and are updated and confirmed in F5.
 
 ## Quint models
 
@@ -161,7 +164,7 @@ The Rust code mirrors the models' actions by name, so a reviewer can line them u
 - Model 1: `shellRun` checks the expected values and runs git as one step. The real shell checks first and spawns git after, so an outside write in that window is not caught by the check (`tasks/024.DONE.md`, question 5).
 - Model 1: the one-time retry of a whole-file stage or unstage after `PreconditionChanged` (`OpQueue::retry` in `crates/core/src/state.rs`, used in `crates/core/src/step.rs`; `docs/DECISIONS.md`, 2026-12-01) is not modelled.
 - Model 1: several-file stage and unstage as one write (`Event::FilesRequested`, `WriteRequest::Files`; `docs/DECISIONS.md`, 2026-12-01) is not modelled separately from a single stage.
-- Model 2: the sequence-level conformance test does not generate push or fetch yet, so `userCommit`, `fetch` and `userForcePush` have no mirrored actions.
+- Model 2: the sequence-level conformance test now generates `Push`, `Fetch`, and `RemoteAdvance` (since F4), but abstract Quint trace mirroring for `userCommit`, `fetch`, and `userForcePush` lands in F5 (together with aligning Model 2 to PRD Law 10 per `M2-1`).
 - `quint verify` is not wired in; CI runs `quint run` simulation only (`tasks/024.DONE.md`, question 3). It runs Apalache, a JVM program Quint downloads itself, so it needs an installed Java (OpenJDK 17, the version Apalache recommends); both the Java and the Apalache versions are pinned. Planned for F5.
 
 ## Sequence-level conformance test

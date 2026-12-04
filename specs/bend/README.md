@@ -24,10 +24,12 @@ Read `specs/BRIEF.md` first. Vocabulary (brief, "Kosakata"): a **law** is a beha
 
 ```bash
 export PATH="$HOME/.elan/bin:$HOME/.bend/bin:$PATH" BEND_NO_TELEMETRY=1
-timeout 600 bend specs/bend/diff/PROOF.bend --verdict   # ALL PROOFS CHECK
-timeout 600 bend specs/bend/graph/PROOF.bend --verdict  # ALL PROOFS CHECK
+timeout 600 bend specs/bend/diff/PROOF.bend --verdict       # ALL PROOFS CHECK
+timeout 600 bend specs/bend/graph/PROOF.bend --verdict      # ALL PROOFS CHECK
+timeout 600 bend specs/bend/decisions/PROOF.bend --verdict  # ALL PROOFS CHECK
 INVOKE_BEND=required cargo test -p diff --test conformance
 INVOKE_BEND=required cargo test -p graph --test conformance
+INVOKE_BEND=required cargo test -p harness --test decision_conformance --test model_based
 ```
 
 `INVOKE_BEND`: `required` (fail if missing), unset (run if found, else skip with `SKIPPED`), `off` (always skip); any other value fails. Optional env vars: `INVOKE_BEND_CASES` (default `256`), `INVOKE_BEND_TIMEOUT` (seconds, default `300`), `PROPTEST_RNG_SEED`.
