@@ -186,6 +186,9 @@ pub struct App {
     push_local: Option<String>,
     /// Hold `ReadState` commands instead of running them.
     pub defer_reads: bool,
+    /// An `ApplyPatchToIndex` ran although its undo snapshot had failed
+    /// (as the app's own driver does; an F4 finding). Read by the world.
+    pub patch_after_failed_snapshot: bool,
     deferred: Vec<Command>,
 }
 
@@ -221,6 +224,7 @@ impl App {
             push_local: None,
             defer_reads: false,
             deferred: Vec::new(),
+            patch_after_failed_snapshot: false,
         };
         for command in commands {
             app.exec(command);
@@ -344,12 +348,22 @@ impl App {
                 patch,
                 expect_index,
             } => {
-                let planned = self.observe();
+                // `crates/app/src/session.rs` does not skip this command
+                // when the snapshot failed; neither does the harness.
+                let late = self.skip.remove(&op);
+                // A late patch was planned on the repo its snapshot saw.
+                let planned = match self.recorder.ops.get(&op.0) {
+                    Some(seen) if late => seen.before.clone(),
+                    _ => self.observe(),
+                };
                 self.check_expect_index(&planned.index, &expect_index, "ApplyPatchToIndex");
                 self.before_shell(op, planned, None, |app, obs, planned| {
                     app.precheck_patch(5, planned, obs, None)
                 });
                 let done = self.staging.apply(op, &patch, &expect_index);
+                if late && matches!(done, Event::OpFinished(_, OpOutcome::Succeeded)) {
+                    self.patch_after_failed_snapshot = true;
+                }
                 self.deliver_finished(done);
             }
             Command::ApplyPatchToWorktree {

@@ -977,7 +977,16 @@ impl World {
             &outcome,
             Outcome::Failed(failure) if failure.class == ErrorClass::PreconditionChanged
         );
-        let (twin, changed) = if (windowed && precondition)
+        // F4 finding (reported, not fixed: product code): the app's driver
+        // (`crates/app/src/session.rs`, mirrored by `App::exec`) applies an
+        // index patch even after its undo snapshot failed; the core has
+        // already reported the operation as failed, and the index changes
+        // with no undo point. The twin then runs the write too.
+        let applied_anyway = std::mem::take(&mut self.app.patch_after_failed_snapshot);
+        if applied_anyway {
+            stat("finding: index patch applied after its undo snapshot failed");
+        }
+        let (twin, changed) = if (windowed && precondition && !applied_anyway)
             || (cancel && outcome == Outcome::Cancelled)
             || (write.no_copy && matches!(outcome, Outcome::Refused(_)))
         {
