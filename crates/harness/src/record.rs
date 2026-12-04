@@ -37,27 +37,16 @@ pub const MODE_ECHO: u64 = 0;
 // ---------------------------------------------------------------- interner
 
 /// Per-sequence interning of observed values (WIRE "values"): equal bytes
-/// give equal numbers, different bytes different ones. Three tables: values
-/// (object ids as hex text, index bodies, file bytes), full ref names (`HEAD`
-/// is 0 and `refs/stash` 1) and branch names.
-#[derive(Clone, Debug)]
+/// Interns observed values to sequential `Nat`s per sequence: equal bytes
+/// give equal numbers, different bytes different ones. Ref names follow
+/// `WIRE.bend`: `HEAD` = 0, `refs/stash` = 1, `refs/heads/<b>` = `2 + 2 * b`
+/// (matching `REF.bend` `branch_ref`), and any other ref takes odd numbers
+/// from 3.
+#[derive(Clone, Debug, Default)]
 pub struct Interner {
     values: HashMap<Vec<u8>, u64>,
-    refs: HashMap<String, u64>,
+    other_refs: HashMap<String, u64>,
     branches: HashMap<String, u64>,
-}
-
-impl Default for Interner {
-    fn default() -> Self {
-        let mut refs = HashMap::new();
-        refs.insert("HEAD".to_owned(), 0);
-        refs.insert("refs/stash".to_owned(), 1);
-        Self {
-            values: HashMap::new(),
-            refs,
-            branches: HashMap::new(),
-        }
-    }
 }
 
 impl Interner {
@@ -71,8 +60,18 @@ impl Interner {
     }
 
     pub fn ref_name(&mut self, name: &str) -> u64 {
-        let next = self.refs.len() as u64;
-        *self.refs.entry(name.to_owned()).or_insert(next)
+        match name {
+            "HEAD" => 0,
+            "refs/stash" => 1,
+            _ => {
+                if let Some(branch) = name.strip_prefix("refs/heads/") {
+                    2 + 2 * self.branch(branch)
+                } else {
+                    let next = 3 + 2 * (self.other_refs.len() as u64);
+                    *self.other_refs.entry(name.to_owned()).or_insert(next)
+                }
+            }
+        }
     }
 
     pub fn branch(&mut self, name: &str) -> u64 {
@@ -464,10 +463,10 @@ pub fn index_only_flags(dir: &RepoDir) -> bool {
     index_entries(dir).iter().any(|(_, flags)| *flags != 0)
 }
 
-/// Whether the index holds any unmerged (stage 1/2/3) conflict entries,
-/// including `git stash apply`/`pop` conflicts that leave no paused phase.
-pub fn index_has_unmerged(dir: &RepoDir) -> bool {
-    !dir.git(&["ls-files", "--unmerged"]).stdout.is_empty()
+/// Unmerged (stage 1/2/3) index entries, as printed by `git ls-files
+/// --unmerged`; empty when the index has no conflicts.
+pub fn unmerged_entries(dir: &RepoDir) -> String {
+    dir.git(&["ls-files", "--unmerged"]).text()
 }
 
 // ---------------------------------------------------------------- encoder
@@ -556,6 +555,32 @@ impl<'a> Enc<'a> {
             .collect();
         rows.sort();
         rows.dedup();
+        self.n(rows.len() as u64);
+        for (name, oid) in rows {
+            self.n(name);
+            match oid {
+                None => self.n(0),
+                Some(oid) => self.n(1).n(oid),
+            };
+        }
+        self
+    }
+
+    /// Encodes a `(ref_name, Option<oid>)` list preserving its exact order
+    /// (used for `UndoEntry` `point.refs` / `after_refs`, whose order is
+    /// preserved by `undo::plan` and checked by `UndoEntry::well_formed`).
+    pub fn refs_ordered<'b>(
+        &mut self,
+        refs: impl IntoIterator<Item = (&'b str, Option<&'b str>)>,
+    ) -> &mut Self {
+        let rows: Vec<(u64, Option<u64>)> = refs
+            .into_iter()
+            .map(|(name, oid)| {
+                let n = self.interner.ref_name(name);
+                let o = oid.map(|hex| self.interner.oid(hex));
+                (n, o)
+            })
+            .collect();
         self.n(rows.len() as u64);
         for (name, oid) in rows {
             self.n(name);
@@ -1129,10 +1154,9 @@ pub fn uentry(enc: &mut Enc<'_>, entry: &UndoEntry, seen: &OpSeen) {
         .map(|value| (value.name.0.clone(), after.value(&value.name.0)))
         .collect();
     for list in [&before, &after_values] {
-        enc.refs(
+        enc.refs_ordered(
             list.iter()
-                .map(|(name, oid)| (name.as_str(), oid.as_deref()))
-                .collect::<Vec<_>>(),
+                .map(|(name, oid)| (name.as_str(), oid.as_deref())),
         );
     }
     enc.index(&after.index);
@@ -1251,6 +1275,10 @@ mod tests {
         assert_eq!(interner.ref_name("refs/stash"), 1);
         assert_eq!(interner.ref_name("refs/heads/main"), 2);
         assert_eq!(interner.branch("main"), 0);
+        assert_eq!(interner.ref_name("refs/remotes/origin/main"), 3);
+        assert_eq!(interner.branch("topic"), 1);
+        assert_eq!(interner.ref_name("refs/heads/topic"), 4);
+        assert_eq!(interner.ref_name("refs/tags/v1"), 5);
         assert_eq!(interner.value(b"x"), 0);
         assert_eq!(interner.oid("x"), 0, "an oid is its hex text");
     }

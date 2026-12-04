@@ -144,11 +144,12 @@ pub struct Window {
 
 /// A write on its way through the shell: the observations around it.
 struct Run {
-    /// The repo as the core planned on it (before any disturbance).
-    planned: RawObs,
     /// Right before the shell ran: after the disturbance.
     shell: RawObs,
     entries: Vec<(String, u32)>,
+    /// Unmerged index entries before the shell ran (`ls-files --unmerged`), so
+    /// R04b `conflicted` only counts a new or changed conflict.
+    unmerged: String,
     /// A discard's file, for `landed`.
     file: Option<(String, RawFile)>,
     /// Records the precheck case once the outcome is known.
@@ -501,6 +502,7 @@ impl App {
         }
         let shell = self.observe();
         let entries = record::index_entries(&self.repo);
+        let unmerged = record::unmerged_entries(&self.repo);
         let file = file.map(|path| {
             let found = record::observe_file(&self.repo, &path);
             (path, found)
@@ -509,9 +511,9 @@ impl App {
         self.runs.insert(
             op,
             Run {
-                planned,
                 shell,
                 entries,
+                unmerged,
                 file,
                 precheck: Some(precheck),
             },
@@ -989,6 +991,11 @@ impl App {
                     .as_ref()
                     .is_some_and(|(path, found)| record::observe_file(&self.repo, path) != *found)
         });
+        let now_unmerged = record::unmerged_entries(&self.repo);
+        let conflicted = run.as_ref().is_some_and(|run| {
+            (matches!(now.phase, record::RawPhase::Paused { .. }) && now.phase != run.shell.phase)
+                || (!now_unmerged.is_empty() && now_unmerged != run.unmerged)
+        });
         if let Some(mut run) = run
             && let Some(precheck) = run.precheck.take()
         {
@@ -1000,7 +1007,6 @@ impl App {
             let mut ns = precheck.ns;
             ns.push(class);
             self.recorder.push(ns, precheck.kind);
-            let _ = &run.planned;
         }
         // `finish_undo` runs only for the running op, and not while a rebase
         // runs (`finish_rebase` instead; crates/core/src/step.rs OpFinished).
@@ -1040,8 +1046,6 @@ impl App {
         } else {
             4
         };
-        let conflicted = matches!(now.phase, record::RawPhase::Paused { .. })
-            || record::index_has_unmerged(&self.repo);
         let mut enc = Enc::new(7, &mut self.recorder.interner);
         enc.bool(self.cancel_sent.contains(&op))
             .bool(landed)

@@ -20,7 +20,7 @@ Bagian 2 (hanya setelah disetujui):
 - [x] Hapus undo model buatan tangan dan toleransi yang sudah punya pengganti (sebut tiap blok).
 - [x] Registry `crates/harness/src/laws.rs` (owner + `also`, termasuk Law 15), `docs/spec/verification.md` (acuan per law, Bend ↔ Quint, level urutan), `check_docs`.
 - [x] Pemeliharaan cakupan yang tersentuh (BRIEF "Kendali perubahan").
-- [ ] Review silang akhir seluruh diff oleh keluarga model lain.
+- [x] Review silang akhir seluruh diff oleh keluarga model lain.
 
 ## Definition of Done
 - `timeout 600 bend specs/bend/decisions/PROOF.bend --verdict` menghasilkan `ALL PROOFS CHECK`; tiap file Bend punya `covers:` dan `sync:`.
@@ -313,3 +313,15 @@ Q1, Q3, Q4, Q5, Q6: disetujui sesuai usulan (Q6: asumsi `git_failure_is_atomic` 
 - [ ] Jalankan `cargo test -p harness --test abstraction --test decision_conformance --test laws_registry` di Windows: pastikan semua tes abstraksi murni Rust (1, 2, 4, 5, 6) dan `laws_registry` lulus, serta teardown mencetak `SKIPPED: decision check (Bend runs on Linux only)` sekali per tes tanpa gagal.
 - [ ] Jalankan `cargo test -p harness --test model_based` (32 urutan default Windows): pastikan generator baru (`HoldLock`, remote bare lokal dengan path pendek, `index.skipHash=true`, byte+mtime undo restore di twin) berjalan bersih tanpa masalah file locking atau CRLF.
 - [ ] Jalankan `cargo xtask check` penuh di Windows.
+
+**Tindak lanjut di luar F4:**
+- **Nightly CI (exit 101):** `nightly.yml` dihapus atas keputusan user (2026-12-03, `DECISIONS.md`), namun 4 dari 5 run terakhir (28-11 s.d. 03-12) sempat gagal dengan exit 101 dan belum diselidiki — perlu run panjang manual (`INVOKE_HARNESS_CASES=1000`) setelah Temuan B diperbaiki agar penyebab kegagalan sebelumnya tidak hilang.
+
+### Review silang akhir Bagian 2 (2026-12-04)
+Claude Opus 5.5 (`claudeAgent`, `claude-opus-5-5`, effort `medium`; model yang dilaporkan sama). Verdict: **REVISI** (0 blocker, 1 major, 3 minor). Seluruh 4 masukan diverifikasi ke kode dan **diterima**:
+1. **[major]** `conflicted` di `crates/harness/src/app.rs` sebelumnya hanya mengecek state sesudah operasi (`Paused` atau `ls-files --unmerged`), sehingga kegagalan parsial di tengah operasi yang sudah terjeda bisa lolos `R04b:atomic` → diperbaiki agar membandingkan terhadap state pra-operasi (`now.phase != run.shell.phase` atau `now_unmerged != run.unmerged`), ditambah canary `r04b_atomic_canary_refuses_non_conflict_landed_failure`.
+2. **[minor]** `Known gaps` di `docs/spec/verification.md` belum mencantumkan Temuan A, B, dan C → ditambahkan.
+3. **[minor]** `Run::planned` / `let _ = &run.planned;` di `crates/harness/src/app.rs` dead code → dihapus.
+4. **[minor]** Tindak lanjut investigasi 4/5 kegagalan nightly (exit 101) → dicatat di Handoff notes di atas.
+
+Selain itu, run penuh 256 urutan `cargo xtask check --core` menemukan dua bug encoder di `crates/harness/src/record.rs` pada counterexample 3 langkah (`CreateBranch(topic, switch=true) → SwitchBranch(main) → Undo`, `decision R03a:replay`): (a) `Interner::ref_name` belum mengikuti konvensi `WIRE.bend` (`2 + 2b` untuk `refs/heads/<b>`, cocok dengan `REF.bend::branch_ref`), dan (b) `uentry` memakai `Enc::refs` yang mengurutkan `point.refs`/`after_refs` alih-alih mempertahankan urutan asli (`Enc::refs_ordered`). Keduanya diperbaiki dan ditutup dengan tes regresi `r03a_undo_switch_back_to_non_main_branch_matches_branch_ref`.

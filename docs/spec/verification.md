@@ -203,6 +203,10 @@ The sequence-level conformance test (`crates/harness`) generates random sequence
 - Any plain git command that rewrites `.git/index` stat data (`git status` / `update-index --refresh`) changes the index checksum, so a later guard or undo refuses with `Changed(Index)`. Per `R01`/`R03` refusing over changed bytes is the right invariant decision; whether to tolerate stat-only refreshes is policy `R16` (Quint).
 - Renaming a branch to a name nested with the old one (`topic` → `topic/x`) is refused by `crates/core/src/branch.rs` (`conflicting`) although git allows it; such pairs are not generated (finding 2, question 2).
 - Not generated in random sequences: pull (covered by deterministic R10 test), merge, ignored files, symlinks, submodules, executable-bit changes, binary files, config such as `core.autocrlf`, shallow clones, linked worktrees.
+- Product findings discovered during F4 (out of scope for F4; tracked in `docs/phases/F4-decision-invariants.md` Handoff notes for separate fix phases):
+  - **Finding B (Law 8 bug, high priority):** `crates/app/src/session.rs` (`Command::ApplyPatchToIndex`) does not check `self.skip.remove(&op)` after a failed `SnapshotForUndo`, so a patch can still mutate `.git/index` without an undo point while the core already reported failure. Temporarily mirrored and counted via `stat("finding: ...")` in `crates/harness/src/{app,world}.rs` until fixed.
+  - **Finding A (policy `R17`):** `git stash` over an intent-to-add entry fails with `"not uptodate. Cannot merge"`, currently classified as `ErrorClass::Bug` in `crates/shell/src/classify.rs` (data untouched; counted via `stat("finding: ...")` in `crates/harness/src/world.rs`).
+  - **Finding C (ref leak):** `UndoRunner::prune` (`crates/shell/src/undo.rs`) returns early when `index.lock` exists, leaving orphaned `refs/invoke-git/undo/*` refs without retry.
 
 ## Fixtures and CI
 

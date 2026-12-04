@@ -408,3 +408,43 @@ fn r05b_rebase_control_refuses_swapped_origin() {
     world.app.deliver(Event::ContinueRequested);
     world.check_decisions();
 }
+
+/// R03a regression: undoing a switch back to a non-`main` branch (`topic`,
+/// branch id 1 -> ref id `2 + 2*1 = 4`) must agree with `REF.bend`
+/// `branch_ref` when choosing `HeadRestore::Symbolic` vs `HeadRestore::Branch`.
+#[test]
+fn r03a_undo_switch_back_to_non_main_branch_matches_branch_ref() {
+    use harness::transition::BranchSel;
+    let mut world = World::new();
+    world.step(Transition::CreateBranch {
+        name: 2,
+        switch: true,
+        start_back: false,
+    });
+    world.step(Transition::SwitchBranch {
+        name: BranchSel::Existing(0),
+    });
+    world.step(Transition::Undo);
+    world.check_decisions();
+}
+
+/// R04b:atomic canary: a `Failed` run that landed on disk without entering a
+/// new or changed conflict (`conflicted = false`) is refused as `R04b:atomic`.
+#[test]
+fn r04b_atomic_canary_refuses_non_conflict_landed_failure() {
+    if !cfg!(target_os = "linux") || harness::bend::bend_available().is_none() {
+        return;
+    }
+    let run = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../specs/bend/decisions/RUN.bend");
+    // kind 7: cancel_sent=0, landed=1, conflicted=0, report=2(Failed), pending=1(Taken), app=1(Prune)
+    let case = vec![7, 0, 1, 0, 2, 1, 1];
+    let input = harness::record::frame(harness::record::MODE_DECISIONS, &[case]);
+    let verdicts = harness::bend::run(&run, &input, 1);
+    assert_eq!(
+        verdicts[0],
+        harness::bend::Verdict::Fail("R04b:atomic".into()),
+        "expected R04b:atomic failure, got {:?}",
+        verdicts[0]
+    );
+}
