@@ -90,16 +90,16 @@ enum Kind {
     StashDrop { id: String, message: String },
     /// A stash save, apply or pop, or a drop below the top: undo stops.
     Irreversible,
-    /// Task 13: a discard. Undo writes `before` back to the file, but only
-    /// while the file still holds `after`; refs and index are not involved.
+    /// Task 13: a discard. Undo writes `before` back to the file; refs and
+    /// index are not involved (whether undo is allowed is judged by Bend R03b).
     Discard {
         path: String,
         before: Option<Vec<u8>>,
-        after: Option<Vec<u8>>,
     },
 }
 
-/// The model's copy of one undo-stack entry, built from the twin only.
+/// The twin's copy of one undo-stack entry, kept only so the twin can replay
+/// an accepted undo as the contents oracle (decisions are judged by Bend R03).
 #[derive(Clone, Debug)]
 struct Entry {
     kind: Kind,
@@ -113,21 +113,6 @@ struct Entry {
     /// which the app restores too: racy-git protection depends on it (an
     /// index younger than its entries trusts same-size, same-mtime files).
     index_bytes: Option<(Vec<u8>, std::time::SystemTime)>,
-    /// Something outside the app touched the repo since: the app may then
-    /// refuse for reasons the model cannot see (an index file that was
-    /// rewritten with the same content).
-    ambiguous: bool,
-}
-
-/// What the model says an undo must do.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Expect {
-    Refuse(&'static str),
-    /// Task 13: the file was changed after the discard, so the undo fails
-    /// (a precondition change reported by the shell, not a refusal).
-    RefuseFile,
-    Accept,
-    Either,
 }
 
 pub struct World {
@@ -437,15 +422,8 @@ impl World {
             );
         }
         self.app.everything_changed();
-        self.mark_ambiguous();
         self.refresh_twin();
         self.check();
-    }
-
-    fn mark_ambiguous(&mut self) {
-        for entry in &mut self.stack {
-            entry.ambiguous = true;
-        }
     }
 
     /// F4: an outside action from the window set, behind the app's back.
@@ -454,7 +432,6 @@ impl World {
         disturb(&self.app.repo, outside);
         self.mirror(outside);
         self.app.everything_changed();
-        self.mark_ambiguous();
         self.refresh_twin();
         self.check();
     }
@@ -483,7 +460,6 @@ impl World {
                 stat(&format!("window: {outside:?}"));
                 self.mirror(outside);
                 self.app.everything_changed();
-                self.mark_ambiguous();
                 true
             }
             None => false,
@@ -1058,7 +1034,6 @@ impl World {
                 // class is reporting policy (`R17`); git and the app both
                 // changed nothing, which the twin comparison still checks.
                 stat("finding: stash refused over an intent-to-add entry is classified Bug");
-                self.mark_ambiguous();
             }
             Outcome::Failed(failure) => {
                 if failure.class != ErrorClass::Expected && !(windowed && precondition) {
@@ -1077,12 +1052,6 @@ impl World {
                         write.event, failure.details, write.twin.args
                     );
                 }
-                // A failed run may still have rewritten the index file with
-                // the same content (after an undo's `read-tree`, any git
-                // command refreshes the stat data), which changes the id the
-                // app compares: a later undo may then be refused as
-                // `Changed(Index)`. See tasks/024.DONE.md, finding 1.
-                self.mark_ambiguous();
             }
             Outcome::Cancelled if cancel => stat("cancelled"),
             Outcome::Cancelled | Outcome::Nothing => {
@@ -1124,7 +1093,6 @@ impl World {
             let discard = write.discarded.as_ref().map(|path| Kind::Discard {
                 path: path.clone(),
                 before: worktree_before.get(path).cloned(),
-                after: self.twin_obs.worktree.get(path).cloned(),
             });
             self.push_entry(before, tree_var, write.hint, dropped);
             if let (Some(kind), Some(top)) = (discard, self.stack.last_mut()) {
@@ -1233,7 +1201,6 @@ impl World {
         let twin = self.twin_git(&TwinOp::git(&args));
         assert!(app.ok && twin.ok, "git reset --hard failed");
         self.app.everything_changed();
-        self.mark_ambiguous();
         self.refresh_twin();
     }
 
@@ -1342,12 +1309,10 @@ impl World {
         let abort = self.twin_git(&TwinOp::git(&[verb, "--abort"]));
         assert!(abort.ok, "twin: {verb} --abort failed: {}", abort.stderr);
         self.refresh_twin();
-        // Law 13: abort puts the repo back exactly. (An undo may now be
-        // refused over a rewritten index file the model cannot see.)
+        // Law 13: abort puts the repo back exactly.
         if let Some(difference) = first_difference(&self.twin_obs, before) {
             panic!("law 13: aborting the {verb} did not restore the repo: {difference}");
         }
-        self.mark_ambiguous();
     }
 
     /// F4 (`ControlAfterOutsideStep`): another process aborts the paused
@@ -1377,7 +1342,6 @@ impl World {
                 panic!("law 9: a control for a {verb} that was aborted outside ran: {other:?}")
             }
         }
-        self.mark_ambiguous();
         self.refresh_twin();
         if let Some(difference) = first_difference(&self.twin_obs, before) {
             panic!("law 13: aborting the {verb} did not restore the repo: {difference}");
@@ -1469,12 +1433,11 @@ impl World {
                 force_with_lease: true,
                 set_upstream: false,
             });
-            assert!(
-                matches!(
-                    push,
-                    Outcome::Refused(Refusal::NoBranch | Refusal::RepoBusy)
-                ),
-                "law 10: paused rebase must refuse force push, got {push:?}"
+            // Rebase detaches HEAD, so R06a refuses NoBranch.
+            assert_eq!(
+                push,
+                Outcome::Refused(Refusal::NoBranch),
+                "law 10: paused rebase must refuse force push with NoBranch, got {push:?}"
             );
             let phase = &self.app.state.fresh_disk().unwrap().phase;
             let Phase::Rebasing { conflicts, .. } = phase else {
@@ -1571,7 +1534,6 @@ impl World {
                 first_difference(&before, &self.twin_obs).is_none(),
                 "law 13: failed rebase left a partial change outside a resumable state"
             );
-            self.mark_ambiguous();
             self.check();
         }
     }
@@ -1674,138 +1636,57 @@ impl World {
             after,
             tree_var,
             index_bytes,
-            ambiguous: false,
         });
         while self.stack.len() > MAX_POINTS {
             self.stack.remove(0);
         }
     }
 
-    /// What an undo must do now, from the twin alone.
-    fn expectation(&self, now: &Snap) -> Expect {
-        let Some(top) = self.stack.last() else {
-            return Expect::Refuse("NothingToUndo");
-        };
-        let moved = match &top.kind {
-            Kind::Irreversible => return Expect::Refuse("NotUndoable"),
-            // Neither refs nor index matter to a discard's undo: only the
-            // file's own bytes (the app does not look at anything else).
-            Kind::Discard { path, after, .. } => {
-                return if self.twin_obs.worktree.get(path) == after.as_ref() {
-                    Expect::Accept
-                } else {
-                    Expect::RefuseFile
-                };
-            }
-            Kind::StashDrop { .. } => {
-                now.refs.get("refs/stash") != top.after.refs.get("refs/stash")
-            }
-            Kind::Refs { index_dependent } => {
-                now.head != top.after.head
-                    || footprint(&top.before, &top.after)
-                        .iter()
-                        .any(|name| now.value(name) != top.after.value(name))
-                    || (*index_dependent && now.index_tree != top.after.index_tree)
-            }
-        };
-        if moved {
-            Expect::Refuse("Changed")
-        } else if top.ambiguous {
-            Expect::Either
-        } else {
-            Expect::Accept
-        }
-    }
-
+    /// Runs `UndoRequested` on the app and mirrors an accepted undo on the
+    /// twin (contents oracle). Whether undo must be accepted or refused — and
+    /// with which reason and plan — is judged by Bend (`R03a`/`R03b`).
     fn drive_undo(&mut self, locked: bool) -> bool {
-        let now = self.twin_snap();
-        let expect = self.expectation(&now);
         let outcome = self.request(Event::UndoRequested, locked);
         let mut succeeded = false;
         stat(&format!(
-            "{}Undo: {} (model: {expect:?})",
+            "{}Undo: {}",
             if locked { "locked " } else { "" },
             match &outcome {
                 Outcome::Succeeded => "succeeded".to_owned(),
                 Outcome::Refused(reason) => format!("refused {}", variant(reason)),
+                Outcome::Failed(failure) => format!("failed {:?}", failure.class),
                 other => format!("{other:?}"),
             }
         ));
-        // F4: a disturbance between the plan and the replay. The old model
-        // cannot see it; the decision check (`R03b`) judges the replay, and
-        // the twin only follows what the app did.
         if self.mirror_window() {
             self.refresh_twin();
-            let now = self.twin_snap();
-            match &outcome {
-                Outcome::Failed(failure) if failure.class == ErrorClass::PreconditionChanged => {}
-                Outcome::Succeeded => {
-                    if let Err(refused) = self.undo_in_twin(&now) {
-                        panic!(
-                            "the app undid the operation but plain git refuses to restore HEAD: {refused}"
-                        );
-                    }
-                    succeeded = true;
-                }
-                Outcome::Failed(failure) if failure.class == ErrorClass::Expected => {
-                    if self.undo_in_twin(&now).is_ok() {
-                        panic!(
-                            "the app could not undo ({}) but plain git restored HEAD",
-                            failure.details
-                        );
-                    }
-                }
-                other => panic!("an undo with a disturbance in its window answered {other:?}"),
-            }
-            self.settle();
-            return succeeded;
         }
-        match (&expect, &outcome) {
-            (Expect::Refuse(kind), Outcome::Refused(reason)) => {
-                let named = match reason {
-                    Refusal::NothingToUndo => "NothingToUndo",
-                    Refusal::NotUndoable(_) => "NotUndoable",
-                    Refusal::Changed(_) => "Changed",
-                    other => panic!("undo refused for an unexpected reason: {other:?}"),
-                };
-                if named != *kind {
-                    panic!("undo refused as {reason:?}, the model says {kind}");
-                }
-            }
-            (Expect::RefuseFile, Outcome::Failed(failure))
-                if failure.class == ErrorClass::PreconditionChanged => {}
-            (Expect::RefuseFile, other) => panic!(
-                "law 8: the discarded file was changed afterwards, undo must not overwrite it, the app answered {other:?}"
-            ),
-            (Expect::Refuse(kind), other) => panic!(
-                "law 8/9: the model says undo must be refused ({kind}: something else moved the repo) but the app answered {other:?}"
-            ),
-            (Expect::Either, Outcome::Refused(Refusal::Changed(_))) => {}
-            (Expect::Accept | Expect::Either, Outcome::Succeeded) => {
+        let now = self.twin_snap();
+        match &outcome {
+            // Core (`R03a`) or shell (`R03b`) refused undo; Bend checks the
+            // refusal and reason at teardown.
+            Outcome::Refused(_) => {}
+            Outcome::Failed(failure) if failure.class == ErrorClass::PreconditionChanged => {}
+            Outcome::Succeeded => {
                 if let Err(refused) = self.undo_in_twin(&now) {
                     panic!(
-                        "the app undid the operation but plain git refuses to restore HEAD: {refused}"
+                        "law 8/9: the app undid the operation but plain git refuses to restore HEAD: {refused}"
                     );
                 }
                 succeeded = true;
             }
-            (Expect::Accept | Expect::Either, Outcome::Failed(failure))
-                if failure.class == ErrorClass::Expected =>
-            {
-                // Putting HEAD back is a real checkout, and git refuses it
-                // when local changes are in the way. The app says so; the
-                // twin must be refused too.
+            Outcome::Failed(failure) if failure.class == ErrorClass::Expected => {
+                // Either `git switch` refused checkout because local changes
+                // are in the way (git's own decision: twin must refuse too) or
+                // a pre-P18 tree-only entry refused over index flags (`R03b`).
                 if self.undo_in_twin(&now).is_ok() {
                     panic!(
-                        "the app could not undo ({}) but plain git restored HEAD",
+                        "law 8: the app could not undo ({}) but plain git restored HEAD",
                         failure.details
                     );
                 }
-                self.mark_ambiguous();
             }
-            (Expect::Accept | Expect::Either, other) => {
-                panic!("undo should have worked on an untouched repo, the app answered {other:?}")
-            }
+            other => panic!("law 8: undo answered unexpectedly: {other:?}"),
         }
         self.settle();
         succeeded
@@ -1904,13 +1785,7 @@ impl World {
             }
         }
         self.stack.pop();
-        // The app re-bases the new top entry's index id on what the undo
-        // left; the model re-bases its tree the same way.
         self.refresh_twin();
-        let tree = self.twin.git(&["write-tree"]).text();
-        if let Some(top) = self.stack.last_mut() {
-            top.after.index_tree = tree;
-        }
         Ok(())
     }
 
