@@ -448,3 +448,42 @@ fn r04b_atomic_canary_refuses_non_conflict_landed_failure() {
         verdicts[0]
     );
 }
+
+/// R03a regression: an aborted interactive rebase that started on a current
+/// undo point re-anchors `top.after_index` (`step.rs` `settle_rebase`), so a
+/// subsequent `Undo` succeeds and matches Bend `R03a`.
+#[test]
+fn r03a_undo_after_aborted_rebase_reanchors_index() {
+    use harness::content::{Change, Eol};
+    use harness::transition::{RebaseEnd, RebaseShape};
+    use std::path::Path;
+
+    let editor = Path::new(env!("CARGO_BIN_EXE_harness-rebase-editor"));
+    let mut world = World::with_rebase_editor(Some(editor));
+    let whole = |text: &str| Change::Whole {
+        lines: vec![text.into()],
+        eol: Eol::Lf,
+        final_newline: true,
+    };
+    for (text, msg) in [("one", "c1"), ("two", "c2")] {
+        world.step(Transition::WriteFile {
+            file: 0,
+            change: whole(text),
+        });
+        world.step(Transition::Stage {
+            file: 0,
+            pick: Pick::File,
+        });
+        world.step(Transition::Commit {
+            message: msg.into(),
+            amend: false,
+        });
+    }
+    world.step(Transition::InteractiveRebase {
+        count: 2,
+        shape: RebaseShape::Edit,
+        end: RebaseEnd::Abort,
+    });
+    world.step(Transition::Undo);
+    world.check_decisions();
+}

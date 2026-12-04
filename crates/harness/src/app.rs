@@ -887,7 +887,22 @@ impl App {
         }
         let rewound = matches!(old.undo.pending, UndoPending::Rewinding)
             && !matches!(self.state.undo.pending, UndoPending::Rewinding);
-        if rewound && let Some(top) = self.state.undo.entries.back().cloned() {
+        // `settle_rebase` (`step.rs:680-689`) also re-anchors `top.after_index`
+        // when an aborted rebase had started on top of a current undo point.
+        let rebase_reanchored =
+            matches!(old.rebase, invoke_core::rebase::RebaseState::Reading { .. })
+                && matches!(self.state.rebase, invoke_core::rebase::RebaseState::Aborted)
+                && old
+                    .undo
+                    .entries
+                    .back()
+                    .zip(self.state.undo.entries.back())
+                    .is_some_and(|(prev, top)| {
+                        prev.point.op == top.point.op && prev.after_index != top.after_index
+                    });
+        if (rewound || rebase_reanchored)
+            && let Some(top) = self.state.undo.entries.back().cloned()
+        {
             let after = self.observe();
             if let Some(seen) = self.recorder.ops.get_mut(&top.point.op.0)
                 && let Some(seen_after) = &mut seen.after
