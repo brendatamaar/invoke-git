@@ -955,16 +955,7 @@ impl World {
             &outcome,
             Outcome::Failed(failure) if failure.class == ErrorClass::PreconditionChanged
         );
-        // F4 finding (reported, not fixed: product code): the app's driver
-        // (`crates/app/src/session.rs`, mirrored by `App::exec`) applies an
-        // index patch even after its undo snapshot failed; the core has
-        // already reported the operation as failed, and the index changes
-        // with no undo point. The twin then runs the write too.
-        let applied_anyway = std::mem::take(&mut self.app.patch_after_failed_snapshot);
-        if applied_anyway {
-            stat("finding: index patch applied after its undo snapshot failed");
-        }
-        let (twin, changed) = if (windowed && precondition && !applied_anyway)
+        let (twin, changed) = if (windowed && precondition)
             || (cancel && outcome == Outcome::Cancelled)
             || (write.no_copy && matches!(outcome, Outcome::Refused(_)))
         {
@@ -1044,9 +1035,8 @@ impl World {
                 }
                 // `git stash push` with nothing to save exits 0 and does
                 // nothing; the app reports it as an expected failure. Fine,
-                // as long as git changed nothing either. (A late index patch
-                // after a failed snapshot, the F4 finding above, did land.)
-                if twin.ok && changed && !applied_anyway {
+                // as long as git changed nothing either.
+                if twin.ok && changed {
                     panic!(
                         "the app failed {:?} ({}) but plain git succeeded: git {:?}",
                         write.event, failure.details, write.twin.args

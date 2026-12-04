@@ -487,3 +487,37 @@ fn r03a_undo_after_aborted_rebase_reanchors_index() {
     world.step(Transition::Undo);
     world.check_decisions();
 }
+
+/// P21 (Finding B, Law 8): when `SnapshotForUndo` fails (e.g. `HoldLock`
+/// before the snapshot), `ApplyPatchToIndex` must be skipped so `.git/index`
+/// is not modified without an undo point once the lock clears.
+#[test]
+fn p21_failed_undo_snapshot_skips_index_patch() {
+    use harness::app::Outside;
+    use harness::content::{Change, Eol};
+
+    let mut world = World::new();
+    world.step(Transition::WriteFile {
+        file: 0,
+        change: Change::Whole {
+            lines: vec!["staged-or-not".into()],
+            eol: Eol::Lf,
+            final_newline: true,
+        },
+    });
+    let tree_before = world.app.repo.git(&["write-tree"]).text();
+    world.step(Transition::InWindow {
+        write: Box::new(Transition::Stage {
+            file: 0,
+            pick: Pick::Hunk(0),
+        }),
+        outside: Outside::HoldLock,
+        before_snapshot: true,
+    });
+    let tree_after = world.app.repo.git(&["write-tree"]).text();
+    assert_eq!(
+        tree_after, tree_before,
+        "index must stay untouched when SnapshotForUndo failed"
+    );
+    world.check_decisions();
+}
