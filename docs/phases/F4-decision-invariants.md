@@ -10,7 +10,7 @@ Fungsi keputusan satu langkah terbukti di Bend dan dipakai sebagai acuan di conf
 Bagian 1 (desain, hanya dokumen):
 - [x] Desain di bawah ("Desain") + entri `docs/DECISIONS.md` berstatus usulan.
 - [x] Review silang read-only oleh keluarga model lain; temuan terverifikasi masuk desain, yang ditolak dicatat dengan alasan.
-- [ ] **Berhenti** menunggu persetujuan user.
+- [x] **Berhenti** menunggu persetujuan user (disetujui 2026-12-03).
 
 Bagian 2 (hanya setelah disetujui):
 - [ ] Orkestrator: tetapkan format antarmuka Bend (`specs/bend/decisions/WIRE.bend` kerangka + daftar kode `fail`), lalu dua subagen worktree:
@@ -35,7 +35,7 @@ Kode produk (`specs/BRIEF.md`, "Aturan kesetiaan"): planted bug ditanam lalu dik
 
 ## Desain
 
-Status: **usulan**, direvisi setelah review silang (menunggu persetujuan user).
+Status: **disetujui** (Q1–Q6, 2026-12-03).
 
 ### 0. Ringkasan
 
