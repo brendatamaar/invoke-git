@@ -1261,6 +1261,24 @@ impl World {
             self.control_after_outside_abort(verb, then_continue, before);
             return;
         }
+        // Law 10 (R06b): cherry-pick/revert keeps HEAD on its branch while
+        // paused, so request_push enqueues and dispatch must refuse RepoBusy
+        // (or NoBranch when HEAD is detached).
+        let push = self.app.request(Event::PushRequested {
+            to: invoke_core::RemoteBranch {
+                remote: "origin".into(),
+                branch: BranchName("main".into()),
+            },
+            force_with_lease: true,
+            set_upstream: false,
+        });
+        assert!(
+            matches!(
+                push,
+                Outcome::Refused(Refusal::RepoBusy | Refusal::NoBranch)
+            ),
+            "law 10: paused {verb} must refuse force push, got {push:?}"
+        );
         let unresolved: Vec<String> = self
             .app
             .state

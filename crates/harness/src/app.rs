@@ -162,6 +162,9 @@ struct Precheck {
     flags_refusal: bool,
 }
 
+/// A custom disturbance fired right before the next shell run.
+pub type ShellDisturbance = Box<dyn FnOnce(&RepoDir)>;
+
 pub struct App {
     pub repo: RepoDir,
     pub state: RepoState,
@@ -175,6 +178,8 @@ pub struct App {
     scratch: PathBuf,
     /// Armed by the world for one request; taken when it fires.
     pub window: Option<Window>,
+    /// Optional custom disturbance fired right before the next shell run.
+    pub before_next_shell: Option<ShellDisturbance>,
     /// The disturbance that ran during the last request, for the twin.
     pub window_ran: Option<Outside>,
     /// Send `OpCancelRequested` as soon as the next `RunGit` starts.
@@ -216,6 +221,7 @@ impl App {
             recorder: Recorder::default(),
             scratch,
             window: None,
+            before_next_shell: None,
             window_ran: None,
             cancel_soon: false,
             cancel_sent: BTreeSet::new(),
@@ -468,6 +474,9 @@ impl App {
     ) {
         if self.window.is_some_and(|window| !window.before_snapshot) {
             self.fire_window();
+        }
+        if let Some(disturb) = self.before_next_shell.take() {
+            disturb(&self.repo);
         }
         let shell = self.observe();
         let entries = record::index_entries(&self.repo);

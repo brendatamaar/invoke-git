@@ -108,3 +108,279 @@ fn law_15_canary_is_refused() {
         verdicts[0]
     );
 }
+
+// ---- Deterministic decision scenarios (F4: R01–R06, R10) --------------------
+
+/// R01a & R01b on a ref-only write (`CreateBranch { switch: false }`), where
+/// plain git neither locks `.git/index.lock` nor reads the index, so only the
+/// shell's guard refuses.
+#[test]
+fn r01_ref_only_write_refuses_lock_and_index_change_in_window() {
+    use harness::app::Outside;
+    let mut world = World::new();
+    for outside in [Outside::HoldLock, Outside::RestageSameSize] {
+        world.step(Transition::InWindow {
+            write: Box::new(Transition::CreateBranch {
+                name: 1,
+                switch: false,
+                start_back: false,
+            }),
+            outside,
+            before_snapshot: false,
+        });
+    }
+    world.check_decisions();
+}
+
+/// R03a & R03b: (a) undo of a discard refuses when the file was edited
+/// afterwards (`R03b:discard`); (b) undo refuses when the index changed even
+/// after an outside git command where the old hand-written model was ambiguous
+/// (`R03a:index`).
+#[test]
+fn r03_undo_refuses_edited_discard_and_outside_index_change() {
+    use harness::content::{Change, Eol};
+    let whole = |text: &str| Change::Whole {
+        lines: vec![text.into()],
+        eol: Eol::Lf,
+        final_newline: true,
+    };
+    let mut world = World::new();
+    world.step(Transition::WriteFile {
+        file: 0,
+        change: whole("edited"),
+    });
+    world.step(Transition::DiscardThenUndo {
+        file: 0,
+        pick: Pick::File,
+        edit: Some(whole("edited after discard")),
+    });
+    // Now commit, let an outside command refresh the index bytes, then undo.
+    world.step(Transition::WriteFile {
+        file: 0,
+        change: whole("for commit"),
+    });
+    world.step(Transition::Stage {
+        file: 0,
+        pick: Pick::File,
+    });
+    world.step(Transition::Commit {
+        message: "c".into(),
+        amend: false,
+    });
+    world.step(Transition::OutsideRefresh);
+    world.step(Transition::Undo);
+    world.check_decisions();
+}
+
+/// R06b: cherry-pick conflict leaves `HEAD` on its branch while paused, so
+/// `request_push` enqueues and `dispatch_push` must refuse `RepoBusy`.
+#[test]
+fn r06b_force_push_refused_while_cherry_pick_paused() {
+    use harness::content::{Change, Eol};
+    use harness::transition::ReplayEnd;
+    let whole = |text: &str| Change::Whole {
+        lines: vec![text.into()],
+        eol: Eol::Lf,
+        final_newline: true,
+    };
+    let mut world = World::new();
+    world.step(Transition::WriteFile {
+        file: 0,
+        change: whole("main side"),
+    });
+    world.step(Transition::OutsideCommitAll {
+        message: "main".into(),
+    });
+    world.step(Transition::CreateBranch {
+        name: 1,
+        switch: true,
+        start_back: true,
+    });
+    world.step(Transition::WriteFile {
+        file: 0,
+        change: whole("feat side"),
+    });
+    world.step(Transition::OutsideCommitAll {
+        message: "feat".into(),
+    });
+    let main = world.twin.git(&["rev-parse", "main"]).text();
+    let commits = world.twin.git(&["rev-list", "--branches", "HEAD"]).text();
+    let commit = commits.lines().position(|id| id == main).unwrap();
+    // `finish_replay` probes `PushRequested { force_with_lease: true }` while
+    // paused before aborting.
+    world.step(Transition::Replay {
+        commit,
+        revert: false,
+        end: ReplayEnd::Abort,
+    });
+    world.check_decisions();
+}
+
+/// R10: cancelling a running `Pull` never emits `CancelOp` (`may_kill = false`).
+#[test]
+fn r10_pull_is_never_killed_on_cancel() {
+    use invoke_core::{BranchName, Event, PullMode, RemoteBranch};
+    let mut world = World::new();
+    world.app.cancel_soon = true;
+    world.app.deliver(Event::PullRequested {
+        from: RemoteBranch {
+            remote: "origin".into(),
+            branch: BranchName("main".into()),
+        },
+        mode: PullMode::Merge,
+    });
+    let r10 = world
+        .app
+        .recorder
+        .cases
+        .iter()
+        .filter(|c| c.ns.first() == Some(&12))
+        .count();
+    assert!(r10 >= 1, "expected an R10 case for Pull");
+    world.check_decisions();
+}
+
+/// R04a & R04b: cancelling a commit during a slow `post-commit` hook (after
+/// `HEAD` already moved) must report `Succeeded` and keep the undo point.
+#[cfg(unix)]
+#[test]
+fn r04_cancel_after_commit_lands_reports_succeeded_and_keeps_undo() {
+    use harness::content::{Change, Eol};
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut world = World::new();
+    let hook = world.app.repo.paths.git_dir.join("hooks/post-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nsleep 0.5\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    world.step(Transition::WriteFile {
+        file: 0,
+        change: Change::Whole {
+            lines: vec!["hooked".into()],
+            eol: Eol::Lf,
+            final_newline: true,
+        },
+    });
+    world.step(Transition::Stage {
+        file: 0,
+        pick: Pick::File,
+    });
+    world.step(Transition::CancelSoon(Box::new(Transition::Commit {
+        message: "hooked".into(),
+        amend: false,
+    })));
+    world.check_decisions();
+}
+
+/// R05b: if an outside process aborts the paused rebase on `main` and starts a
+/// rebase on another branch `other` paused at the same step (1/2) before
+/// `ContinueRequested` reaches `rebase::check`, the shell must refuse on origin
+/// mismatch (`R05b:origin`).
+#[test]
+fn r05b_rebase_control_refuses_swapped_origin() {
+    use harness::content::{Change, Eol};
+    use invoke_core::{Event, Oid, RebaseAction, RebasePlan, RebaseState};
+    use std::path::Path;
+
+    let editor = Path::new(env!("CARGO_BIN_EXE_harness-rebase-editor"));
+    let mut world = World::with_rebase_editor(Some(editor));
+    let whole = |text: &str| Change::Whole {
+        lines: vec![text.into()],
+        eol: Eol::Lf,
+        final_newline: true,
+    };
+    // Make a shared commit `c1`, then diverge `main` (`m2`) and `other` (`o2`).
+    // Both `edit c1; pick <tip>` rebases pause at the exact same `HEAD` (`c1`)
+    // and index, differing only in `rebase-merge/{head-name,orig-head}`, so
+    // `precondition::check` passes and only `rebase::check` (`R05b:origin`)
+    // refuses.
+    let base = world.app.repo.git(&["rev-parse", "HEAD"]).text();
+    world.step(Transition::WriteFile {
+        file: 0,
+        change: whole("c1"),
+    });
+    world.step(Transition::OutsideCommitAll {
+        message: "c1".into(),
+    });
+    let c1 = world.app.repo.git(&["rev-parse", "HEAD"]).text();
+    world.step(Transition::WriteFile {
+        file: 0,
+        change: whole("m2"),
+    });
+    world.step(Transition::OutsideCommitAll {
+        message: "m2".into(),
+    });
+    assert!(
+        world
+            .app
+            .repo
+            .git(&["checkout", "-q", "-b", "other", &c1])
+            .ok
+    );
+    world.app.repo.write("a.txt", "o2\n");
+    assert!(world.app.repo.git(&["commit", "-q", "-am", "o2"]).ok);
+    assert!(world.app.repo.git(&["checkout", "-q", "main"]).ok);
+    world.app.everything_changed();
+
+    // Start an interactive rebase on `main` that pauses for edit at step 1/2.
+    let listing = world
+        .app
+        .repo
+        .git(&["rev-list", "--first-parent", "-n", "3", "HEAD"])
+        .text();
+    let mut ids: Vec<_> = listing.lines().rev().collect();
+    let upstream = ids.remove(0);
+    assert_eq!(upstream, base);
+    let plan = RebasePlan::new(
+        Oid::from_hex(upstream).unwrap(),
+        vec![
+            (Oid::from_hex(ids[0]).unwrap(), RebaseAction::Edit),
+            (Oid::from_hex(ids[1]).unwrap(), RebaseAction::Pick),
+        ],
+    )
+    .unwrap();
+    world.app.deliver(Event::RebasePlanEdited(plan));
+    world.app.deliver(Event::RebaseStartRequested);
+    assert!(matches!(world.app.state.rebase, RebaseState::Paused(_)));
+    let paused_index = std::fs::read(world.app.repo.paths.git_dir.join("index")).unwrap();
+
+    // Arm the window: right after core plans `ContinueRequested` on `main`'s
+    // rebase (`R05a` passes) and before `runner.run` checks disk (`R05b`),
+    // abort `main`'s rebase and start an edit rebase on `other` paused at the
+    // same commit `c1` (step 1/2), keeping identical `.git/index` bytes so
+    // `precondition::check` passes and only `rebase::check` catches the origin
+    // mismatch (`R05b:origin`).
+    world.app.before_next_shell = Some(Box::new(move |repo| {
+        assert!(repo.git(&["rebase", "--abort"]).ok);
+        assert!(repo.git(&["checkout", "-q", "other"]).ok);
+        let o_listing = repo
+            .git(&["rev-list", "--first-parent", "-n", "3", "HEAD"])
+            .text();
+        let mut o_ids: Vec<_> = o_listing.lines().rev().collect();
+        let o_up = o_ids.remove(0);
+        let todo_path = repo.paths.workdir.with_file_name("other-todo");
+        std::fs::write(
+            &todo_path,
+            format!("edit {}\npick {}\n", o_ids[0], o_ids[1]),
+        )
+        .unwrap();
+        let script = format!(
+            "cp {} \"$1\"",
+            harness::gitdir::quote(&todo_path.display().to_string())
+        );
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(&repo.paths.workdir)
+            .args(["rebase", "-i", o_up])
+            .env("GIT_SEQUENCE_EDITOR", format!("sh -c '{script}' _"));
+        for (k, v) in &repo.env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("start outside rebase on other");
+        assert!(out.status.success(), "outside rebase failed: {out:?}");
+        std::fs::write(repo.paths.git_dir.join("index"), &paused_index).unwrap();
+    }));
+
+    world.app.deliver(Event::ContinueRequested);
+    world.check_decisions();
+}

@@ -131,16 +131,13 @@ fn index_identity_sees_every_byte() {
         skip.git(&["-c", "index.skipHash=false", "ls-files"]).ok,
         "(d) the checksum is git's"
     );
-    let a = identity_of(&RawIndex::File(bytes), &mut interner);
+    let a = identity_of(&RawIndex::File(bytes.clone()), &mut interner);
     let b = identity_of(&RawIndex::File(hashed.clone()), &mut interner);
     assert_eq!(a[1..3], b[1..3], "(d) the same body is the same identity");
     let scratch = root.path.join("scratch");
     fs::create_dir_all(&scratch).unwrap();
     assert_eq!(
-        record::app_index_id(
-            &scratch,
-            &fs::read(skip.paths.git_dir.join("index")).unwrap()
-        ),
+        record::app_index_id(&scratch, &bytes),
         record::app_index_id(&scratch, &hashed),
         "(d) index_id agrees"
     );
@@ -216,6 +213,20 @@ fn rust_index_id_partitions_like_bytes() {
             same_body, app_same,
             "index_id and the byte identity disagree: {ns:?}"
         );
+    }
+    if cfg!(target_os = "linux") && harness::bend::bend_available().is_some() {
+        let run = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../specs/bend/decisions/RUN.bend");
+        let cases: Vec<Vec<u64>> = recorder.cases.iter().map(|c| c.ns.clone()).collect();
+        let input = record::frame(record::MODE_DECISIONS, &cases);
+        let verdicts = harness::bend::run(&run, &input, cases.len());
+        for (i, verdict) in verdicts.iter().enumerate() {
+            assert_eq!(
+                *verdict,
+                harness::bend::Verdict::Ok,
+                "decision R02 failed at case {i}: {verdict:?}"
+            );
+        }
     }
 }
 

@@ -1227,7 +1227,14 @@ impl Recorder {
 /// `shell::precondition::index_id` of index bytes, from a saved copy.
 pub fn app_index_id(scratch: &Path, bytes: &[u8]) -> invoke_core::IndexId {
     let path = scratch.join("recorded-index");
-    fs::write(&path, bytes).expect("save index copy");
+    let file = fs::File::create(&path).expect("save index copy");
+    std::io::Write::write_all(&mut &file, bytes).expect("write index copy");
+    // Pin mtime so an `index_id` that falls back to `(size, mtime)` on
+    // `index.skipHash=true` collides on same-size copies even on nanosecond
+    // filesystems (F1 `D3`, lemma `R02`).
+    let fixed = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let _ = file.set_modified(fixed);
+    drop(file);
     let id = shell::precondition::index_id(&path, HASH_LEN).expect("index_id of a saved copy");
     let _ = fs::remove_file(&path);
     id
