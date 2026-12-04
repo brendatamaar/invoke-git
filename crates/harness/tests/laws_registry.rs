@@ -35,8 +35,8 @@ fn pending_laws_are_the_ones_whose_tasks_are_not_merged() {
             Owner::Test(_) => None,
         })
         .collect();
-    // Law 15 was approved in F2 and awaits its owning conformance test in F4.
-    assert_eq!(pending, vec![(15, "F4")], "unexpected pending laws");
+    // Law 15 got its owning conformance test in F4; nothing is pending.
+    assert_eq!(pending, vec![], "unexpected pending laws");
 }
 
 // The checks themselves, run on a small fake source tree, so the registry

@@ -2142,6 +2142,9 @@ impl World {
     /// `specs/bend/decisions/RUN.bend` in one frame; the first `fail` or
     /// `pre` fails the sequence with the case's step and the replay.
     pub fn check_decisions(&self) {
+        for case in &self.app.recorder.cases {
+            stat(&format!("decision case: {}", case.what));
+        }
         if !cfg!(target_os = "linux") {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| println!("SKIPPED: decision check (Bend runs on Linux only)"));

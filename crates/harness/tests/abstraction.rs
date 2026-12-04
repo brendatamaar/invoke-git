@@ -20,11 +20,17 @@ use proptest::prelude::*;
 // ---- 1 ----------------------------------------------------------------------
 
 proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
     /// Equal bytes give equal numbers, different bytes different ones, and
     /// the order values arrive in does not change which are equal.
     #[test]
     fn interner_is_injective_and_stable(
-        values in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..4), 1..24),
+        // A small alphabet, so equal and nearly equal values are common.
+        values in prop::collection::vec(prop::collection::vec(0..3u8, 0..5), 1..24),
     ) {
         let mut forward = Interner::default();
         let mut backward = Interner::default();

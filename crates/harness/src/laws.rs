@@ -293,13 +293,10 @@ pub const LAWS: [Law; 15] = [
     Law {
         number: 15,
         summary: "partial staging changes only the selected lines",
-        owner: Owner::Pending {
-            phase: "F4",
-            will_be: test(
-                "crates/harness/tests/decision_conformance.rs",
-                "law_15_partial_staging_changes_only_selected_lines",
-            ),
-        },
+        owner: Owner::Test(test(
+            "crates/harness/tests/decision_conformance.rs",
+            "law_15_partial_staging_changes_only_selected_lines",
+        )),
         also: &[test(
             "crates/diff/tests/conformance.rs",
             "law_15_stage_and_unstage_patches_match_the_bend_reference",
