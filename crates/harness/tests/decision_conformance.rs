@@ -174,10 +174,13 @@ fn r03_undo_refuses_edited_discard_and_outside_index_change() {
 
 /// R06b: cherry-pick conflict leaves `HEAD` on its branch while paused, so
 /// `request_push` enqueues and `dispatch_push` must refuse `RepoBusy`.
+/// Resolving the file first (before continuing) leaves the index clean while
+/// still in `Phase::CherryPicking`, so a buggy `dispatch_push` actually runs
+/// and reaches Bend (`decision R06b`) instead of failing in `write-tree`.
 #[test]
 fn r06b_force_push_refused_while_cherry_pick_paused() {
     use harness::content::{Change, Eol};
-    use harness::transition::ReplayEnd;
+    use invoke_core::{Area, BranchName, Event, Oid, RemoteBranch, RepoPath, ResolveChoice};
     let whole = |text: &str| Change::Whole {
         lines: vec![text.into()],
         eol: Eol::Lf,
@@ -203,15 +206,26 @@ fn r06b_force_push_refused_while_cherry_pick_paused() {
     world.step(Transition::OutsideCommitAll {
         message: "feat".into(),
     });
-    let main = world.twin.git(&["rev-parse", "main"]).text();
-    let commits = world.twin.git(&["rev-list", "--branches", "HEAD"]).text();
-    let commit = commits.lines().position(|id| id == main).unwrap();
-    // `finish_replay` probes `PushRequested { force_with_lease: true }` while
-    // paused before aborting.
-    world.step(Transition::Replay {
-        commit,
-        revert: false,
-        end: ReplayEnd::Abort,
+    let main = world.app.repo.git(&["rev-parse", "main"]).text();
+    world
+        .app
+        .deliver(Event::CherryPickRequested(Oid::from_hex(&main).unwrap()));
+    // Resolve the conflict without continuing: still paused (`CHERRY_PICK_HEAD`),
+    // `HEAD` on branch, clean index.
+    world.app.repo.write("a.txt", "resolved\n");
+    world.app.disk_changed(&[Area::Worktree]);
+    world.app.deliver(Event::ResolveFileRequested {
+        path: RepoPath("a.txt".into()),
+        choice: ResolveChoice::Manual,
+    });
+    // Force push must be enqueued by R06a and refused RepoBusy by R06b.
+    world.app.deliver(Event::PushRequested {
+        to: RemoteBranch {
+            remote: "origin".into(),
+            branch: BranchName("main".into()),
+        },
+        force_with_lease: true,
+        set_upstream: false,
     });
     world.check_decisions();
 }
@@ -246,12 +260,21 @@ fn r10_pull_is_never_killed_on_cancel() {
 #[test]
 fn r04_cancel_after_commit_lands_reports_succeeded_and_keeps_undo() {
     use harness::content::{Change, Eol};
+    use invoke_core::Event;
     use std::os::unix::fs::PermissionsExt;
 
     let mut world = World::new();
+    let marker = world.app.repo.paths.git_dir.join("in-post-commit");
     let hook = world.app.repo.paths.git_dir.join("hooks/post-commit");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\nsleep 0.5\n").unwrap();
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch {}\nsleep 2\n",
+            harness::gitdir::quote(&marker.display().to_string())
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     world.step(Transition::WriteFile {
@@ -266,10 +289,11 @@ fn r04_cancel_after_commit_lands_reports_succeeded_and_keeps_undo() {
         file: 0,
         pick: Pick::File,
     });
-    world.step(Transition::CancelSoon(Box::new(Transition::Commit {
+    world.app.cancel_after_file = Some(marker);
+    world.app.deliver(Event::CommitRequested {
         message: "hooked".into(),
         amend: false,
-    })));
+    });
     world.check_decisions();
 }
 

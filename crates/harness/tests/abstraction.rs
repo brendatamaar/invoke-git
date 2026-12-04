@@ -204,16 +204,6 @@ fn rust_index_id_partitions_like_bytes() {
         .filter(|ns| ns[0] == 1)
         .collect();
     assert!(pairs.len() >= 10, "too few pairs: {}", pairs.len());
-    for ns in pairs {
-        // 1, (1 body skip), (1 body skip), same
-        assert_eq!(ns.len(), 8, "{ns:?}");
-        let same_body = ns[2] == ns[5];
-        let app_same = ns[7] == 1;
-        assert_eq!(
-            same_body, app_same,
-            "index_id and the byte identity disagree: {ns:?}"
-        );
-    }
     if cfg!(target_os = "linux") && harness::bend::bend_available().is_some() {
         let run = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../specs/bend/decisions/RUN.bend");
@@ -227,6 +217,16 @@ fn rust_index_id_partitions_like_bytes() {
                 "decision R02 failed at case {i}: {verdict:?}"
             );
         }
+    }
+    for ns in pairs {
+        // 1, (1 body skip), (1 body skip), same
+        assert_eq!(ns.len(), 8, "{ns:?}");
+        let same_body = ns[2] == ns[5];
+        let app_same = ns[7] == 1;
+        assert_eq!(
+            same_body, app_same,
+            "index_id and the byte identity disagree: {ns:?}"
+        );
     }
 }
 

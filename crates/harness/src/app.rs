@@ -184,6 +184,9 @@ pub struct App {
     pub window_ran: Option<Outside>,
     /// Send `OpCancelRequested` as soon as the next `RunGit` starts.
     pub cancel_soon: bool,
+    /// Send `OpCancelRequested` once this file appears during the next `RunGit`
+    /// (for deterministic post-commit cancel tests, R04).
+    pub cancel_after_file: Option<PathBuf>,
     cancel_sent: BTreeSet<OpId>,
     runs: HashMap<OpId, Run>,
     args_of: HashMap<OpId, GitArgs>,
@@ -224,6 +227,7 @@ impl App {
             before_next_shell: None,
             window_ran: None,
             cancel_soon: false,
+            cancel_after_file: None,
             cancel_sent: BTreeSet::new(),
             runs: HashMap::new(),
             args_of: HashMap::new(),
@@ -350,15 +354,32 @@ impl App {
                 if std::mem::take(&mut self.cancel_soon) {
                     self.deliver(Event::OpCancelRequested(op));
                 }
+                let mut wait_cancel = self.cancel_after_file.take();
+                let deadline = std::time::Instant::now() + Duration::from_secs(60);
                 loop {
-                    let event = events
-                        .recv_timeout(Duration::from_secs(60))
-                        .expect("git operation never finished");
-                    if matches!(event, Event::OpFinished(..)) {
-                        self.deliver_finished(event);
-                        break;
+                    if let Some(marker) = &wait_cancel
+                        && marker.exists()
+                    {
+                        wait_cancel = None;
+                        self.deliver(Event::OpCancelRequested(op));
                     }
-                    self.deliver(event);
+                    let slice = if wait_cancel.is_some() {
+                        Duration::from_millis(10)
+                    } else {
+                        deadline.saturating_duration_since(std::time::Instant::now())
+                    };
+                    match events.recv_timeout(slice) {
+                        Ok(event) => {
+                            if matches!(event, Event::OpFinished(..)) {
+                                self.deliver_finished(event);
+                                break;
+                            }
+                            self.deliver(event);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                            if std::time::Instant::now() < deadline => {}
+                        Err(_) => panic!("git operation never finished"),
+                    }
                 }
             }
             Command::ApplyPatchToIndex {
