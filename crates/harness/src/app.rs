@@ -240,6 +240,18 @@ impl App {
         obs
     }
 
+    /// The repo as the core planned `op` on it: the observation saved before
+    /// `SnapshotForUndo` when `op` took one (so a `before_snapshot` disturbance
+    /// that the snapshot let pass does not overwrite `planned`), or a fresh
+    /// observation otherwise.
+    fn planned_for(&mut self, op: OpId) -> RawObs {
+        if let Some(seen) = self.recorder.ops.get(&op.0) {
+            seen.before.clone()
+        } else {
+            self.observe()
+        }
+    }
+
     pub fn deliver(&mut self, event: Event) {
         let before = Before::of(self, &event);
         let (state, commands) = step(self.state.clone(), event.clone());
@@ -321,7 +333,7 @@ impl App {
                     return;
                 }
                 self.args_of.insert(op, args.clone());
-                let planned = self.observe();
+                let planned = self.planned_for(op);
                 self.check_expect_head(&planned.head, &expect.head, "RunGit");
                 self.check_expect_index(&planned.index, &expect.index, "RunGit");
                 self.before_shell(op, planned, None, |app, obs, planned| {
@@ -351,11 +363,7 @@ impl App {
                 // `crates/app/src/session.rs` does not skip this command
                 // when the snapshot failed; neither does the harness.
                 let late = self.skip.remove(&op);
-                // A late patch was planned on the repo its snapshot saw.
-                let planned = match self.recorder.ops.get(&op.0) {
-                    Some(seen) if late => seen.before.clone(),
-                    _ => self.observe(),
-                };
+                let planned = self.planned_for(op);
                 self.check_expect_index(&planned.index, &expect_index, "ApplyPatchToIndex");
                 self.before_shell(op, planned, None, |app, obs, planned| {
                     app.precheck_patch(5, planned, obs, None)
@@ -376,7 +384,7 @@ impl App {
                 if self.skip.remove(&op) {
                     return;
                 }
-                let planned = self.observe();
+                let planned = self.planned_for(op);
                 self.check_expect_index(&planned.index, &expect_index, "ApplyPatchToWorktree");
                 let file = path.0.clone();
                 self.before_shell(op, planned, Some(file.clone()), |app, obs, planned| {
@@ -1002,9 +1010,12 @@ impl App {
         } else {
             4
         };
+        let conflicted = matches!(now.phase, record::RawPhase::Paused { .. })
+            || record::index_has_unmerged(&self.repo);
         let mut enc = Enc::new(7, &mut self.recorder.interner);
         enc.bool(self.cancel_sent.contains(&op))
             .bool(landed)
+            .bool(conflicted)
             .n(record::report(outcome))
             .n(pending)
             .n(app);

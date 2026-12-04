@@ -464,6 +464,12 @@ pub fn index_only_flags(dir: &RepoDir) -> bool {
     index_entries(dir).iter().any(|(_, flags)| *flags != 0)
 }
 
+/// Whether the index holds any unmerged (stage 1/2/3) conflict entries,
+/// including `git stash apply`/`pop` conflicts that leave no paused phase.
+pub fn index_has_unmerged(dir: &RepoDir) -> bool {
+    !dir.git(&["ls-files", "--unmerged"]).stdout.is_empty()
+}
+
 // ---------------------------------------------------------------- encoder
 
 /// The numbers of one case under construction.
