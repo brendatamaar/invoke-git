@@ -109,8 +109,10 @@ struct Entry {
     tree_var: String,
     /// F4 (Q4): the twin's index file before the operation; an undo puts
     /// these bytes back, so intent-to-add and other entry flags come back
-    /// as the app's byte restore brings them back.
-    index_bytes: Option<Vec<u8>>,
+    /// as the app's byte restore brings them back. With the file's mtime,
+    /// which the app restores too: racy-git protection depends on it (an
+    /// index younger than its entries trusts same-size, same-mtime files).
+    index_bytes: Option<(Vec<u8>, std::time::SystemTime)>,
     /// Something outside the app touched the repo since: the app may then
     /// refuse for reasons the model cannot see (an index file that was
     /// rewritten with the same content).
@@ -144,7 +146,7 @@ pub struct World {
     /// F4: the bare `origin` of the app repo and of the twin.
     remotes: (PathBuf, PathBuf),
     /// The twin's index file as `save_twin_index` last saved it.
-    saved_index: Option<Vec<u8>>,
+    saved_index: Option<(Vec<u8>, std::time::SystemTime)>,
 }
 
 impl World {
@@ -1067,8 +1069,9 @@ impl World {
                 }
                 // `git stash push` with nothing to save exits 0 and does
                 // nothing; the app reports it as an expected failure. Fine,
-                // as long as git changed nothing either.
-                if twin.ok && changed {
+                // as long as git changed nothing either. (A late index patch
+                // after a failed snapshot, the F4 finding above, did land.)
+                if twin.ok && changed && !applied_anyway {
                     panic!(
                         "the app failed {:?} ({}) but plain git succeeded: git {:?}",
                         write.event, failure.details, write.twin.args
@@ -1613,9 +1616,12 @@ impl World {
         let tree_var = format!("T{}", self.trees);
         self.trees += 1;
         self.script.push(format!(
-            "{tree_var}=$(git write-tree) && cp .git/index ../{tree_var}.index  # saved index"
+            "{tree_var}=$(git write-tree) && cp -p .git/index ../{tree_var}.index  # saved index"
         ));
-        self.saved_index = fs::read(self.twin.paths.git_dir.join("index")).ok();
+        let index = self.twin.paths.git_dir.join("index");
+        self.saved_index = fs::read(&index)
+            .ok()
+            .zip(fs::metadata(&index).and_then(|meta| meta.modified()).ok());
         tree_var
     }
 
@@ -1853,11 +1859,18 @@ impl World {
                     // F4 (Q4): the index file's bytes, as the app restores
                     // them, so entry flags come back too.
                     match &entry.index_bytes {
-                        Some(bytes) => {
-                            self.script
-                                .push(format!("cp ../{}.index .git/index", entry.tree_var));
-                            fs::write(self.twin.paths.git_dir.join("index"), bytes)
-                                .expect("twin: restore the index file");
+                        Some((bytes, modified)) => {
+                            self.script.push(format!(
+                                "cp -p ../{}.index .git/index  # bytes and mtime",
+                                entry.tree_var
+                            ));
+                            let index = self.twin.paths.git_dir.join("index");
+                            fs::write(&index, bytes).expect("twin: restore the index file");
+                            fs::File::options()
+                                .write(true)
+                                .open(&index)
+                                .and_then(|file| file.set_modified(*modified))
+                                .expect("twin: restore the index file's mtime");
                         }
                         None => {
                             self.script
