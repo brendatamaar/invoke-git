@@ -301,11 +301,14 @@ impl RepoSession {
                 patch,
                 expect_index,
             } => {
-                let staging = self.staging.clone();
+                let (staging, skip) = (self.staging.clone(), self.skip.clone());
                 cx.background_executor()
                     .spawn(async move {
                         if let Some(gate) = gate {
                             let _ = gate.recv();
+                        }
+                        if skip.lock().is_ok_and(|mut skip| skip.remove(&op)) {
+                            return;
                         }
                         let _ = events.send(staging.apply(op, &patch, &expect_index));
                     })
