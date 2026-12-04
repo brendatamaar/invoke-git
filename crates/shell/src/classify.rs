@@ -130,7 +130,6 @@ const MARKERS: [(ErrorClass, &[&str]); 6] = [
             // P21 (F4 Finding A): `git stash push` refuses over intent-to-add
             // entries without changing anything.
             "not uptodate. Cannot merge",
-            "Cannot save the current worktree state",
             // P10: worktrees and submodules.
             "is not a working tree",
             "contains modified or untracked files",
@@ -413,6 +412,8 @@ mod tests {
                 "error: Entry 'b.txt' not uptodate. Cannot merge.\nCannot save the current worktree state",
                 Expected,
             ),
+            // Generic stash failure without an expected cause stays Bug.
+            ("Cannot save the current worktree state", Bug),
             (
                 "error: The following untracked working tree files would be removed by checkout:\n\tc.txt\nPlease move or remove them before you switch branches.",
                 Expected,

@@ -127,9 +127,6 @@ impl UndoRunner {
                 ),
             ));
         }
-        // Preconditions passed and `index.lock` is free: sweep any undo refs
-        // whose prune was deferred under a foreign lock (P21, Finding C).
-        self.flush_deferred_prunes();
         let real = self.paths.git_dir.join("index");
         let save_bytes = matches!(
             point.index_effect,
@@ -159,6 +156,10 @@ impl UndoRunner {
         if let Reversal::Discard { path } = &point.reverse {
             self.save_file(&discard_ref(op), path)?;
         }
+        // Snapshot succeeded; release `index.lock` (if held) before sweeping
+        // any undo refs whose prune was deferred under a foreign lock (P21).
+        drop(lock);
+        self.flush_deferred_prunes();
         Ok(tree)
     }
 

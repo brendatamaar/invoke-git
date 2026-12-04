@@ -1492,6 +1492,7 @@ impl World {
                     // An untracked worktree file can block both `--continue`
                     // and `--skip` at the same step (Nightly 2026-12-03);
                     // abort to verify Law 13 recovery rather than looping.
+                    stat("interactive_rebase: aborted stuck step after failed --skip");
                     let outcome = self.request(Event::AbortRequested, locked);
                     run =
                         self.twin_git(&TwinOp::git(&["-c", "core.editor=:", "rebase", "--abort"]));

@@ -878,6 +878,11 @@ fn prune_defers_while_index_lock_is_held_and_cleans_up_once_free() {
             .is_some(),
         "law 12: prune must not write while index.lock is held"
     );
+    assert!(
+        repo.try_git(&["rev-parse", "-q", "--verify", "refs/invoke-git/undo/71"])
+            .is_some(),
+        "law 12: prune must not write ref 71 while index.lock is held"
+    );
 
     // Release the lock: the next snapshot sweeps deferred prunes automatically.
     std::fs::remove_file(&lock).unwrap();
@@ -898,5 +903,29 @@ fn prune_defers_while_index_lock_is_held_and_cleans_up_once_free() {
     assert!(
         repo.try_git(&["rev-parse", "-q", "--verify", "refs/invoke-git/undo/72"])
             .is_some()
+    );
+
+    // Also cover the second sweep trigger: a subsequent `prune` once the lock clears.
+    assert!(matches!(
+        driver.undo.snapshot(&point(73)),
+        shell::undo::Snapshotted::Taken(_)
+    ));
+    std::fs::write(&lock, b"held").unwrap();
+    driver.undo.prune(&[OpId(72)]);
+    assert!(
+        repo.try_git(&["rev-parse", "-q", "--verify", "refs/invoke-git/undo/72"])
+            .is_some()
+    );
+    std::fs::remove_file(&lock).unwrap();
+    driver.undo.prune(&[OpId(73)]);
+    assert!(
+        repo.try_git(&["rev-parse", "-q", "--verify", "refs/invoke-git/undo/72"])
+            .is_none(),
+        "subsequent prune must sweep deferred ref 72"
+    );
+    assert!(
+        repo.try_git(&["rev-parse", "-q", "--verify", "refs/invoke-git/undo/73"])
+            .is_none(),
+        "subsequent prune must delete ref 73"
     );
 }
