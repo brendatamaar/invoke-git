@@ -6,10 +6,12 @@
 //! Saved index trees live under `refs/invoke-git/undo/<op>` so `git gc`
 //! keeps them.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use invoke_core::{
@@ -57,6 +59,10 @@ pub struct UndoRunner {
     pub(crate) git: Git,
     pub(crate) paths: RepoPaths,
     pub(crate) env: Vec<(OsString, OsString)>,
+    /// Ops whose `prune` arrived while another process held `index.lock`
+    /// (Law 12): swept on the next `prune` or post-precondition `snapshot`
+    /// once the lock is gone (P21, F4 Finding C).
+    deferred_prunes: Mutex<BTreeSet<OpId>>,
 }
 
 impl UndoRunner {
@@ -65,6 +71,7 @@ impl UndoRunner {
             git,
             paths,
             env: Vec::new(),
+            deferred_prunes: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -120,6 +127,9 @@ impl UndoRunner {
                 ),
             ));
         }
+        // Preconditions passed and `index.lock` is free: sweep any undo refs
+        // whose prune was deferred under a foreign lock (P21, Finding C).
+        self.flush_deferred_prunes();
         let real = self.paths.git_dir.join("index");
         let save_bytes = matches!(
             point.index_effect,
@@ -562,10 +572,41 @@ impl UndoRunner {
     }
 
     /// Deletes the saved trees of points that left the stack. Best effort:
-    /// a ref that is already gone is fine.
+    /// a ref that is already gone is fine. While another process holds
+    /// `index.lock` (Law 12), ops are queued and swept on the next `prune`
+    /// or post-precondition `snapshot` once the lock clears (P21, Finding C).
     pub fn prune(&self, ops: &[OpId]) {
-        for op in ops {
+        if !ops.is_empty() {
+            let mut deferred = self
+                .deferred_prunes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            deferred.extend(ops.iter().copied());
+        }
+        self.flush_deferred_prunes();
+    }
+
+    fn flush_deferred_prunes(&self) {
+        if self.paths.git_dir.join("index.lock").exists() {
+            return;
+        }
+        let batch: Vec<OpId> = {
+            let mut deferred = self
+                .deferred_prunes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if deferred.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *deferred).into_iter().collect()
+        };
+        for (idx, op) in batch.iter().enumerate() {
             if self.paths.git_dir.join("index.lock").exists() {
+                let mut deferred = self
+                    .deferred_prunes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                deferred.extend(batch[idx..].iter().copied());
                 return;
             }
             let _ = self.run(&["update-ref", "-d", &undo_ref(*op)], &[], None);

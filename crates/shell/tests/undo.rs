@@ -831,3 +831,72 @@ fn a_tree_undo_point_from_before_p18_never_drops_special_entries() {
     assert_eq!(repo.git(&["rev-parse", "main"]), first);
     assert_eq!(repo.index_tree(), tree.as_hex());
 }
+
+/// P21 (F4 Finding C): `UndoRunner::prune` must not write to `.git/` while
+/// another process holds `index.lock` (Law 12), but it must remember deferred
+/// ops and delete their `refs/invoke-git/undo/*` refs once the lock clears
+/// (either on the next `prune` or the next `snapshot`).
+#[test]
+fn prune_defers_while_index_lock_is_held_and_cleans_up_once_free() {
+    let repo = seeded();
+    let driver = Driver::open(&repo);
+    let current = precondition::current(&repo.paths).unwrap();
+    let point = |id: u64| invoke_core::UndoPoint {
+        op: OpId(id),
+        label: format!("op {id}"),
+        head: invoke_core::HeadTarget::of(&current.head),
+        refs: Vec::new(),
+        index: current.index.clone(),
+        index_effect: invoke_core::IndexEffect::Untouched,
+        reverse: invoke_core::Reversal::Refs,
+    };
+
+    // Take two undo snapshots so refs/invoke-git/undo/{70,71} exist.
+    assert!(matches!(
+        driver.undo.snapshot(&point(70)),
+        shell::undo::Snapshotted::Taken(_)
+    ));
+    assert!(matches!(
+        driver.undo.snapshot(&point(71)),
+        shell::undo::Snapshotted::Taken(_)
+    ));
+    assert!(
+        repo.try_git(&["rev-parse", "-q", "--verify", "refs/invoke-git/undo/70"])
+            .is_some()
+    );
+    assert!(
+        repo.try_git(&["rev-parse", "-q", "--verify", "refs/invoke-git/undo/71"])
+            .is_some()
+    );
+
+    // Foreign process holds `index.lock`: prune must not touch `.git/`.
+    let lock = repo.paths.git_dir.join("index.lock");
+    std::fs::write(&lock, b"held").unwrap();
+    driver.undo.prune(&[OpId(70), OpId(71)]);
+    assert!(
+        repo.try_git(&["rev-parse", "-q", "--verify", "refs/invoke-git/undo/70"])
+            .is_some(),
+        "law 12: prune must not write while index.lock is held"
+    );
+
+    // Release the lock: the next snapshot sweeps deferred prunes automatically.
+    std::fs::remove_file(&lock).unwrap();
+    assert!(matches!(
+        driver.undo.snapshot(&point(72)),
+        shell::undo::Snapshotted::Taken(_)
+    ));
+    assert!(
+        repo.try_git(&["rev-parse", "-q", "--verify", "refs/invoke-git/undo/70"])
+            .is_none(),
+        "deferred prune ref 70 must be deleted once the lock is free"
+    );
+    assert!(
+        repo.try_git(&["rev-parse", "-q", "--verify", "refs/invoke-git/undo/71"])
+            .is_none(),
+        "deferred prune ref 71 must be deleted once the lock is free"
+    );
+    assert!(
+        repo.try_git(&["rev-parse", "-q", "--verify", "refs/invoke-git/undo/72"])
+            .is_some()
+    );
+}
