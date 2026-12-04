@@ -7,10 +7,13 @@
 //! `docs`-level notes in `tasks/024.DONE.md`.
 
 pub mod app;
+pub mod bend;
 pub mod content;
 pub mod gitdir;
+pub mod l15;
 pub mod laws;
 pub mod model;
 pub mod observe;
+pub mod record;
 pub mod transition;
 pub mod world;

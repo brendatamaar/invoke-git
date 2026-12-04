@@ -5,6 +5,7 @@
 
 use proptest::prelude::*;
 
+pub use crate::app::Outside;
 use crate::content::{Change, change};
 
 /// Branch names the harness uses. `topic` and `topic/x` cannot both exist,
@@ -46,6 +47,10 @@ pub enum ReplayEnd {
     Abort,
     /// Resolve every file by hand, then continue.
     Resolve,
+    /// F4 (`ControlAfterOutsideStep`): another process aborts it before
+    /// the app's read lands; the app then sends the control the user saw
+    /// (`continue` when true, else `abort`), which must be refused.
+    OutsideAbort { then_continue: bool },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -169,6 +174,32 @@ pub enum Transition {
     /// Another process holds `index.lock`; the app is asked for a write,
     /// must not touch `.git`, and runs it once the lock is gone (law 12).
     WhileLocked(Box<Transition>),
+    // F4: the decision checks need inputs that make the app refuse.
+    /// `outside` acts on both repos after the core planned `write` and
+    /// before the shell checks it (after its undo snapshot, or before it
+    /// with `before_snapshot`).
+    InWindow {
+        write: Box<Transition>,
+        outside: Outside,
+        before_snapshot: bool,
+    },
+    /// The same for an undo's replay.
+    UndoInWindow {
+        outside: Outside,
+    },
+    /// `git add -N` of a new file behind the app's back.
+    OutsideIntentToAdd,
+    /// `touch` plus `git update-index --refresh` behind the app's back.
+    OutsideRefresh,
+    /// Push the current branch to `origin` (a local bare repo per side).
+    Push {
+        force: bool,
+    },
+    OutsideFetch,
+    /// Another clone pushes a commit onto `origin`'s `main`.
+    OutsideRemoteMoves,
+    /// `OpCancelRequested` right after the write's git run starts.
+    CancelSoon(Box<Transition>),
 }
 
 impl Transition {
@@ -279,6 +310,54 @@ fn app_write() -> impl Strategy<Value = Transition> {
     ]
 }
 
+fn outside_action() -> impl Strategy<Value = Outside> {
+    prop_oneof![
+        Just(Outside::HoldLock),
+        Just(Outside::RestageSameSize),
+        Just(Outside::Refresh),
+        Just(Outside::OutsideCommit),
+        Just(Outside::IntentToAdd),
+    ]
+}
+
+/// The writes a window or a cancel can hit: no rebase (it has its own
+/// flow) and no undo (`UndoInWindow`).
+fn window_write() -> impl Strategy<Value = Transition> {
+    app_write().prop_filter("no rebase or undo in a window", |write| {
+        !matches!(
+            write,
+            Transition::InteractiveRebase { .. } | Transition::Undo
+        )
+    })
+}
+
+/// F4: the generators that make guards, undo, push and cancel decide.
+fn decision_steps() -> impl Strategy<Value = Transition> {
+    prop_oneof![
+        6 => (window_write(), outside_action(), prop::bool::weighted(0.2)).prop_map(
+            |(write, outside, before_snapshot)| Transition::InWindow {
+                write: Box::new(write),
+                outside,
+                before_snapshot,
+            }
+        ),
+        3 => outside_action().prop_map(|outside| Transition::UndoInWindow { outside }),
+        1 => Just(Transition::OutsideIntentToAdd),
+        1 => Just(Transition::OutsideRefresh),
+        3 => any::<bool>().prop_map(|force| Transition::Push { force }),
+        1 => Just(Transition::OutsideFetch),
+        1 => Just(Transition::OutsideRemoteMoves),
+        2 => window_write().prop_map(|write| Transition::CancelSoon(Box::new(write))),
+        2 => (0..16usize, any::<bool>(), any::<bool>()).prop_map(|(commit, revert, then_continue)| {
+            Transition::Replay {
+                commit,
+                revert,
+                end: ReplayEnd::OutsideAbort { then_continue },
+            }
+        }),
+    ]
+}
+
 pub fn transition() -> impl Strategy<Value = Transition> {
     prop_oneof![
         // Files change a lot, so diffs have something to stage.
@@ -298,5 +377,6 @@ pub fn transition() -> impl Strategy<Value = Transition> {
             ]
             .prop_map(|target| Transition::OutsideCheckout { target }),
         3 => app_write().prop_map(|inner| Transition::WhileLocked(Box::new(inner))),
+        12 => decision_steps(),
     ]
 }

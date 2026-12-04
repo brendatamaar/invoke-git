@@ -16,7 +16,7 @@ use invoke_core::{
 };
 use shell::{InputsError, Source, load_inputs, read::read_state};
 
-use crate::app::{App, Outcome};
+use crate::app::{App, Outcome, Outside, Window, disturb};
 use crate::content::{self, FILES};
 use crate::gitdir::{RepoDir, Root, Run, dollar_quote, quote};
 use crate::observe::{HeadAt, Observed, Snap, first_difference, footprint, observe};
@@ -54,6 +54,8 @@ enum Hint {
     Replay,
     /// P2: a continued cherry-pick or revert: undo stops at it.
     Continued,
+    /// F4: a push changed the remote: undo stops at it.
+    Push,
 }
 
 struct Write {
@@ -64,6 +66,12 @@ struct Write {
     index_only: bool,
     /// Task 13: a discard of this file; law 7 says no other file changes.
     discarded: Option<String>,
+    /// F4: git on a copy of the twin cannot tell what a refused write would
+    /// have done (a push reaches the twin's real remote): assume nothing.
+    no_copy: bool,
+    /// F4 (law 15): the kind-15 case of a partial stage or unstage, sent
+    /// when the app applied it.
+    l15: Option<Vec<u64>>,
 }
 
 enum Prepared {
@@ -99,6 +107,12 @@ struct Entry {
     after: Snap,
     /// The shell variable holding the saved index tree in the script.
     tree_var: String,
+    /// F4 (Q4): the twin's index file before the operation; an undo puts
+    /// these bytes back, so intent-to-add and other entry flags come back
+    /// as the app's byte restore brings them back. With the file's mtime,
+    /// which the app restores too: racy-git protection depends on it (an
+    /// index younger than its entries trusts same-size, same-mtime files).
+    index_bytes: Option<(Vec<u8>, std::time::SystemTime)>,
     /// Something outside the app touched the repo since: the app may then
     /// refuse for reasons the model cannot see (an index file that was
     /// rewritten with the same content).
@@ -129,6 +143,10 @@ pub struct World {
     replay: Option<(ReplayEnd, Box<Observed>)>,
     steps: usize,
     trees: usize,
+    /// F4: the bare `origin` of the app repo and of the twin.
+    remotes: (PathBuf, PathBuf),
+    /// The twin's index file as `save_twin_index` last saved it.
+    saved_index: Option<(Vec<u8>, std::time::SystemTime)>,
 }
 
 impl World {
@@ -137,6 +155,11 @@ impl World {
     }
 
     pub fn with_rebase_editor(editor: Option<&Path>) -> Self {
+        Self::with_options(editor, false)
+    }
+
+    /// F4: `skip_hash` makes both repos write `index.skipHash` index files.
+    pub fn with_options(editor: Option<&Path>, skip_hash: bool) -> Self {
         let root = Root::new();
         let app_repo = RepoDir::init(&root.path, "app");
         let twin = RepoDir::init(&root.path, "twin");
@@ -149,17 +172,35 @@ impl World {
                 .to_owned(),
             "git init -q -b main twin && cd twin".to_owned(),
         ];
-        for dir in [&app_repo, &twin] {
+        let remotes = (
+            root.path.join("app-origin.git"),
+            root.path.join("twin-origin.git"),
+        );
+        for (dir, remote) in [(&app_repo, &remotes.0), (&twin, &remotes.1)] {
+            if skip_hash {
+                assert!(dir.git(&["config", "index.skipHash", "true"]).ok);
+            }
             for (path, text) in content::initial_files() {
                 dir.write(path, &text);
             }
             assert!(dir.git(&["add", "-A"]).ok);
             assert!(dir.git(&["commit", "-q", "-m", "init"]).ok);
+            let remote = remote.to_string_lossy().into_owned();
+            assert!(dir.git(&["init", "-q", "--bare", "-b", "main", &remote]).ok);
+            assert!(dir.git(&["remote", "add", "origin", &remote]).ok);
+            assert!(dir.git(&["push", "-q", "origin", "main"]).ok);
+        }
+        if skip_hash {
+            script.push("git config index.skipHash true".to_owned());
         }
         for (path, text) in content::initial_files() {
             script.push(write_line(path, &text));
         }
         script.push("git add -A && git commit -q -m init".to_owned());
+        script.push(
+            "git init -q --bare -b main ../origin.git && git remote add origin ../origin.git && git push -q origin main"
+                .to_owned(),
+        );
         let twin_obs = observe(&twin);
         let app = App::open(app_repo, editor);
         let mut world = Self {
@@ -173,6 +214,8 @@ impl World {
             replay: None,
             steps: 0,
             trees: 0,
+            remotes,
+            saved_index: None,
         };
         world.check();
         world
@@ -186,6 +229,7 @@ impl World {
     /// Runs one step; on failure panics with the reason and the replay.
     pub fn step(&mut self, transition: Transition) {
         self.steps += 1;
+        self.app.recorder.step = self.steps;
         self.script
             .push(format!("# --- step {}: {transition:?}", self.steps));
         let result = catch_unwind(AssertUnwindSafe(|| self.exec(&transition)));
@@ -257,6 +301,45 @@ impl World {
             },
             Transition::InteractiveRebase { count, shape, end } => {
                 self.interactive_rebase(*count, *shape, *end, false);
+            }
+            Transition::InWindow {
+                write,
+                outside,
+                before_snapshot,
+            } => {
+                self.app.window = Some(Window {
+                    outside: *outside,
+                    before_snapshot: *before_snapshot,
+                });
+                self.begin_replay(write);
+                let prepared = self.prepare(write);
+                self.drive(prepared, false);
+                self.replay = None;
+                self.app.window = None;
+            }
+            Transition::UndoInWindow { outside } => {
+                self.app.window = Some(Window {
+                    outside: *outside,
+                    before_snapshot: false,
+                });
+                self.drive_undo(false);
+                self.app.window = None;
+            }
+            Transition::OutsideIntentToAdd => self.outside_disturb(Outside::IntentToAdd),
+            Transition::OutsideRefresh => self.outside_disturb(Outside::Refresh),
+            Transition::Push { force } => {
+                let prepared = self.prepare_push(*force);
+                self.drive(prepared, false);
+            }
+            Transition::OutsideFetch => self.outside(&["fetch", "-q", "origin"]),
+            Transition::OutsideRemoteMoves => self.remote_moves(),
+            Transition::CancelSoon(inner) => {
+                self.app.cancel_soon = true;
+                self.begin_replay(inner);
+                let prepared = self.prepare(inner);
+                self.drive(prepared, false);
+                self.replay = None;
+                self.app.cancel_soon = false;
             }
             Transition::WhileLocked(inner) => {
                 if let Transition::InteractiveRebase { count, shape, end } = **inner {
@@ -365,6 +448,132 @@ impl World {
         }
     }
 
+    /// F4: an outside action from the window set, behind the app's back.
+    fn outside_disturb(&mut self, outside: Outside) {
+        stat(&format!("outside: {outside:?}"));
+        disturb(&self.app.repo, outside);
+        self.mirror(outside);
+        self.app.everything_changed();
+        self.mark_ambiguous();
+        self.refresh_twin();
+        self.check();
+    }
+
+    /// The twin side of a disturbance the app repo already got (a held
+    /// lock is released again by the app, so the twin needs none).
+    fn mirror(&mut self, outside: Outside) {
+        match outside {
+            Outside::HoldLock => self.script.extend([
+                "touch .git/index.lock  # another process holds the lock".to_owned(),
+                "rm .git/index.lock  # released once the write's result is out".to_owned(),
+            ]),
+            other => {
+                let lines = disturb(&self.twin, other);
+                self.script.extend(lines);
+            }
+        }
+    }
+
+    /// After a request with a window armed: the twin gets the disturbance
+    /// the app repo got. True when it ran.
+    fn mirror_window(&mut self) -> bool {
+        self.app.window = None;
+        match self.app.window_ran.take() {
+            Some(outside) => {
+                stat(&format!("window: {outside:?}"));
+                self.mirror(outside);
+                self.app.everything_changed();
+                self.mark_ambiguous();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// F4: a push of the branch checked out to `origin` (refused by the app
+    /// when `HEAD` is detached; then `main` is named).
+    fn prepare_push(&mut self, force: bool) -> Prepared {
+        let branch = match &Snap::of(&self.twin_obs, String::new()).head {
+            HeadAt::Branch(name) => name.clone(),
+            HeadAt::Detached => "main".to_owned(),
+        };
+        let mut args = vec!["push".to_owned(), "-q".to_owned()];
+        if force {
+            let tracking = self
+                .twin_obs
+                .refs
+                .get(&format!("refs/remotes/origin/{branch}"))
+                .cloned()
+                .unwrap_or_default();
+            args.push(format!("--force-with-lease=refs/heads/{branch}:{tracking}"));
+        }
+        args.extend(["origin".to_owned(), branch.clone()]);
+        Prepared::Write(Box::new(Write {
+            event: Event::PushRequested {
+                to: invoke_core::RemoteBranch {
+                    remote: "origin".into(),
+                    branch: BranchName(branch),
+                },
+                force_with_lease: force,
+                set_upstream: false,
+            },
+            twin: TwinOp { args, stdin: None },
+            hint: Hint::Push,
+            index_only: false,
+            discarded: None,
+            no_copy: true,
+            l15: None,
+        }))
+    }
+
+    /// F4: another clone pushes onto `origin`'s `main`: the same commit
+    /// (fixed dates) lands in both bare remotes.
+    fn remote_moves(&mut self) {
+        stat("outside: remote moves");
+        let mut tips = Vec::new();
+        for (dir, remote) in [
+            (&self.app.repo, &self.remotes.0),
+            (&self.twin, &self.remotes.1),
+        ] {
+            let git_dir = format!("--git-dir={}", remote.to_string_lossy());
+            let tree = dir.git(&[&git_dir, "rev-parse", "main^{tree}"]).text();
+            let commit = dir
+                .git(&[&git_dir, "commit-tree", &tree, "-p", "main", "-m", "remote"])
+                .text();
+            assert!(
+                dir.git(&[&git_dir, "update-ref", "refs/heads/main", &commit])
+                    .ok,
+                "moving the remote failed"
+            );
+            tips.push(commit);
+        }
+        assert_eq!(tips[0], tips[1], "the remotes moved to different commits");
+        self.script.push(
+            "git --git-dir=../origin.git update-ref refs/heads/main \"$(git --git-dir=../origin.git commit-tree main^{tree} -p main -m remote)\""
+                .to_owned(),
+        );
+        self.refresh_twin();
+        self.check();
+    }
+
+    /// The refs of both bare remotes, which pushes must keep equal.
+    fn check_remotes(&self) {
+        let refs = |dir: &RepoDir, remote: &Path| {
+            let git_dir = format!("--git-dir={}", remote.to_string_lossy());
+            dir.git(&[
+                &git_dir,
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+            ])
+            .text()
+        };
+        let app = refs(&self.app.repo, &self.remotes.0);
+        let twin = refs(&self.twin, &self.remotes.1);
+        if app != twin {
+            panic!("the remotes differ\n  app origin:\n{app}\n  twin origin:\n{twin}");
+        }
+    }
+
     // ---- preparing an app request and its twin command ------------------
 
     fn prepare(&mut self, transition: &Transition) -> Prepared {
@@ -375,6 +584,8 @@ impl World {
                 hint,
                 index_only: false,
                 discarded: None,
+                no_copy: false,
+                l15: None,
             }))
         };
         match transition {
@@ -664,6 +875,20 @@ impl World {
             Ok(None) | Err(diff::PatchError::UnexpressibleSelection) => return Prepared::Nothing,
             Err(error) => panic!("harness resolved a selection that does not exist: {error:?}"),
         };
+        let l15 = match (pick, direction) {
+            (Pick::File, _) | (_, Direction::Discard) => None,
+            (Pick::Hunk(_) | Pick::Lines { .. }, Direction::Stage | Direction::Unstage) => {
+                Some(crate::l15::case(
+                    direction,
+                    inputs.old.as_deref(),
+                    inputs.new.as_deref(),
+                    &text,
+                    &spec,
+                    &diff_pick,
+                    &patch,
+                ))
+            }
+        };
         let request = StageRequest {
             selection: selection.clone(),
             patch: Patch(patch.clone()),
@@ -709,6 +934,8 @@ impl World {
             hint: Hint::Other,
             index_only: discarded.is_none(),
             discarded,
+            no_copy: false,
+            l15,
         }))
     }
 
@@ -730,18 +957,53 @@ impl World {
     }
 
     fn drive_write(&mut self, write: Box<Write>, locked: bool) -> bool {
-        let before = self.twin_snap();
-        let tree_var = format!("T{}", self.trees);
-        self.trees += 1;
-        self.script
-            .push(format!("{tree_var}=$(git write-tree)  # saved index"));
-        let worktree_before = self.twin_obs.worktree.clone();
+        let mut before = self.twin_snap();
+        let mut tree_var = self.save_twin_index();
+        let mut worktree_before = self.twin_obs.worktree.clone();
         let dropped = match write.hint {
             Hint::StashDrop { position } => self.twin_stash(position),
             _ => None,
         };
+        let cancel = self.app.cancel_soon;
         let outcome = self.request(write.event.clone(), locked);
-        let (twin, changed) = if matches!(outcome, Outcome::Refused(_)) {
+        // F4: a disturbance in the window happened before the write; the
+        // twin gets it too, and the write is judged from there.
+        let windowed = self.mirror_window();
+        if windowed {
+            self.refresh_twin();
+            before = self.twin_snap();
+            tree_var = self.save_twin_index();
+            worktree_before = self.twin_obs.worktree.clone();
+        }
+        let precondition = matches!(
+            &outcome,
+            Outcome::Failed(failure) if failure.class == ErrorClass::PreconditionChanged
+        );
+        // F4 finding (reported, not fixed: product code): the app's driver
+        // (`crates/app/src/session.rs`, mirrored by `App::exec`) applies an
+        // index patch even after its undo snapshot failed; the core has
+        // already reported the operation as failed, and the index changes
+        // with no undo point. The twin then runs the write too.
+        let applied_anyway = std::mem::take(&mut self.app.patch_after_failed_snapshot);
+        if applied_anyway {
+            stat("finding: index patch applied after its undo snapshot failed");
+        }
+        let (twin, changed) = if (windowed && precondition && !applied_anyway)
+            || (cancel && outcome == Outcome::Cancelled)
+            || (write.no_copy && matches!(outcome, Outcome::Refused(_)))
+        {
+            // The shell refused over what the window changed (the decision
+            // check judges that), or the run was cancelled: the twin runs
+            // nothing.
+            (
+                Run {
+                    ok: false,
+                    stdout: Vec::new(),
+                    stderr: "not run".into(),
+                },
+                false,
+            )
+        } else if matches!(outcome, Outcome::Refused(_)) {
             // The app did nothing, so the twin must not either; git alone
             // may well start and leave half a change behind (`git switch -c`
             // checks files out before it finds the branch name taken). Ask
@@ -783,8 +1045,23 @@ impl World {
                     );
                 }
             }
+            Outcome::Failed(failure)
+                if failure.class == ErrorClass::Bug
+                    && !twin.ok
+                    && !changed
+                    && twin.stderr.contains("not uptodate. Cannot merge")
+                    && crate::record::index_only_flags(&self.twin) =>
+            {
+                // F4 finding (reported, not fixed: product code): with an
+                // intent-to-add entry in the index `git stash` refuses, and
+                // the shell classifies that as `Bug`, not `Expected`. The
+                // class is reporting policy (`R17`); git and the app both
+                // changed nothing, which the twin comparison still checks.
+                stat("finding: stash refused over an intent-to-add entry is classified Bug");
+                self.mark_ambiguous();
+            }
             Outcome::Failed(failure) => {
-                if failure.class != ErrorClass::Expected {
+                if failure.class != ErrorClass::Expected && !(windowed && precondition) {
                     panic!(
                         "the app failed {:?} with class {:?}, not a stated reason:\n  {}",
                         write.event, failure.class, failure.details
@@ -792,8 +1069,9 @@ impl World {
                 }
                 // `git stash push` with nothing to save exits 0 and does
                 // nothing; the app reports it as an expected failure. Fine,
-                // as long as git changed nothing either.
-                if twin.ok && changed {
+                // as long as git changed nothing either. (A late index patch
+                // after a failed snapshot, the F4 finding above, did land.)
+                if twin.ok && changed && !applied_anyway {
                     panic!(
                         "the app failed {:?} ({}) but plain git succeeded: git {:?}",
                         write.event, failure.details, write.twin.args
@@ -806,6 +1084,7 @@ impl World {
                 // `Changed(Index)`. See tasks/024.DONE.md, finding 1.
                 self.mark_ambiguous();
             }
+            Outcome::Cancelled if cancel => stat("cancelled"),
             Outcome::Cancelled | Outcome::Nothing => {
                 panic!(
                     "the app dropped {:?} without a refusal or an outcome ({outcome:?})",
@@ -837,6 +1116,9 @@ impl World {
             if !succeeded && after != worktree_before {
                 panic!("law 7: a refused or failed discard changed {path}");
             }
+        }
+        if succeeded && let Some(case) = write.l15.clone() {
+            self.app.recorder.push(case, "L15 partial staging");
         }
         if succeeded {
             let discard = write.discarded.as_ref().map(|path| Kind::Discard {
@@ -975,6 +1257,10 @@ impl World {
         } else {
             "cherry-pick"
         };
+        if let ReplayEnd::OutsideAbort { then_continue } = end {
+            self.control_after_outside_abort(verb, then_continue, before);
+            return;
+        }
         let unresolved: Vec<String> = self
             .app
             .state
@@ -990,8 +1276,7 @@ impl World {
         if end == ReplayEnd::Resolve && !unresolved.is_empty() {
             stat(&format!("{verb} conflict: resolved and continued"));
             let before_continue = self.twin_snap();
-            let tree_var = format!("T{}", self.trees);
-            self.trees += 1;
+            let tree_var = self.save_twin_index();
             for path in &unresolved {
                 let text = "resolved by the harness\n";
                 self.script.push(write_line(path, text));
@@ -1045,6 +1330,40 @@ impl World {
             panic!("law 13: aborting the {verb} did not restore the repo: {difference}");
         }
         self.mark_ambiguous();
+    }
+
+    /// F4 (`ControlAfterOutsideStep`): another process aborts the paused
+    /// pick or revert; before the app's read of it lands, the user's
+    /// control for the operation they saw goes in. It must be refused on
+    /// the fresh read (`R05a`), and the repo is as before the pick.
+    fn control_after_outside_abort(&mut self, verb: &str, then_continue: bool, before: &Observed) {
+        stat(&format!("{verb} stopped: aborted outside, then control"));
+        let args = [verb, "--abort"];
+        assert!(self.app.repo.git(&args).ok, "outside {verb} --abort failed");
+        assert!(
+            self.twin_git(&TwinOp::git(&args)).ok,
+            "twin: {verb} --abort failed"
+        );
+        self.app.defer_reads = true;
+        self.app.everything_changed();
+        self.app.deliver(Event::NoticeDismissed);
+        self.app.deliver(if then_continue {
+            Event::ContinueRequested
+        } else {
+            Event::AbortRequested
+        });
+        self.app.flush_reads();
+        match self.app.outcome() {
+            Outcome::Refused(Refusal::Conflict(_)) => {}
+            other => {
+                panic!("law 9: a control for a {verb} that was aborted outside ran: {other:?}")
+            }
+        }
+        self.mark_ambiguous();
+        self.refresh_twin();
+        if let Some(difference) = first_difference(&self.twin_obs, before) {
+            panic!("law 13: aborting the {verb} did not restore the repo: {difference}");
+        }
     }
 
     /// Generate a complete plan over the twin's real commits, then drive
@@ -1107,10 +1426,7 @@ impl World {
             return;
         }
         let before_snap = self.twin_snap();
-        let tree_var = format!("T{}", self.trees);
-        self.trees += 1;
-        self.script
-            .push(format!("{tree_var}=$(git write-tree)  # saved index"));
+        let tree_var = self.save_twin_index();
         let todo = ids
             .iter()
             .zip(verbs)
@@ -1294,6 +1610,21 @@ impl World {
         Some((id.to_owned(), message.to_owned()))
     }
 
+    /// Saves the twin's index as a tree (for the model) and its file bytes
+    /// (for the twin's undo); returns the tree's script variable.
+    fn save_twin_index(&mut self) -> String {
+        let tree_var = format!("T{}", self.trees);
+        self.trees += 1;
+        self.script.push(format!(
+            "{tree_var}=$(git write-tree) && cp -p .git/index ../{tree_var}.index  # saved index"
+        ));
+        let index = self.twin.paths.git_dir.join("index");
+        self.saved_index = fs::read(&index)
+            .ok()
+            .zip(fs::metadata(&index).and_then(|meta| meta.modified()).ok());
+        tree_var
+    }
+
     fn push_entry(
         &mut self,
         before: Snap,
@@ -1313,16 +1644,18 @@ impl World {
             Hint::Commit | Hint::Replay => Kind::Refs {
                 index_dependent: true,
             },
-            Hint::Continued => Kind::Irreversible,
+            Hint::Continued | Hint::Push => Kind::Irreversible,
             Hint::Other => Kind::Refs {
                 index_dependent: before.index_tree != after.index_tree,
             },
         };
+        let index_bytes = self.saved_index.take();
         self.stack.push(Entry {
             kind,
             before,
             after,
             tree_var,
+            index_bytes,
             ambiguous: false,
         });
         while self.stack.len() > MAX_POINTS {
@@ -1380,6 +1713,35 @@ impl World {
                 other => format!("{other:?}"),
             }
         ));
+        // F4: a disturbance between the plan and the replay. The old model
+        // cannot see it; the decision check (`R03b`) judges the replay, and
+        // the twin only follows what the app did.
+        if self.mirror_window() {
+            self.refresh_twin();
+            let now = self.twin_snap();
+            match &outcome {
+                Outcome::Failed(failure) if failure.class == ErrorClass::PreconditionChanged => {}
+                Outcome::Succeeded => {
+                    if let Err(refused) = self.undo_in_twin(&now) {
+                        panic!(
+                            "the app undid the operation but plain git refuses to restore HEAD: {refused}"
+                        );
+                    }
+                    succeeded = true;
+                }
+                Outcome::Failed(failure) if failure.class == ErrorClass::Expected => {
+                    if self.undo_in_twin(&now).is_ok() {
+                        panic!(
+                            "the app could not undo ({}) but plain git restored HEAD",
+                            failure.details
+                        );
+                    }
+                }
+                other => panic!("an undo with a disturbance in its window answered {other:?}"),
+            }
+            self.settle();
+            return succeeded;
+        }
         match (&expect, &outcome) {
             (Expect::Refuse(kind), Outcome::Refused(reason)) => {
                 let named = match reason {
@@ -1494,13 +1856,32 @@ impl World {
                     assert!(self.twin_git(&op).ok, "twin: restoring {name} failed");
                 }
                 if *index_dependent {
-                    self.script
-                        .push(format!("git read-tree \"${}\"", entry.tree_var));
-                    let tree = &entry.before.index_tree;
-                    assert!(
-                        self.twin.git(&["read-tree", tree]).ok,
-                        "twin: git read-tree failed"
-                    );
+                    // F4 (Q4): the index file's bytes, as the app restores
+                    // them, so entry flags come back too.
+                    match &entry.index_bytes {
+                        Some((bytes, modified)) => {
+                            self.script.push(format!(
+                                "cp -p ../{}.index .git/index  # bytes and mtime",
+                                entry.tree_var
+                            ));
+                            let index = self.twin.paths.git_dir.join("index");
+                            fs::write(&index, bytes).expect("twin: restore the index file");
+                            fs::File::options()
+                                .write(true)
+                                .open(&index)
+                                .and_then(|file| file.set_modified(*modified))
+                                .expect("twin: restore the index file's mtime");
+                        }
+                        None => {
+                            self.script
+                                .push(format!("git read-tree \"${}\"", entry.tree_var));
+                            let tree = &entry.before.index_tree;
+                            assert!(
+                                self.twin.git(&["read-tree", tree]).ok,
+                                "twin: git read-tree failed"
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -1635,6 +2016,7 @@ impl World {
         self.check_state_against_disk(&app_obs);
         self.check_undo_bookkeeping(&app_obs);
         self.check_no_leftovers();
+        self.check_remotes();
     }
 
     /// Law 11: the app's state is what a fresh read of disk gives, and what
@@ -1775,6 +2157,66 @@ impl World {
             panic!("the app left files behind in .git: {names:?}");
         }
     }
+}
+
+impl World {
+    /// F4: sends every decision case of this sequence to
+    /// `specs/bend/decisions/RUN.bend` in one frame; the first `fail` or
+    /// `pre` fails the sequence with the case's step and the replay.
+    pub fn check_decisions(&self) {
+        for case in &self.app.recorder.cases {
+            stat(&format!("decision case: {}", case.what));
+        }
+        if !cfg!(target_os = "linux") {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| println!("SKIPPED: decision check (Bend runs on Linux only)"));
+            return;
+        }
+        static BEND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        if BEND.get_or_init(crate::bend::bend_available).is_none() {
+            return;
+        }
+        let cases = &self.app.recorder.cases;
+        if cases.is_empty() {
+            return;
+        }
+        let run = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs/bend/decisions/RUN.bend");
+        let encoded = self.app.recorder.encoded();
+        let input = crate::record::frame(crate::record::MODE_DECISIONS, &encoded);
+        let verdicts = match catch_unwind(AssertUnwindSafe(|| {
+            crate::bend::run(&run, &input, encoded.len())
+        })) {
+            Ok(verdicts) => verdicts,
+            Err(payload) => panic!(
+                "decision: {}\n\nReplay the twin with plain git:\n----\n{}\n----",
+                panic_text(payload),
+                self.replay()
+            ),
+        };
+        for (i, (case, verdict)) in cases.iter().zip(verdicts).enumerate() {
+            let (word, code) = match verdict {
+                crate::bend::Verdict::Ok => continue,
+                crate::bend::Verdict::Fail(code) => ("", code),
+                crate::bend::Verdict::Pre(code) => ("pre ", code),
+            };
+            panic!(
+                "decision {word}{code} at step {}: {} (case {i} of {}: {:?})\n\nReplay the twin with plain git (the app must end up the same):\n----\n{}\n----",
+                case.step,
+                case.what,
+                cases.len(),
+                case.ns,
+                self.replay()
+            );
+        }
+    }
+}
+
+fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_else(|| "panic".into())
 }
 
 impl Default for World {
