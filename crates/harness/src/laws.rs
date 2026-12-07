@@ -51,6 +51,11 @@ const HARNESS_TEST: TestRef = TestRef {
     name: "model_based_sequences",
 };
 
+const REPLAY_TEST: TestRef = TestRef {
+    file: "crates/harness/tests/model_replay.rs",
+    name: "replays_stored_or_fresh_traces",
+};
+
 const fn test(file: &'static str, name: &'static str) -> TestRef {
     TestRef { file, name }
 }
@@ -158,6 +163,7 @@ pub const LAWS: [Law; 15] = [
         summary: "undo restores refs and index exactly",
         owner: Owner::Test(HARNESS_TEST),
         also: &[
+            REPLAY_TEST,
             test(
                 "crates/harness/tests/decision_conformance.rs",
                 "r03_undo_refuses_edited_discard_and_outside_index_change",
@@ -188,6 +194,7 @@ pub const LAWS: [Law; 15] = [
         summary: "no untargeted branch moves",
         owner: Owner::Test(HARNESS_TEST),
         also: &[
+            REPLAY_TEST,
             test(
                 "crates/harness/tests/decision_conformance.rs",
                 "r05b_rebase_control_refuses_swapped_origin",
@@ -220,6 +227,7 @@ pub const LAWS: [Law; 15] = [
         )),
         also: &[
             HARNESS_TEST,
+            REPLAY_TEST,
             test(
                 "crates/harness/tests/decision_conformance.rs",
                 "r06b_force_push_refused_while_cherry_pick_paused",
@@ -248,6 +256,7 @@ pub const LAWS: [Law; 15] = [
         summary: "app state = state derived from disk",
         owner: Owner::Test(HARNESS_TEST),
         also: &[
+            REPLAY_TEST,
             test(
                 "crates/harness/tests/trace_conformance.rs",
                 "read_failed_sets_notice_and_fresh_read_clears_it",
@@ -268,6 +277,7 @@ pub const LAWS: [Law; 15] = [
         )),
         also: &[
             HARNESS_TEST,
+            REPLAY_TEST,
             test(
                 "crates/harness/tests/decision_conformance.rs",
                 "r01_ref_only_write_refuses_lock_and_index_change_in_window",
@@ -305,6 +315,7 @@ pub const LAWS: [Law; 15] = [
         )),
         also: &[
             HARNESS_TEST,
+            REPLAY_TEST,
             test(
                 "crates/harness/tests/decision_conformance.rs",
                 "r10_pull_is_never_killed_on_cancel",
@@ -354,6 +365,7 @@ pub const LAWS: [Law; 15] = [
             "law_15_partial_staging_changes_only_selected_lines",
         )),
         also: &[
+            REPLAY_TEST,
             test(
                 "crates/diff/tests/conformance.rs",
                 "law_15_stage_and_unstage_patches_match_the_bend_reference",
