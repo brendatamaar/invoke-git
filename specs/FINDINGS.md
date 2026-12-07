@@ -481,7 +481,7 @@ Because F1 ran on a headless Linux VPS, the following items require Windows veri
 
 ---
 
-## F5 Trace Validation Update (`phase/F5`, baseline `fd6949e`)
+## F5 Trace Validation Update (`phase/F5`, baseline `fdb7b96`)
 
 Phase F5 updated Models 1–3 (`refresh_vs_user`, `fetch_vs_local`, `cancel`) to match the post-P15a–P21 codebase, promoted `notices_core` and `notices` to `specs/quint/`, added the post-P17 `specs/quint/explore/rebase_flow.qnt`, and validated abstract traces from `crates/harness` via `quint compile --target tlaplus` + TLC `v1.8.0` (`rev: ee917f6`) alongside bounded exhaustive `quint verify` (Apalache `0.47.2`).
 
@@ -502,9 +502,16 @@ Phase F5 updated Models 1–3 (`refresh_vs_user`, `fetch_vs_local`, `cancel`) to
 - **Observed mismatch:** `git status --porcelain` reports `("ita.txt", 'D', 'A', None)` (deleted from `HEAD`→index because index has an `intent-to-add` entry, added in index→worktree), whereas `crates/shell/src/read.rs::read_state` reports `("ita.txt", ' ', 'A', None)`.
 - **Status:** Open (product bug in `crates/shell/src/read.rs` / `gix` status mapping, out of scope for F5).
 
+#### F5-3. `Job::landed` returns `false` for killable non-undo ops (`Fetch`, `SetUpstream`, `Worktree*`, `Submodule`, `LfsPull`, `CheckoutPr`)
+- **Law / invariant:** `law13CancelledMeansUnchanged` in `specs/quint/cancel.qnt` (clarification in `docs/DECISIONS.md` 2026-12-02: a lost-race write that already published reports `Succeeded`, not `Cancelled`).
+- **Tool & status:** Spotted during F5 Model 3 modeling (`crates/shell/src/runner.rs:808-809` `_ => false`); model-only observation (not replayed on real git).
+- **Counterexample (code terms):** A killable operation with `takes_undo_point() == false` (for example `Fetch` updating `refs/remotes/origin/main`) publishes its write and is killed before exit; `Job::landed` returns `false`, so `runner.rs` reports `OpOutcome::Cancelled` even though disk changed. Law 8 (no undo point to drop) and Law 13 resumability (repo is not half-written) still hold.
+- **Rust:** `crates/shell/src/runner.rs:791-811`.
+- **Status:** Open (minor reporting gap, out of scope for F5).
+
 ### Status of Earlier Open Quint Findings in F5
 
 - **B-R3 (`law10NoPushWhileRebasing`, check-then-spawn window on `Push`) — still open:** Re-confirmed on post-P17 `specs/quint/explore/rebase_flow.qnt`. While P17 resolved `B-R1` (`Operation::Rebase.origin`), `B-R2` (`RebaseCancelRequested` vs `AbortRequested`), and `R22` (`RebasePause::NoCommit` / `StagedChanges`), an outside process can still start a rebase between `KPush`'s `shellCheck` and `gitRun`, violating `law10NoPushWhileRebasing`. Additionally, an outside `git rebase --abort` between `shellRecheck` (`runner.rs:723`) and `gitRun` (`runner.rs:734`) reaches `controlMismatch` (`git` itself rejects on clean disk so `movedUntargeted` stays false). Per Q3 (`docs/DECISIONS.md` 2026-12-07), `rebase_flow.qnt` is kept in `specs/quint/explore/rebase_flow.qnt` (excluded from `.github/workflows/quint.yml` and `cargo xtask quint-verify`, while trace-validated by `cargo xtask trace-check`).
 - **B-C5 (Windows hard-kill leftover locks) — still open (Windows-only):** `specs/quint/cancel.qnt` holds `allInvariants` under Unix `init` (`quint run` 10,000 × 30, `quint verify` 10 steps); Windows `initWindows` remains a known gap pending Windows verification (`B-C5`).
-- **CI models `sync:` status:** `refresh_vs_user.qnt`, `fetch_vs_local.qnt`, `cancel.qnt`, `notices_core.qnt`, and `explore/rebase_flow.qnt` advanced to `sync: fd6949e` after trace validation; `notices.qnt` passes `quint run` (10,000 × 30) and `quint verify` (6 steps) and remains `sync: unconfirmed` until the UI banner layer (`crates/app`) is verified on Windows.
+- **CI models `sync:` status:** `refresh_vs_user.qnt`, `fetch_vs_local.qnt`, `cancel.qnt`, `notices_core.qnt`, and `explore/rebase_flow.qnt` advanced to `sync: fdb7b96` after trace validation; `notices.qnt` passes `quint run` (10,000 × 30) and `quint verify` (6 steps) and remains `sync: unconfirmed` until the UI banner layer (`crates/app`) is verified on Windows.
 

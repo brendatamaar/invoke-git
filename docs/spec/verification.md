@@ -129,14 +129,14 @@ sync: <commit at which the model or reference was confirmed to match the code> |
 | `specs/bend/diff/` (F3) | `crates/diff/src/{lib,lines,hunks,apply,patch,model}.rs` (`diff_text`, `TextDiff::apply`, `hunks_with_context`, `build_patch`, `Eol`) | `42e06c7` |
 | `specs/bend/graph/` (F3) | `crates/graph/src/layout.rs` (`Layout::place`, `Layout::apply`) | `42e06c7` |
 | `specs/bend/decisions/` (F4) | `crates/core/src/{step,undo,undo_codec,conflict,ops}.rs`, `crates/shell/src/{precondition,undo,discard,runner,rebase,git}.rs` (`R01`–`R06`, `R10`, Law 15) | `ed39e53` |
-| `specs/quint/refresh_vs_user.qnt` (Model 1) | `crates/core/src/{step,state}.rs`, `crates/shell/src/{read,undo,precondition,runner,staging,discard,rebase}.rs`, `crates/app/src/session.rs` | `fd6949e` |
-| `specs/quint/fetch_vs_local.qnt` (Model 2) | `crates/core/src/{step,ops}.rs` (`request_push`, `Fetch`, `Lease`), `crates/shell/src/git.rs` (`--force-with-lease`), `crates/shell/src/runner.rs` | `fd6949e` |
-| `specs/quint/cancel.qnt` (Model 3) | `crates/core/src/{step,ops}.rs` (`cancel`, `may_kill`, `finish_undo`), `crates/shell/src/{runner,tree}.rs` (`Control::cancel`, `wait`, `landed`) | `fd6949e` |
-| `specs/quint/explore/rebase_flow.qnt` (Model 4, explore) | `crates/core/src/{step,conflict,state}.rs` (`RebaseState`, `Operation::Rebase.origin`, `RebaseCancelRequested`), `crates/shell/src/{rebase,runner,read}.rs` | `fd6949e` |
-| `specs/quint/notices_core.qnt` (Model 5 core) | `crates/core/src/{step,state}.rs` (`Notice`, `OpQueue::retry`, `lock_removal`, `ReadFailed` recovery) | `fd6949e` |
+| `specs/quint/refresh_vs_user.qnt` (Model 1) | `crates/core/src/{step,state}.rs`, `crates/shell/src/{read,undo,precondition,runner,staging,discard,rebase}.rs`, `crates/app/src/session.rs` | `fdb7b96` |
+| `specs/quint/fetch_vs_local.qnt` (Model 2) | `crates/core/src/{step,ops}.rs` (`request_push`, `Fetch`, `Lease`), `crates/shell/src/git.rs` (`--force-with-lease`), `crates/shell/src/runner.rs` | `fdb7b96` |
+| `specs/quint/cancel.qnt` (Model 3) | `crates/core/src/{step,ops}.rs` (`cancel`, `may_kill`, `finish_undo`), `crates/shell/src/{runner,tree}.rs` (`Control::cancel`, `wait`, `landed`) | `fdb7b96` |
+| `specs/quint/explore/rebase_flow.qnt` (Model 4, explore) | `crates/core/src/{step,conflict,state}.rs` (`RebaseState`, `Operation::Rebase.origin`, `RebaseCancelRequested`), `crates/shell/src/{rebase,runner,read}.rs` | `fdb7b96` |
+| `specs/quint/notices_core.qnt` (Model 5 core) | `crates/core/src/{step,state}.rs` (`Notice`, `OpQueue::retry`, `lock_removal`, `ReadFailed` recovery) | `fdb7b96` |
 | `specs/quint/notices.qnt` (Model 5 full) | `crates/core/src/{step,state}.rs` + `crates/app/src/{repo_view,sync}.rs` (P20 `C1`–`C4` banner & hover lifecycle) | unconfirmed (UI on Windows) |
 
-Bend coverage records and the five trace-validated Quint models (`refresh_vs_user`, `fetch_vs_local`, `cancel`, `notices_core`, `explore/rebase_flow`) are confirmed at `fd6949e` in F5. `notices.qnt` passes `quint run` and `quint verify` and stays `unconfirmed` until its `crates/app` banner UI is verified on Windows.
+Bend coverage records and the five trace-validated Quint models (`refresh_vs_user`, `fetch_vs_local`, `cancel`, `notices_core`, `explore/rebase_flow`) are confirmed at `fdb7b96` in F5. `notices.qnt` passes `quint run` and `quint verify` and stays `unconfirmed` until its `crates/app` banner UI is verified on Windows.
 
 ## Quint models
 

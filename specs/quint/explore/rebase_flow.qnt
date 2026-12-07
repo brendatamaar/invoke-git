@@ -17,7 +17,7 @@
 //     Job::run_one_on (sequencer-only second precondition::check, then run_child);
 //   crates/shell/src/rebase.rs: check, is_sequencer;
 //   crates/shell/src/read.rs: read_markers, rebase_origin.
-// sync: fd6949e (trace-validated against code; kept in specs/quint/explore/ per Q3: B-R3 law10NoPushWhileRebasing
+// sync: fdb7b96 (trace-validated against code; kept in specs/quint/explore/ per Q3: B-R3 law10NoPushWhileRebasing
 //       remains an open check-then-spawn gap for non-IndexLock Push; never weakened)
 //
 // Model 4 (F5, updated from explore/b-phases/rebase_flow.qnt against main e5a0795 / P17).
@@ -142,7 +142,7 @@ module rebase_flow {
 
   pure def allowsLocalWrites(d: Disk): bool = d.phase == DClean
 
-  pure def dispatchOnce(a: App): (App, List[Job]) =
+  pure def dispatchOnce(a: App, dirtyRefused: bool): (App, List[Job]) =
     if (a.running.length() > 0 or a.queue.length() == 0 or a.fresh != Fresh or a.snap.locked) (a, [])
     else
       val r0 = a.queue.head()
@@ -154,6 +154,8 @@ module rebase_flow {
         | KRebase =>
           if (a.snap.phase != DClean)
             ({ ...a1, rebase: REditing, notice: "Refused(RepoBusy)" }, [])
+          else if (dirtyRefused)
+            ({ ...a1, rebase: REditing, notice: "Refused(UncommittedChanges)" }, [])
           else
             ({ ...a1, rebase: RRunning(Starting), intent: IRun, undo: URecording,
                running: [r] }, [{ req: r, stage: JStart, undoEvt: false }])
@@ -195,12 +197,12 @@ module rebase_flow {
             ({ ...a2, running: [r] }, [{ req: r, stage: JStart, undoEvt: false }])
       }
 
-  pure def dispatch(a: App): (App, List[Job]) =
-    val s1 = dispatchOnce(a)
+  pure def dispatch(a: App, dirtyRefused: bool): (App, List[Job]) =
+    val s1 = dispatchOnce(a, dirtyRefused)
     if (s1._2.length() > 0) s1
     else
-      val s2 = dispatchOnce(s1._1)
-      if (s2._2.length() > 0) s2 else dispatchOnce(s2._1)
+      val s2 = dispatchOnce(s1._1, dirtyRefused)
+      if (s2._2.length() > 0) s2 else dispatchOnce(s2._1, dirtyRefused)
 
   pure def settleRebase(a: App): App =
     val d = a.snap
@@ -233,7 +235,8 @@ module rebase_flow {
       }
 
   action coreStepJ(a: App, isUser: bool, baseJob: List[Job]): bool = {
-    val r = dispatch(a)
+    nondet dirtyRefused = (if (a.queue.length() > 0 and a.queue.head().kind == KRebase) Bool else Set(false)).oneOf()
+    val r = dispatch(a, dirtyRefused)
     all {
       app' = r._1,
       job' = if (r._2.length() > 0) r._2 else baseJob,
@@ -493,6 +496,7 @@ module rebase_flow {
     nondet replayStops = Bool.oneOf()
     nondet replayConflict = Bool.oneOf()
     nondet replayFailsClean = Bool.oneOf()
+    nondet rebaseFailsClean = Bool.oneOf()
     nondet pushOk = Bool.oneOf()
     all {
       job.length() == 1,
@@ -502,9 +506,11 @@ module rebase_flow {
       val ready = if (isSequencer(r)) j.stage == JRechecked else j.stage == JChecked
       val res: (Disk, Outcome, int) = match r.kind {
         | KRebase =>
-          val nd = replayStep(d, 1, 1, stop, pause)
-          (nd, if (nd.phase == DRebasing and nd.conflict) OFailed else OSucceeded,
-           if (nd.phase == DClean) 1 else 0)
+          if (rebaseFailsClean) (d, OFailed, 0)
+          else
+            val nd = replayStep(d, 1, 1, stop, pause)
+            (nd, if (nd.phase == DRebasing and nd.conflict) OFailed else OSucceeded,
+             if (nd.phase == DClean) 1 else 0)
         | KPush => (d, if (pushOk) OSucceeded else OFailed, 0)
         | KResolve =>
           if (d.phase == DClean) (d, OFailed, 0)
