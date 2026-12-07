@@ -93,6 +93,21 @@ fn stale_lock_removal_and_double_collision_retry_ceiling() {
         world.app.windows.is_empty(),
         "both armed windows should have been consumed (attempt 1 + single retry)"
     );
+    // Now stage the whole file cleanly so `staging.rs::write_paths` exercises
+    // its full `shAcquire -> shGitRun -> shVerify -> shInstall` path in traces.
+    let based_on = world
+        .app
+        .state
+        .fresh_disk()
+        .expect("fresh disk before clean whole-file stage")
+        .index
+        .clone();
+    let outcome = world.app.request(Event::FileRequested(FileRequest {
+        path: RepoPath("a.txt".into()),
+        action: FileAction::Stage,
+        based_on,
+    }));
+    assert_eq!(outcome, Outcome::Succeeded);
     assert!(world.app.is_idle());
 }
 

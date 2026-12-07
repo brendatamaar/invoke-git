@@ -225,6 +225,10 @@ pub const LAWS: [Law; 15] = [
                 "r06b_force_push_refused_while_cherry_pick_paused",
             ),
             test(
+                "crates/harness/tests/trace_conformance.rs",
+                "fetch_updates_lease_and_force_push_rejection_then_success",
+            ),
+            test(
                 "crates/shell/tests/sync.rs",
                 "force_with_lease_overwrites_only_the_reviewed_value",
             ),
@@ -243,10 +247,16 @@ pub const LAWS: [Law; 15] = [
         number: 11,
         summary: "app state = state derived from disk",
         owner: Owner::Test(HARNESS_TEST),
-        also: &[test(
-            "crates/core/tests/step_props.rs",
-            "disk_changes_only_request_a_read",
-        )],
+        also: &[
+            test(
+                "crates/harness/tests/trace_conformance.rs",
+                "read_failed_sets_notice_and_fresh_read_clears_it",
+            ),
+            test(
+                "crates/core/tests/step_props.rs",
+                "disk_changes_only_request_a_read",
+            ),
+        ],
         markers: &[marker("law 11:")],
     },
     Law {
@@ -261,6 +271,10 @@ pub const LAWS: [Law; 15] = [
             test(
                 "crates/harness/tests/decision_conformance.rs",
                 "r01_ref_only_write_refuses_lock_and_index_change_in_window",
+            ),
+            test(
+                "crates/harness/tests/trace_conformance.rs",
+                "stale_lock_removal_and_double_collision_retry_ceiling",
             ),
             test(
                 "crates/harness/tests/abstraction.rs",
@@ -298,6 +312,14 @@ pub const LAWS: [Law; 15] = [
             test(
                 "crates/harness/tests/decision_conformance.rs",
                 "r04_cancel_after_commit_lands_reports_succeeded_and_keeps_undo",
+            ),
+            test(
+                "crates/harness/tests/trace_conformance.rs",
+                "cancel_killable_non_killable_and_queued_write",
+            ),
+            test(
+                "crates/harness/tests/trace_conformance.rs",
+                "rebase_cancel_in_editing_queued_and_edit_abort_flow",
             ),
             test(
                 "crates/shell/tests/runner.rs",
