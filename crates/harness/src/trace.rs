@@ -158,15 +158,9 @@ impl CoreSnap {
         let snap_index_id = disk.map(|d| d.index.clone());
         let snap_locked = disk.map(|d| d.lock != LockState::Free);
         let snap_tracking_oid = disk.and_then(|d| {
-            let branch = match &d.head {
-                Head::Branch { name, .. } | Head::Unborn(name) => name.0.as_str(),
-                Head::Detached(_) => "main",
-            };
             d.refs
                 .refs
-                .get(&invoke_core::RefName(format!(
-                    "refs/remotes/origin/{branch}"
-                )))
+                .get(&invoke_core::RefName("refs/remotes/origin/main".into()))
                 .map(ToString::to_string)
         });
         let snap_phase = disk.map_or("DClean", |d| phase_tag(&d.phase));
@@ -245,6 +239,7 @@ pub enum EventKind {
         kind: WriteKind,
         force_push: bool,
         push_lease: Option<String>,
+        push_is_main: bool,
     },
     RebasePlanEdited,
     RebaseCancel,
@@ -271,6 +266,7 @@ pub struct CmdSummary {
     pub read_requested: Option<u64>,
     pub snapshot_for_undo: Option<OpId>,
     pub started_op: Option<(OpId, WriteKind, bool)>, // (op, kind, is_sequencer)
+    pub started_push_main: bool,
     pub cancel_op: Option<OpId>,
     pub remove_lock: bool,
     pub pruned_undo: Vec<OpId>,
@@ -551,26 +547,26 @@ fn observe_disk(repo: &RepoDir, remote_dir: Option<&Path>) -> DiskSnap {
 
     let head_raw = fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
     let head_trim = head_raw.trim();
-    let (head_key, local_branch, local_tip) = if let Some(sym) = head_trim.strip_prefix("ref:") {
+    let (head_key, local_branch) = if let Some(sym) = head_trim.strip_prefix("ref:") {
         let refname = sym.trim();
         let branch = refname
             .strip_prefix("refs/heads/")
             .unwrap_or(refname)
             .to_owned();
         match read_ref_oid(git_dir, refname) {
-            Some(oid) => (format!("branch:{branch}:{oid}"), Some(branch), Some(oid)),
-            None => (format!("unborn:{branch}"), Some(branch), None),
+            Some(oid) => (format!("branch:{branch}:{oid}"), Some(branch)),
+            None => (format!("unborn:{branch}"), Some(branch)),
         }
     } else if !head_trim.is_empty() {
-        (format!("detached:{head_trim}"), None, None)
+        (format!("detached:{head_trim}"), None)
     } else {
-        ("empty".to_owned(), None, None)
+        ("empty".to_owned(), None)
     };
 
-    let branch_for_remote = local_branch.as_deref().unwrap_or("main");
-    let tracking_tip = read_ref_oid(git_dir, &format!("refs/remotes/origin/{branch_for_remote}"));
-    let remote_tip =
-        remote_dir.and_then(|dir| read_ref_oid(dir, &format!("refs/heads/{branch_for_remote}")));
+    // Model 2 (`fetch_vs_local.qnt`) tracks the single branch `main`.
+    let local_tip = read_ref_oid(git_dir, "refs/heads/main");
+    let tracking_tip = read_ref_oid(git_dir, "refs/remotes/origin/main");
+    let remote_tip = remote_dir.and_then(|dir| read_ref_oid(dir, "refs/heads/main"));
 
     let phase = observe_disk_phase(repo, git_dir);
 
@@ -694,45 +690,23 @@ fn classify_request(req: &WriteRequest) -> WriteKind {
 }
 
 fn classify_event(event: &Event, old_state: &RepoState) -> EventKind {
+    let write = |kind| EventKind::UserWrite {
+        kind,
+        force_push: false,
+        push_lease: None,
+        push_is_main: false,
+    };
     match event {
-        Event::StageRequested(_) | Event::UnstageRequested(_) => EventKind::UserWrite {
-            kind: WriteKind::PatchStage,
-            force_push: false,
-            push_lease: None,
-        },
-        Event::FileRequested(req) => EventKind::UserWrite {
-            kind: match req.action {
-                FileAction::Stage | FileAction::Unstage => WriteKind::FileStage,
-                FileAction::Discard { .. } => WriteKind::DiscardPath,
-            },
-            force_push: false,
-            push_lease: None,
-        },
-        Event::FilesRequested(_) => EventKind::UserWrite {
-            kind: WriteKind::FileStage,
-            force_push: false,
-            push_lease: None,
-        },
-        Event::CommitRequested { .. } => EventKind::UserWrite {
-            kind: WriteKind::Commit,
-            force_push: false,
-            push_lease: None,
-        },
-        Event::DiscardRequested(_) => EventKind::UserWrite {
-            kind: WriteKind::DiscardPatch,
-            force_push: false,
-            push_lease: None,
-        },
-        Event::UndoRequested => EventKind::UserWrite {
-            kind: WriteKind::Undo,
-            force_push: false,
-            push_lease: None,
-        },
-        Event::FetchRequested { .. } => EventKind::UserWrite {
-            kind: WriteKind::Fetch,
-            force_push: false,
-            push_lease: None,
-        },
+        Event::StageRequested(_) | Event::UnstageRequested(_) => write(WriteKind::PatchStage),
+        Event::FileRequested(req) => write(match req.action {
+            FileAction::Stage | FileAction::Unstage => WriteKind::FileStage,
+            FileAction::Discard { .. } => WriteKind::DiscardPath,
+        }),
+        Event::FilesRequested(_) => write(WriteKind::FileStage),
+        Event::CommitRequested { .. } => write(WriteKind::Commit),
+        Event::DiscardRequested(_) => write(WriteKind::DiscardPatch),
+        Event::UndoRequested => write(WriteKind::Undo),
+        Event::FetchRequested { .. } => write(WriteKind::Fetch),
         Event::PushRequested {
             to,
             force_with_lease,
@@ -749,40 +723,17 @@ fn classify_event(event: &Event, old_state: &RepoState) -> EventKind {
                 kind: WriteKind::Push,
                 force_push: *force_with_lease,
                 push_lease: lease.flatten(),
+                push_is_main: to.branch.0 == "main",
             }
         }
         Event::RebasePlanEdited(_) => EventKind::RebasePlanEdited,
-        Event::RebaseStartRequested => EventKind::UserWrite {
-            kind: WriteKind::RebaseStart,
-            force_push: false,
-            push_lease: None,
-        },
+        Event::RebaseStartRequested => write(WriteKind::RebaseStart),
         Event::RebaseCancelRequested => EventKind::RebaseCancel,
-        Event::ContinueRequested => EventKind::UserWrite {
-            kind: WriteKind::RebaseContinue,
-            force_push: false,
-            push_lease: None,
-        },
-        Event::SkipRequested => EventKind::UserWrite {
-            kind: WriteKind::RebaseSkip,
-            force_push: false,
-            push_lease: None,
-        },
-        Event::AbortRequested => EventKind::UserWrite {
-            kind: WriteKind::RebaseAbort,
-            force_push: false,
-            push_lease: None,
-        },
-        Event::ResolveFileRequested { .. } => EventKind::UserWrite {
-            kind: WriteKind::ResolveFile,
-            force_push: false,
-            push_lease: None,
-        },
-        Event::CherryPickRequested(_) | Event::RevertRequested(_) => EventKind::UserWrite {
-            kind: WriteKind::Replay,
-            force_push: false,
-            push_lease: None,
-        },
+        Event::ContinueRequested => write(WriteKind::RebaseContinue),
+        Event::SkipRequested => write(WriteKind::RebaseSkip),
+        Event::AbortRequested => write(WriteKind::RebaseAbort),
+        Event::ResolveFileRequested { .. } => write(WriteKind::ResolveFile),
+        Event::CherryPickRequested(_) | Event::RevertRequested(_) => write(WriteKind::Replay),
         Event::BranchCreateRequested { .. }
         | Event::BranchSwitchRequested(_)
         | Event::BranchRenameRequested { .. }
@@ -802,11 +753,7 @@ fn classify_event(event: &Event, old_state: &RepoState) -> EventKind {
         | Event::WorktreeRemoveRequested { .. }
         | Event::SubmoduleRequested { .. }
         | Event::LfsPullRequested { .. }
-        | Event::CheckoutPrRequested { .. } => EventKind::UserWrite {
-            kind: WriteKind::Other,
-            force_push: false,
-            push_lease: None,
-        },
+        | Event::CheckoutPrRequested { .. } => write(WriteKind::Other),
         Event::OpCancelRequested(op) => EventKind::OpCancel(*op),
         Event::RemoveStaleLockRequested => EventKind::RemoveStaleLock,
         Event::StaleLockRemoved => EventKind::StaleLockRemoved,
@@ -835,6 +782,9 @@ fn summarize_commands(commands: &[Command]) -> CmdSummary {
                 let kind = classify_git_args(args);
                 let is_seq = is_sequencer_args(args);
                 s.started_op = Some((*op, kind, is_seq));
+                if let GitArgs::Push { to, .. } = args {
+                    s.started_push_main = to.branch.0 == "main";
+                }
             }
             Command::ApplyPatchToIndex { op, .. } => {
                 s.started_op = Some((*op, WriteKind::PatchStage, false));
@@ -1318,7 +1268,8 @@ fn project_fetch(events: &[RawEvent]) -> Vec<String> {
                 let accepted = new.queue_len > old.queue_len
                     || (old.running_op != new.running_op && new.running_op.is_some());
                 if let Some((op, kind, _)) = cmds.started_op
-                    && matches!(kind, WriteKind::Fetch | WriteKind::Push)
+                    && (kind == WriteKind::Fetch
+                        || (kind == WriteKind::Push && cmds.started_push_main))
                 {
                     running_net = Some((op, kind));
                 }
@@ -1335,6 +1286,7 @@ fn project_fetch(events: &[RawEvent]) -> Vec<String> {
                         kind: WriteKind::Push,
                         force_push,
                         push_lease,
+                        push_is_main: true,
                     } => {
                         let lease = push_lease.as_ref().map_or(-1, |o| oids.id(o.clone()));
                         let mut l = JsonLine::new("userRequestPush");
