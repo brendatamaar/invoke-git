@@ -20,6 +20,7 @@ use crate::app::{App, Outcome, Outside, Window, disturb};
 use crate::content::{self, FILES};
 use crate::gitdir::{RepoDir, Root, Run, dollar_quote, quote};
 use crate::observe::{HeadAt, Observed, Snap, first_difference, footprint, observe};
+use crate::trace::OutsideKind;
 use crate::transition::{
     BRANCHES, BranchSel, Pick, RebaseEnd, RebaseShape, ReplayEnd, Target, Transition,
 };
@@ -405,6 +406,7 @@ impl World {
 
     /// The watcher saw files change.
     fn outside_files(&mut self) {
+        self.app.record_outside(OutsideKind::WorktreeEdit);
         self.app.disk_changed(&[Area::Worktree]);
         self.refresh_twin();
         self.check();
@@ -421,6 +423,13 @@ impl World {
                 app.ok, app.stderr, twin.ok, twin.stderr
             );
         }
+        let kind = match args.first().copied() {
+            Some("commit") => OutsideKind::OutsideCommit,
+            Some("checkout") => OutsideKind::OutsideCheckout,
+            Some("fetch") => OutsideKind::OutsideFetch,
+            _ => OutsideKind::OutsideOther,
+        };
+        self.app.record_outside(kind);
         self.app.everything_changed();
         self.refresh_twin();
         self.check();
@@ -431,6 +440,7 @@ impl World {
         stat(&format!("outside: {outside:?}"));
         disturb(&self.app.repo, outside);
         self.mirror(outside);
+        self.app.record_outside(OutsideKind::OutsideRefresh);
         self.app.everything_changed();
         self.refresh_twin();
         self.check();
@@ -528,6 +538,7 @@ impl World {
             "git --git-dir=../origin.git update-ref refs/heads/main \"$(git --git-dir=../origin.git commit-tree main^{tree} -p main -m remote)\""
                 .to_owned(),
         );
+        self.app.record_outside(OutsideKind::RemoteMoves);
         self.refresh_twin();
         self.check();
     }
@@ -1104,6 +1115,7 @@ impl World {
         self.script
             .push("touch .git/index.lock  # another process holds the lock".into());
         fs::write(&lock, b"").expect("take index.lock");
+        self.app.record_outside(OutsideKind::LockAcquireForeign);
         self.app.disk_changed(&[Area::Index]);
         match self.app.state.fresh_disk() {
             Some(disk) if disk.lock == LockState::HeldByOther => {}
@@ -1141,6 +1153,7 @@ impl World {
         self.script
             .push("rm .git/index.lock  # the lock is gone; the app runs the write now".into());
         fs::remove_file(&lock).expect("release index.lock");
+        self.app.record_outside(OutsideKind::LockReleaseForeign);
         self.app.disk_changed(&[Area::Index]);
         self.app.outcome()
     }
@@ -1176,6 +1189,7 @@ impl World {
         let app = self.app.repo.git(&args);
         let twin = self.twin_git(&TwinOp::git(&args));
         assert!(app.ok && twin.ok, "git reset --hard failed");
+        self.app.record_outside(OutsideKind::OutsideOther);
         self.app.everything_changed();
         self.refresh_twin();
     }
@@ -1243,6 +1257,7 @@ impl World {
                 self.script.push(write_line(path, text));
                 self.app.repo.write(path, text);
                 self.twin.write(path, text);
+                self.app.record_outside(OutsideKind::WorktreeEdit);
                 self.app.disk_changed(&[Area::Worktree]);
                 let outcome = self.app.request(Event::ResolveFileRequested {
                     path: RepoPath(path.clone()),
@@ -1303,6 +1318,7 @@ impl World {
             self.twin_git(&TwinOp::git(&args)).ok,
             "twin: {verb} --abort failed"
         );
+        self.app.record_outside(OutsideKind::OutsideRebaseAbort);
         self.app.defer_reads = true;
         self.app.everything_changed();
         self.app.deliver(Event::NoticeDismissed);
@@ -1447,6 +1463,7 @@ impl World {
                     }
                     for path in paths {
                         self.fs_write(&path, "resolved by the harness\n");
+                        self.app.record_outside(OutsideKind::WorktreeEdit);
                         self.app.disk_changed(&[Area::Worktree]);
                         let result = self.app.request(Event::ResolveFileRequested {
                             path: RepoPath(path.clone()),

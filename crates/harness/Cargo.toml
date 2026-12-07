@@ -7,7 +7,7 @@ description = "Test-only: the laws registry and the model-based harness (backlog
 
 [dependencies]
 invoke-core = { path = "../core" }
-shell = { path = "../shell" }
+shell = { path = "../shell", features = ["trace-probe"] }
 diff = { path = "../diff" }
 proptest.workspace = true
 proptest-state-machine = "0.9"

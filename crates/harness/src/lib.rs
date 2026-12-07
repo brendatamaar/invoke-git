@@ -15,5 +15,6 @@ pub mod laws;
 pub mod model;
 pub mod observe;
 pub mod record;
+pub mod trace;
 pub mod transition;
 pub mod world;

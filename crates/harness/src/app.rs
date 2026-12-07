@@ -8,7 +8,7 @@
 //! `exec` for shell prechecks) and only observe: the repo through git and
 //! plain file reads, the app through what it decided.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -24,6 +24,7 @@ use shell::{DiscardRunner, Git, GitRunner, StagingRunner, UndoRunner, read::read
 
 use crate::gitdir::RepoDir;
 use crate::record::{self, Enc, OpSeen, RawFile, RawHead, RawIndex, RawObs, Recorder, app_class};
+use crate::trace::{OutsideKind, TraceRecorder};
 
 /// What the core said about one request, read off its notice.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,9 +177,12 @@ pub struct App {
     /// Operations whose undo snapshot failed: their git run is skipped.
     skip: BTreeSet<OpId>,
     pub recorder: Recorder,
+    pub trace: TraceRecorder,
     scratch: PathBuf,
     /// Armed by the world for one request; taken when it fires.
     pub window: Option<Window>,
+    /// Queue of repeated window disturbances (e.g. double-collision retry tests).
+    pub windows: VecDeque<Window>,
     /// Optional custom disturbance fired right before the next shell run.
     pub before_next_shell: Option<ShellDisturbance>,
     /// The disturbance that ran during the last request, for the twin.
@@ -220,8 +224,10 @@ impl App {
             state,
             skip: BTreeSet::new(),
             recorder: Recorder::default(),
+            trace: TraceRecorder::disabled(),
             scratch,
             window: None,
+            windows: VecDeque::new(),
             before_next_shell: None,
             window_ran: None,
             cancel_soon: false,
@@ -236,6 +242,7 @@ impl App {
         for command in commands {
             app.exec(command);
         }
+        app.trace = TraceRecorder::from_env(&app.repo, &app.state);
         app
     }
 
@@ -263,10 +270,17 @@ impl App {
         let before = Before::of(self, &event);
         let (state, commands) = step(self.state.clone(), event.clone());
         let old = std::mem::replace(&mut self.state, state);
+        self.trace
+            .record_core_step(&self.repo, &event, &old, &self.state, &commands);
         self.after_step(&event, &old, &before, &commands);
         for command in commands {
             self.exec(command);
         }
+    }
+
+    /// Records an external disk change driven outside `core`/`shell`.
+    pub fn record_outside(&mut self, kind: OutsideKind) {
+        self.trace.record_outside(&self.repo, kind);
     }
 
     /// Runs the reads held back by `defer_reads`.
@@ -280,16 +294,28 @@ impl App {
     fn exec(&mut self, command: Command) {
         match command {
             Command::ReadState { .. } if self.defer_reads => self.deferred.push(command),
-            Command::ReadState { read, .. } => self.deliver(read_event(&self.repo.paths, read)),
+            Command::ReadState { read, .. } => {
+                let event = {
+                    let _probe = self.trace.enter_shell();
+                    read_event(&self.repo.paths, read)
+                };
+                self.deliver(event);
+            }
             Command::SnapshotForUndo(point) => {
                 let planned = self.observe();
                 self.check_expect_head_target(&planned.head, &point.head, "SnapshotForUndo");
                 self.check_expect_index(&planned.index, &point.index, "SnapshotForUndo");
-                if self.window.is_some_and(|window| window.before_snapshot) {
+                if self
+                    .peek_window()
+                    .is_some_and(|window| window.before_snapshot)
+                {
                     self.fire_window();
                 }
                 let obs = self.observe();
-                let taken = self.undo.snapshot(&point);
+                let taken = {
+                    let _probe = self.trace.enter_shell();
+                    self.undo.snapshot(&point)
+                };
                 let mut enc = Enc::new(3, &mut self.recorder.interner);
                 enc.head(&planned.head).index(&planned.index);
                 enc.refs(
@@ -347,7 +373,10 @@ impl App {
                     app.precheck_r01(&args, &expect.head, planned, obs)
                 });
                 let (sender, events) = mpsc::channel();
-                self.runner.run(op, args, expect, sender);
+                {
+                    let _probe = self.trace.enter_shell();
+                    self.runner.run(op, args, expect, sender);
+                }
                 if std::mem::take(&mut self.cancel_soon) {
                     self.deliver(Event::OpCancelRequested(op));
                 }
@@ -392,7 +421,10 @@ impl App {
                 self.before_shell(op, planned, None, |app, obs, planned| {
                     app.precheck_patch(5, planned, obs, None)
                 });
-                let done = self.staging.apply(op, &patch, &expect_index);
+                let done = {
+                    let _probe = self.trace.enter_shell();
+                    self.staging.apply(op, &patch, &expect_index)
+                };
                 self.deliver_finished(done);
             }
             Command::ApplyPatchToWorktree {
@@ -417,9 +449,11 @@ impl App {
                     );
                     app.precheck_patch(6, planned, obs, Some((expect, found)))
                 });
-                let done =
+                let done = {
+                    let _probe = self.trace.enter_shell();
                     self.discard
-                        .apply(op, &patch, &path, &expect_index, expect_file.as_ref());
+                        .apply(op, &patch, &path, &expect_index, expect_file.as_ref())
+                };
                 self.deliver_finished(done);
             }
             Command::ReplayUndo(replay) => {
@@ -431,18 +465,28 @@ impl App {
                 self.before_shell(replay.op, planned, discard_file, |app, obs, planned| {
                     app.precheck_replay(&replay, planned, obs)
                 });
-                let done = self.undo.replay(&replay);
+                let done = {
+                    let _probe = self.trace.enter_shell();
+                    self.undo.replay(&replay)
+                };
                 self.deliver_finished(done);
             }
             Command::PruneUndo(ops) => self.undo.prune(&ops),
             Command::CancelOp(op) => {
                 self.cancel_sent.insert(op);
-                self.runner.cancel(op);
+                {
+                    let _probe = self.trace.enter_shell();
+                    self.runner.cancel(op);
+                }
+                self.trace.drain_shell(&self.repo);
             }
             // As the app does: remove the lock, then report the removal over
             // whatever it found (P15a).
             Command::RemoveStaleLock => {
-                let _ = shell::remove_index_lock(&self.repo.paths);
+                {
+                    let _probe = self.trace.enter_shell();
+                    let _ = shell::remove_index_lock(&self.repo.paths);
+                }
                 self.deliver(Event::StaleLockRemoved);
             }
             other => panic!("the harness does not drive {other:?}"),
@@ -451,10 +495,26 @@ impl App {
 
     // ---- the window --------------------------------------------------------
 
+    fn peek_window(&self) -> Option<Window> {
+        self.window.or_else(|| self.windows.front().copied())
+    }
+
+    fn take_window(&mut self) -> Option<Window> {
+        self.window.take().or_else(|| self.windows.pop_front())
+    }
+
     fn fire_window(&mut self) {
-        if let Some(window) = self.window.take() {
+        if let Some(window) = self.take_window() {
             disturb(&self.repo, window.outside);
             self.window_ran = Some(window.outside);
+            let kind = match window.outside {
+                Outside::HoldLock => OutsideKind::LockAcquireForeign,
+                Outside::OutsideCommit => OutsideKind::OutsideCommit,
+                Outside::RestageSameSize | Outside::Refresh | Outside::IntentToAdd => {
+                    OutsideKind::OutsideRefresh
+                }
+            };
+            self.trace.record_outside(&self.repo, kind);
         }
     }
 
@@ -464,7 +524,10 @@ impl App {
     fn drop_window_lock(&mut self) -> bool {
         let lock = self.repo.paths.git_dir.join("index.lock");
         if self.window_ran == Some(Outside::HoldLock) && lock.exists() {
+            self.trace.drain_shell(&self.repo);
             fs::remove_file(&lock).expect("release index.lock");
+            self.trace
+                .record_outside(&self.repo, OutsideKind::LockReleaseForeign);
             return true;
         }
         false
@@ -487,11 +550,16 @@ impl App {
         file: Option<String>,
         precheck: impl FnOnce(&mut Self, &RawObs, &RawObs) -> Precheck,
     ) {
-        if self.window.is_some_and(|window| !window.before_snapshot) {
+        if self
+            .peek_window()
+            .is_some_and(|window| !window.before_snapshot)
+        {
             self.fire_window();
         }
         if let Some(disturb) = self.before_next_shell.take() {
             disturb(&self.repo);
+            self.trace
+                .record_outside(&self.repo, OutsideKind::OutsideRebaseOther);
         }
         let shell = self.observe();
         let entries = record::index_entries(&self.repo);
