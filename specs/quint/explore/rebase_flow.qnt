@@ -497,6 +497,7 @@ module rebase_flow {
     nondet replayConflict = Bool.oneOf()
     nondet replayFailsClean = Bool.oneOf()
     nondet rebaseFailsClean = Bool.oneOf()
+    nondet pauseNonZero = Bool.oneOf()
     nondet pushOk = Bool.oneOf()
     all {
       job.length() == 1,
@@ -509,7 +510,7 @@ module rebase_flow {
           if (rebaseFailsClean) (d, OFailed, 0)
           else
             val nd = replayStep(d, 1, 1, stop, pause)
-            (nd, if (nd.phase == DRebasing and nd.conflict) OFailed else OSucceeded,
+            (nd, if (nd.phase == DRebasing and (nd.conflict or pauseNonZero)) OFailed else OSucceeded,
              if (nd.phase == DClean) 1 else 0)
         | KPush => (d, if (pushOk) OSucceeded else OFailed, 0)
         | KResolve =>
@@ -533,13 +534,13 @@ module rebase_flow {
             ({ ...clean, ver: d.ver + 1 }, OSucceeded, 0)
           else
             val nd = replayStep(d, d.origin, d.step + 1, stop, pause)
-            (nd, if (nd.phase == DRebasing and nd.conflict) OFailed else OSucceeded,
+            (nd, if (nd.phase == DRebasing and (nd.conflict or pauseNonZero)) OFailed else OSucceeded,
              if (nd.phase == DClean) d.origin else 0)
         | KSkip =>
           if (d.phase != DRebasing) (d, OFailed, 0)
           else
             val nd = replayStep(d, d.origin, d.step + 1, stop, pause)
-            (nd, if (nd.phase == DRebasing and nd.conflict) OFailed else OSucceeded,
+            (nd, if (nd.phase == DRebasing and (nd.conflict or pauseNonZero)) OFailed else OSucceeded,
              if (nd.phase == DClean) d.origin else 0)
       }
       all {
