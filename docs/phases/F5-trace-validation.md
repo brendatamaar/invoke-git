@@ -241,37 +241,50 @@ Perekam di `crates/harness/src/trace.rs` merekam **satu aliran raw event kanonis
 
 ---
 
-### §5. Jadwal & Perintah Tunggal
+### §5. Jadwal & Perintah Tunggal (Disetujui User, Q4)
 
-1. **Perintah tunggal lokal & CI (di `xtask`):**
-   - **`cargo xtask trace-check`** (Linux; di Windows/macOS skip dengan pesan `SKIPPED`, gagal keras bila `INVOKE_TRACE=required`):
-     1. Menjalankan `INVOKE_TRACE_DIR=<tmp> cargo test -p harness --test model_based --test decision_conformance --test trace_conformance` untuk menulis trace NDJSON abstrak per model (`<tmp>/<model>/trace-*.ndjson`).
-     2. Memverifikasi SHA-256 `tla2tools.jar`, `CommunityModules-deps.jar`, dan `apalache.jar` (cache di `~/.cache/invoke-git/f5-tools`, gagal keras jika mismatch).
-     3. Mengompilasi tiap model secara sekuensial (`quint compile --target tlaplus`), menggabungkan batch NDJSON langsung di Rust (tanpa `jq`), lalu menjalankan 1 proses TLC per model (`-workers 1 -deadlock`).
-     4. Exit `0` hanya jika 100% trace di semua model `ACCEPTED`.
-   - **`cargo xtask quint-verify`** (Linux): menjalankan `timeout 1800 quint verify --apalache-version 0.47.2 --invariant allInvariants --max-steps <bound>` secara sekuensial untuk seluruh model CI di `specs/quint/*.qnt`.
-   - **Pengaman fitur produksi (di `xtask check` / CI):** pastikan `cargo tree -p app -e features` tidak memuat `trace-probe`.
-2. **Workflow CI GitHub Actions:**
-   - **Setiap push (tetap seperti sekarang):** `.github/workflows/quint.yml` menjalankan `quint typecheck` + `quint run --max-samples 10000 --max-steps 30` pada `specs/quint/*.qnt`.
-   - **Berkala (baru — `.github/workflows/quint-nightly.yml`):** cron malam Linux (`ubuntu-latest`) + `workflow_dispatch` dengan OpenJDK 17, Quint `0.25.1`, Apalache `0.47.2`, dan TLC `1.8.0` + `CommunityModules` yang dipin menjalankan `INVOKE_TRACE=required cargo xtask trace-check` dan `cargo xtask quint-verify`.
+- **Satu perintah manual Linux (`cargo xtask quint-check`):** menjalankan keduanya secara berurutan — (1) `cargo xtask trace-check` (tulis trace NDJSON dari `crates/harness`, verifikasi SHA-256 alat, kompilasi model sekuensial, validasi batch TLC untuk seluruh 5 model) dan (2) `cargo xtask quint-verify` (`timeout 1800 quint verify --apalache-version 0.47.2` sekuensial untuk semua model CI di `specs/quint/*.qnt`). Sub-perintah `cargo xtask trace-check` dan `cargo xtask quint-verify` juga dapat dipanggil terpisah.
+- **Tanpa cron & tanpa workflow GitHub Actions baru** (konsisten dengan penghapusan `nightly.yml` di F4). `.github/workflows/quint.yml` (`quint typecheck` + `quint run` 10.000×30 pada setiap push) tetap berjalan seperti sekarang.
+- **Pengaman fitur produksi (di `xtask check`):** pastikan `cargo tree -p app -e features` tidak memuat `trace-probe`.
+- **Platform non-Linux:** `cargo xtask trace-check` dan `quint-verify` mencetak `SKIPPED` yang jelas (kecuali `INVOKE_TRACE=required` → gagal keras).
 
 ---
 
 ### §6. Usulan Crate Baru
 
 - **Tidak ada crate Rust baru** di luar tabel build-vs-library PRD (penulisan NDJSON & penggabungan batch JSON dikerjakan langsung dengan `std::fmt`/`std::io`, konsisten dengan `DECISIONS.md` 2026-11-24).
-- **Alat eksternal non-crate baru (khusus Linux CI & VPS, tidak masuk git tree, dipin SHA-256):** `tla2tools.jar` (TLC `v1.8.0` `rev: ee917f6`) dan `CommunityModules-deps-202611060952.jar` (lihat Q1).
+- **Alat eksternal non-crate baru (khusus Linux VPS, tidak masuk git tree, dipin SHA-256 di mirror GitHub Release `tools-tlc-ee917f6`):** `tla2tools-1.8.0-ee917f6.jar` dan `CommunityModules-deps-202611060952.jar`.
 
 ---
 
-### §7. Pertanyaan Gerbang Bagian 1 (Menunggu Persetujuan User)
+### §7. Keputusan Gerbang Bagian 1 (Terkunci 2026-12-07, Tercatat di `docs/DECISIONS.md`)
 
-- **Q1 (Pinning TLC 1.8.0):** Aset upstream `tlaplus/tlaplus` `v1.8.0` bersifat mutable (ditimpa tiap nightly), sedangkan TLC `1.7.4` stabil tidak memiliki `POSTCONDITION` dan tidak kompatibel dengan `CommunityModules`. Usulan: **(A — direkomendasikan)** simpan salinan imutabel `tla2tools-1.8.0-ee917f6.jar` + `CommunityModules-deps-202611060952.jar` sebagai aset release khusus (tag `tools-tlc-ee917f6`) di repo GitHub `brendatamaar/invoke-git` (tetap dicek SHA-256, tidak masuk git tree), atau **(B)** build TLC dari commit `ee917f6` di CI + cache. Dicatat di `docs/DECISIONS.md`.
-- **Q2 (Seam observasi `shell/trace-probe`):** Setujukah menambah Cargo feature opt-in `trace-probe` (default off; diverifikasi tidak masuk `cargo tree -p app -e features`; pakai `mpsc::Sender<ShellStep>` non-blocking dan `emit(...) -> ()` tanpa logika bisnis — mematuhi Rule 2) pada `crates/shell`? Dicatat di `docs/DECISIONS.md`.
-- **Q3 (Penanganan model yang gagal invariant akibat temuan/residual terbuka — kendali perubahan `specs/BRIEF.md`):** Beberapa properti pada model yang setia pada kode saat ini diketahui masih gagal karena residual/trade-off terbuka (`A3`/`D2` retry `DECISIONS 2026-12-01`, `CommitRequested` tanpa `based_on` residual P15b, `OtherWrite` non-locked `R12`, konfirmasi lock hidup P15a, `B-C5` Windows hard-kill di Model 3, dan `B-R3` push-window di Model 4).
-  - **(A — default sesuai `specs/BRIEF.md:56,66` & prompt F5 Bagian 2 #1):** **Jangan** melemahkan atau mengeluarkan invariant mana pun dari `allInvariants`. Model yang gagal invariant-nya karena residual terbuka tetap disimpan di `specs/quint/explore/` (tidak di-commit sebagai model CI yang hijau palsu) dan kegagalannya dicatat di `specs/FINDINGS.md` hingga bug/kebijakannya diputuskan user; sementara `specs/quint/*.qnt` hanya memuat model yang 100% invariant-nya lulus `quint verify`.
-  - **(B — alternatif, butuh persetujuan eksplisit user + entri `DECISIONS.md`):** Ubah secara sadar bunyi intent invariant CI untuk mencerminkan keputusan trade-off yang sudah disetujui (`DECISIONS 2026-12-01`, `P15a`/`P15b` `2026-12-03`, dan cakupan Unix untuk CI Linux `B-C5`) agar seluruh 5 model masuk CI `specs/quint/*.qnt` dan lulus `quint verify`, sambil menyimpan versi invariant lebih ketat sebagai properti terpisah (`strict_*`) atau di `explore/`.
-- **Q4 (Jadwal berkala):** Jalankan `.github/workflows/quint-nightly.yml` harian di GitHub Actions (`ubuntu-latest`, ~15–25 menit/malam), atau mingguan + `workflow_dispatch` di GitHub Actions dan harian di VPS?
+- **Q1 — Pinning TLC 1.8.0:** **Disetujui (A)** — salinan imutabel diunggah ke GitHub Release `tools-tlc-ee917f6` pada `brendatamaar/invoke-git`, diverifikasi SHA-256 (`tla2tools-1.8.0-ee917f6.jar`: `28db9aef…`; `CommunityModules-deps-202611060952.jar`: `a3b27c40…`).
+- **Q2 — Seam observasi `shell/trace-probe`:** **Disetujui** — Cargo feature opt-in `trace-probe` (`default = []`), `mpsc::Sender<ShellStep>` non-blocking, `emit(...) -> ()` tanpa logika bisnis (Rule 2), diverifikasi absen dari `cargo tree -p app -e features`.
+- **Q3 — Kebijakan invariant CI vs temuan terbuka:** **Disetujui (Hibrida)** — trade-off yang sudah diputuskan di `DECISIONS.md` (`A3`/`D2`, `P15a` konfirmasi lock, `P15b` batas `IndexLock`, Unix scope untuk CI Linux Model 3) tercermin pada `allInvariants` model CI dengan versi lebih ketat disimpan sebagai `strict_*`; sedangkan bug/celah nyata yang belum diputuskan (`B-C5` Windows, `B-R3` Model 4, atau temuan baru `quint verify`) **tidak pernah dilemahkan** — dicatat di `specs/FINDINGS.md` dan model yang gagal disimpan di `specs/quint/explore/`.
+- **Q4 — Jadwal berkala:** **Disetujui (satu perintah manual)** — `cargo xtask quint-check` (+ `trace-check` / `quint-verify`), tanpa cron dan tanpa workflow GitHub Actions baru; `.github/workflows/quint.yml` (`quint run` per push) tetap.
+
+---
+
+### §8. Kontrak Format Trace NDJSON (Acuan Bersama Model, Wrapper TLA+, & `crates/harness/src/trace.rs`)
+
+Setiap file trace adalah NDJSON (1 objek JSON per baris, selalu punya `"action": "<label>"`; baris 1 selalu `"init"`). Field observasi bersifat opsional dicek dengan `IF "<f>" \in DOMAIN line THEN ... ELSE TRUE` (bukan `\/`). Setiap wrapper `specs/quint/trace/<Model>Trace.tla` menggunakan `CASE ... [] OTHER -> FALSE` dan `POSTCONDITION` per-trace seperti `MiniTrace.tla`.
+
+1. **Model 1 (`specs/quint/refresh_vs_user.qnt` ↔ `specs/quint/trace/RefreshTrace.tla`):**
+   - Labels: `"init"`, `"userFileStage"`, `"userPatchStage"`, `"userCommit"`, `"userDiscardPatch"`, `"userDiscardPath"`, `"userUndo"`, `"userRunGitPlain"`, `"userCancelQueued"`, `"userRemoveStaleLock"`, `"userRefresh"`, `"watcherFire"`, `"shellReadIndex"`, `"shellReadLock"`, `"coreStateRead"`, `"shellReadFailed"`, `"coreReadFailed"`, `"shUndoSnap"`, `"coreUndoSnapshotTaken"`, `"shCheckLock"`, `"shCheckValues"`, `"shCheckRefs"`, `"shCheckStash"`, `"shRebaseCheck"`, `"shSequencerRecheck"`, `"shAcquire"`, `"shGitCheck"`, `"shGitRun"`, `"shVerify"`, `"shInstall"`, `"shWorktreeInstall"`, `"shLockRelease"`, `"coreOpFinished"`, `"shellRemoveLock"`, `"coreStaleLockRemoved"`, `"outsideWorktreeEdit"`, `"outsideLock"`, `"outsideRelease"`, `"outsideCrash"`, `"coreOther"`.
+   - Key fields: `head` (int), `indexVer` (int), `locked` (bool), `fresh` (`"Fresh"|"Pending"|"Failed"`), `queueLen` (int), `running` (bool), `retried` (bool), `lockRemoval` (`"Idle"|"Removing"`), `ok` (bool), `free` (bool), `outcome` (`"Succeeded"|"PreconditionChanged"|"Expected"|"Bug"|"Environment"|"Cancelled"`), `readId` (int), `snapHead` (int), `snapIndex` (int), `snapLocked` (bool), `takesUndo` (bool), `isSequencer` (bool).
+2. **Model 2 (`specs/quint/fetch_vs_local.qnt` ↔ `specs/quint/trace/FetchTrace.tla`):**
+   - Labels: `"init"`, `"remoteMoves"`, `"outsideFetch"`, `"userRequestFetch"`, `"shellFetchDone"`, `"userCommit"`, `"userRequestPush"`, `"shellPushDone"`, `"coreOpFinished"`, `"coreStateRead"`, `"coreOther"`.
+   - Key fields: `remote` (int), `tracking` (int), `snapTracking` (int), `local` (int), `force` (bool), `lease` (int, `-1` jika non-force/none), `accepted` (bool), `ok` (bool), `kind` (`"Fetch"|"Push"`).
+3. **Model 3 (`specs/quint/cancel.qnt` ↔ `specs/quint/trace/CancelTrace.tla`, slice per op yang dibatalkan):**
+   - Labels: `"init"`, `"userCancel"`, `"shellCancel"`, `"shellPoll"`, `"shellCheckCancel"`, `"shellOutcome"`, `"coreOpFinished"`, `"coreOther"`.
+   - Key fields: `killable` (bool), `hasUndo` (bool), `core` (`"CRunning"|"CCancelling"|"CEnded"`), `cancelCmd` (bool), `cancelFlag` (bool), `termSent` (bool), `landed` (bool), `outcome` (`"OSucceeded"|"OFailed"|"OCancelled"`), `undo` (`"UNone"|"UTaken"|"UKept"|"UPruned"`), `indexLock` (bool).
+4. **Model 4 (`specs/quint/rebase_flow.qnt` ↔ `specs/quint/trace/RebaseFlowTrace.tla`):**
+   - Labels: `"init"`, `"userEditPlan"`, `"userStartRebase"`, `"userAbort"`, `"userRebaseCancel"`, `"userContinue"`, `"userSkip"`, `"userResolve"`, `"userReplay"`, `"userForcePush"`, `"userCancelQueued"`, `"shellUndoSnapshot"`, `"coreUndoSnapshotTaken"`, `"shellCheck"`, `"shellRecheck"`, `"gitRun"`, `"coreOpFinished"`, `"shellRead"`, `"coreStateRead"`, `"coreReadFailed"`, `"watcherEvent"`, `"userRefresh"`, `"outsideContinue"`, `"outsideSkip"`, `"outsideResolve"`, `"outsideAbort"`, `"outsideRebaseDir"`, `"outsideRebaseDetach"`, `"outsideMerge"`, `"outsideOther"`, `"coreOther"`.
+   - Key fields: `diskPhase` (`"DClean"|"DRebasing"|"DMerging"|"DCherryPick"|"DRevert"`), `diskOrigin` (int), `diskStep` (int), `diskConflict` (bool), `diskPause` (`"PNone"|"PConflict"|"PEdit"|"PNoCommit"`), `appRebase` (`"RIdle"|"REditing"|"RQueued"|"RRunning"|"RReading"|"RPaused"|"RDone"|"RAborted"`), `intent` (`"IRun"|"IAbortAtPause"`), `queueLen` (int), `fresh` (`"Fresh"|"Pending"|"Failed"`), `ok` (bool), `readId` (int), `snapPhase` (str).
+5. **Model 5 (`specs/quint/notices_core.qnt` ↔ `specs/quint/trace/NoticesCoreTrace.tla`, plus `specs/quint/notices.qnt` untuk `quint run`/`quint verify`):**
+   - Labels: `"init"`, `"userRequest"`, `"userRefused"`, `"userCancel"`, `"userRemoveLock"`, `"userDismiss"`, `"opFinished"`, `"readFails"`, `"readLands"`, `"diskChanged"`, `"lockFlip"`, `"coreOther"`.
+   - Key fields: `kind` (`"Stage"|"Fetch"|"Push"|"Other"`), `noticeTag` (`"None"|"Refused"|"Ok"|"Failed"|"Collision"|"Cancelled"|"ReadFailed"|"PushRejected"`), `fresh` (`"Fresh"|"Pending"|"Failed"`), `queueLen` (int), `running` (bool), `cancelling` (bool), `accepted` (bool), `outcome` (`"Ok"|"Failed"|"Collision"|"Cancelled"|"Rejected"`), `retried` (bool), `retryActive` (bool), `snapLock` (bool), `diskLock` (bool).
 
 ---
 
