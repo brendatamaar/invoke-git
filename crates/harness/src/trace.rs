@@ -1757,6 +1757,7 @@ fn add_disk_phase_fields(line: &mut JsonLine, phase: &DiskPhase, origins: &mut I
     line.str("diskPhase", phase.tag());
     match phase {
         DiskPhase::Clean => {
+            *origins = Interner::default();
             line.bool("diskConflict", false).str("diskPause", "PNone");
         }
         DiskPhase::Rebasing {
