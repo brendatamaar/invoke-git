@@ -63,11 +63,13 @@ impl Control {
     /// by itself.
     pub(crate) fn cancel(&self) {
         if !self.defer_cancellation {
+            // Emit before storing the flag so the worker thread cannot observe
+            // `cancelled == true` and push `ShellOutcome` ahead of `CancelFlagSet`.
+            probe_emit!(crate::probe::ShellStep::CancelFlagSet);
             self.cancelled.store(true, Ordering::SeqCst);
-            probe_emit!(crate::probe::ShellStep::CancelFlagSet);
         } else if let Some(server) = lock(&self.askpass).as_ref() {
-            self.declined.store(true, Ordering::SeqCst);
             probe_emit!(crate::probe::ShellStep::CancelFlagSet);
+            self.declined.store(true, Ordering::SeqCst);
             server.shutdown();
         }
     }
