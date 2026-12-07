@@ -654,9 +654,18 @@ pub fn check_refs(paths: &RepoPaths, expected: &[RefValue]) -> Result<(), Failur
     if expected.is_empty() {
         return Ok(());
     }
-    let result = check_refs_inner(paths, expected);
+    let result = check_refs_silent(paths, expected);
     probe_emit!(crate::probe::ShellStep::CheckRefs { ok: result.is_ok() });
     result
+}
+
+/// Same ref comparison as [`check_refs`], without emitting a precondition
+/// probe (used by post-run `Job::pushed` / `Job::landed` queries).
+pub(crate) fn check_refs_silent(paths: &RepoPaths, expected: &[RefValue]) -> Result<(), Failure> {
+    if expected.is_empty() {
+        return Ok(());
+    }
+    check_refs_inner(paths, expected)
 }
 
 fn check_refs_inner(paths: &RepoPaths, expected: &[RefValue]) -> Result<(), Failure> {

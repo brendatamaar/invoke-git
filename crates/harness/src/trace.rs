@@ -371,9 +371,8 @@ impl TraceRecorder {
         }
         let needs_disk = drained.iter().any(step_may_observe_disk);
         let disk = needs_disk.then(|| observe_disk(repo, active.remote_dir.as_deref()));
-        let last_mut = drained.iter().rposition(step_may_observe_disk);
-        for (idx, step) in drained.into_iter().enumerate() {
-            let disk_after = if last_mut == Some(idx) {
+        for step in drained {
+            let disk_after = if step_may_observe_disk(&step) {
                 disk.clone()
             } else {
                 None
@@ -1022,10 +1021,8 @@ fn project_refresh(events: &[RawEvent]) -> Vec<String> {
                                 .int("queueLen", new.queue_len as i64)
                                 .bool("running", new.running_op.is_some());
                             if let Some((_, _, is_seq)) = cmds.started_op {
-                                l.bool("isSequencer", is_seq);
-                            }
-                            if cmds.snapshot_for_undo.is_some() {
-                                l.bool("takesUndo", true);
+                                l.bool("isSequencer", is_seq)
+                                    .bool("takesUndo", cmds.snapshot_for_undo.is_some());
                             }
                             out.push(l.finish());
                         } else {
@@ -1091,6 +1088,9 @@ fn project_refresh(events: &[RawEvent]) -> Vec<String> {
                         out.push(l.finish());
                     }
                     EventKind::ReadFailed(id) => {
+                        let mut sh = JsonLine::new("shellReadFailed");
+                        sh.int("readId", *id as i64);
+                        out.push(sh.finish());
                         let mut l = JsonLine::new("coreReadFailed");
                         l.int("readId", *id as i64)
                             .str("fresh", new.fresh)
@@ -1232,16 +1232,45 @@ fn project_refresh(events: &[RawEvent]) -> Vec<String> {
             RawEvent::Outside { kind, disk_after } => {
                 let h = heads.id(disk_after.head_key.clone());
                 let idx = indices.id(disk_after.index_bytes.clone());
-                let action = match kind {
-                    OutsideKind::LockAcquireForeign => "outsideLock",
-                    OutsideKind::LockReleaseForeign => "outsideRelease",
-                    _ => "outsideWorktreeEdit",
-                };
-                let mut l = JsonLine::new(action);
-                l.int("head", h)
-                    .int("indexVer", idx)
-                    .bool("locked", disk_after.locked);
-                out.push(l.finish());
+                match kind {
+                    OutsideKind::LockAcquireForeign => {
+                        let mut l = JsonLine::new("outsideLock");
+                        l.int("head", h)
+                            .int("indexVer", idx)
+                            .bool("locked", disk_after.locked);
+                        out.push(l.finish());
+                    }
+                    OutsideKind::LockReleaseForeign => {
+                        let mut l = JsonLine::new("outsideRelease");
+                        l.int("head", h)
+                            .int("indexVer", idx)
+                            .bool("locked", disk_after.locked);
+                        out.push(l.finish());
+                    }
+                    OutsideKind::WorktreeEdit => {
+                        let mut l = JsonLine::new("outsideWorktreeEdit");
+                        l.int("head", h)
+                            .int("indexVer", idx)
+                            .bool("locked", disk_after.locked);
+                        out.push(l.finish());
+                    }
+                    OutsideKind::RemoteMoves | OutsideKind::OutsideFetch => {
+                        // Remote / tracking-ref updates do not touch HEAD, index, or index.lock.
+                    }
+                    OutsideKind::OutsideCommit
+                    | OutsideKind::OutsideCheckout
+                    | OutsideKind::OutsideRefresh
+                    | OutsideKind::OutsideRebaseAbort
+                    | OutsideKind::OutsideRebaseOther
+                    | OutsideKind::OutsideOther => {
+                        out.push(JsonLine::new("outsideLock").finish());
+                        let mut l = JsonLine::new("outsideRelease");
+                        l.int("head", h)
+                            .int("indexVer", idx)
+                            .bool("locked", disk_after.locked);
+                        out.push(l.finish());
+                    }
+                }
             }
         }
     }
@@ -1254,7 +1283,7 @@ fn project_fetch(events: &[RawEvent]) -> Vec<String> {
     let mut out = Vec::new();
     let mut oids: Interner<String> = Interner::default();
     let mut last_local: Option<i64> = None;
-    let mut active_net_op: Option<WriteKind> = None;
+    let mut running_net: Option<(OpId, WriteKind)> = None;
 
     for raw in events {
         match raw {
@@ -1281,18 +1310,23 @@ fn project_fetch(events: &[RawEvent]) -> Vec<String> {
                 out.push(l.finish());
             }
             RawEvent::CoreStep {
-                event, old, new, ..
+                event,
+                old,
+                new,
+                cmds,
             } => {
                 let accepted = new.queue_len > old.queue_len
                     || (old.running_op != new.running_op && new.running_op.is_some());
+                if let Some((op, kind, _)) = cmds.started_op
+                    && matches!(kind, WriteKind::Fetch | WriteKind::Push)
+                {
+                    running_net = Some((op, kind));
+                }
                 match event {
                     EventKind::UserWrite {
                         kind: WriteKind::Fetch,
                         ..
                     } => {
-                        if accepted {
-                            active_net_op = Some(WriteKind::Fetch);
-                        }
                         let mut l = JsonLine::new("userRequestFetch");
                         l.bool("accepted", accepted);
                         out.push(l.finish());
@@ -1302,9 +1336,6 @@ fn project_fetch(events: &[RawEvent]) -> Vec<String> {
                         force_push,
                         push_lease,
                     } => {
-                        if accepted {
-                            active_net_op = Some(WriteKind::Push);
-                        }
                         let lease = push_lease.as_ref().map_or(-1, |o| oids.id(o.clone()));
                         let mut l = JsonLine::new("userRequestPush");
                         l.bool("force", *force_push)
@@ -1312,8 +1343,9 @@ fn project_fetch(events: &[RawEvent]) -> Vec<String> {
                             .bool("accepted", accepted);
                         out.push(l.finish());
                     }
-                    EventKind::OpFinished { outcome, .. } => {
-                        if let Some(kind) = active_net_op.take() {
+                    EventKind::OpFinished { op, outcome } => {
+                        if running_net.is_some_and(|(id, _)| id == *op) {
+                            let (_, kind) = running_net.take().unwrap();
                             let mut l = JsonLine::new("coreOpFinished");
                             l.str(
                                 "kind",
@@ -1344,12 +1376,12 @@ fn project_fetch(events: &[RawEvent]) -> Vec<String> {
             RawEvent::ShellStep {
                 step: ShellStep::GitExited { tag, success, .. },
                 disk_after: Some(disk),
-            } if *tag == RunTag::GitRunner => {
+            } => {
                 let local = disk.local_tip.as_ref().map(|o| oids.id(o.clone()));
                 let remote = disk.remote_tip.as_ref().map(|o| oids.id(o.clone()));
                 let tracking = disk.tracking_tip.as_ref().map(|o| oids.id(o.clone()));
-                match active_net_op {
-                    Some(WriteKind::Fetch) => {
+                match running_net.map(|(_, k)| k) {
+                    Some(WriteKind::Fetch) if *tag == RunTag::GitRunner => {
                         let mut l = JsonLine::new("shellFetchDone");
                         l.bool("ok", *success);
                         if let Some(t) = tracking {
@@ -1360,7 +1392,7 @@ fn project_fetch(events: &[RawEvent]) -> Vec<String> {
                         }
                         out.push(l.finish());
                     }
-                    Some(WriteKind::Push) => {
+                    Some(WriteKind::Push) if *tag == RunTag::GitRunner => {
                         let mut l = JsonLine::new("shellPushDone");
                         l.bool("ok", *success);
                         if let Some(r) = remote {
@@ -1442,7 +1474,9 @@ fn project_cancel_slices(events: &[RawEvent]) -> Vec<Vec<String>> {
             } => {
                 if let Some((op, _, _)) = cmds.started_op {
                     // Start a potential cancel slice when a RunGit starts.
-                    let has_undo = new.undo_pending_taken;
+                    // Note: when dispatch emits `[SnapshotForUndo, RunGit]` in one
+                    // step, `undo.pending` is `Recording` (not `Taken` yet).
+                    let has_undo = cmds.snapshot_for_undo.is_some() || new.undo_pending_taken;
                     let mut init = JsonLine::new("init");
                     init.bool("killable", new.running_killable)
                         .bool("hasUndo", has_undo)
@@ -1541,6 +1575,7 @@ fn project_rebase(events: &[RawEvent]) -> Vec<String> {
     let mut in_undo_snap = false;
     let mut in_rebase_op = false;
     let mut checked_current = false;
+    let mut rebase_queued: usize = 0;
 
     for raw in events {
         match raw {
@@ -1579,10 +1614,14 @@ fn project_rebase(events: &[RawEvent]) -> Vec<String> {
                         out.push(l.finish());
                     }
                     EventKind::RebaseCancel => {
+                        if new.queue_len < old.queue_len {
+                            rebase_queued =
+                                rebase_queued.saturating_sub(old.queue_len - new.queue_len);
+                        }
                         let mut l = JsonLine::new("userRebaseCancel");
                         l.str("appRebase", new.app_rebase)
                             .str("intent", new.rebase_intent)
-                            .int("queueLen", new.queue_len as i64);
+                            .int("queueLen", rebase_queued as i64);
                         out.push(l.finish());
                     }
                     EventKind::UserWrite { kind, .. } => {
@@ -1596,41 +1635,66 @@ fn project_rebase(events: &[RawEvent]) -> Vec<String> {
                             WriteKind::Push => "userForcePush",
                             _ => "coreOther",
                         };
+                        if action != "coreOther" && new.queue_len > old.queue_len {
+                            rebase_queued += new.queue_len - old.queue_len;
+                        }
                         let mut l = JsonLine::new(action);
                         l.str("appRebase", new.app_rebase)
                             .str("intent", new.rebase_intent)
-                            .int("queueLen", new.queue_len as i64)
                             .str("fresh", new.fresh);
+                        if action != "coreOther" {
+                            l.int("queueLen", rebase_queued as i64);
+                        }
                         out.push(l.finish());
                     }
                     EventKind::OpCancel(_) => {
-                        let action = if new.queue_len < old.queue_len {
+                        let action = if new.queue_len < old.queue_len && rebase_queued > 0 {
+                            rebase_queued =
+                                rebase_queued.saturating_sub(old.queue_len - new.queue_len);
                             "userCancelQueued"
                         } else {
                             "coreOther"
                         };
                         let mut l = JsonLine::new(action);
-                        l.str("appRebase", new.app_rebase)
-                            .int("queueLen", new.queue_len as i64);
+                        l.str("appRebase", new.app_rebase);
+                        if action == "userCancelQueued" {
+                            l.int("queueLen", rebase_queued as i64);
+                        }
                         out.push(l.finish());
                     }
                     EventKind::UndoSnapshotTaken(_) => {
-                        let mut l = JsonLine::new("coreUndoSnapshotTaken");
-                        l.str("appRebase", new.app_rebase);
-                        out.push(l.finish());
+                        if in_rebase_op {
+                            let mut l = JsonLine::new("coreUndoSnapshotTaken");
+                            l.str("appRebase", new.app_rebase);
+                            out.push(l.finish());
+                        } else {
+                            let mut l = JsonLine::new("coreOther");
+                            l.str("appRebase", new.app_rebase).str("fresh", new.fresh);
+                            out.push(l.finish());
+                        }
                     }
                     EventKind::OpFinished { outcome, .. } => {
-                        in_rebase_op = false;
-                        checked_current = false;
-                        let mut l = JsonLine::new("coreOpFinished");
-                        l.bool("ok", matches!(outcome, OpOutcome::Succeeded))
-                            .str("appRebase", new.app_rebase)
-                            .str("intent", new.rebase_intent)
-                            .str("fresh", new.fresh)
-                            .int("queueLen", new.queue_len as i64);
-                        out.push(l.finish());
+                        if in_rebase_op {
+                            in_rebase_op = false;
+                            checked_current = false;
+                            let mut l = JsonLine::new("coreOpFinished");
+                            l.bool("ok", matches!(outcome, OpOutcome::Succeeded))
+                                .str("appRebase", new.app_rebase)
+                                .str("intent", new.rebase_intent)
+                                .str("fresh", new.fresh)
+                                .int("queueLen", rebase_queued as i64);
+                            out.push(l.finish());
+                        } else {
+                            let mut l = JsonLine::new("coreOther");
+                            l.str("appRebase", new.app_rebase).str("fresh", new.fresh);
+                            out.push(l.finish());
+                        }
                     }
                     EventKind::StateRead(id) => {
+                        if new.queue_len < old.queue_len {
+                            rebase_queued =
+                                rebase_queued.saturating_sub(old.queue_len - new.queue_len);
+                        }
                         let mut l = JsonLine::new("coreStateRead");
                         l.int("readId", *id as i64)
                             .str("snapPhase", new.snap_phase)
@@ -1671,9 +1735,11 @@ fn project_rebase(events: &[RawEvent]) -> Vec<String> {
                 }
                 ShellStep::UndoSnapDone { ok } => {
                     in_undo_snap = false;
-                    let mut l = JsonLine::new("shellUndoSnapshot");
-                    l.bool("ok", *ok);
-                    out.push(l.finish());
+                    if in_rebase_op {
+                        let mut l = JsonLine::new("shellUndoSnapshot");
+                        l.bool("ok", *ok);
+                        out.push(l.finish());
+                    }
                 }
                 _ if in_undo_snap || !in_rebase_op => {}
                 ShellStep::CheckLock { free: false }
@@ -1709,16 +1775,27 @@ fn project_rebase(events: &[RawEvent]) -> Vec<String> {
                 }
                 _ => {}
             },
-            RawEvent::Outside { kind, disk_after } => {
-                let action = match kind {
-                    OutsideKind::OutsideRebaseAbort => "outsideAbort",
-                    OutsideKind::OutsideRebaseOther => "outsideRebaseDir",
-                    _ => "outsideOther",
-                };
-                let mut l = JsonLine::new(action);
-                add_disk_phase_fields(&mut l, &disk_after.phase, &mut origins);
-                out.push(l.finish());
-            }
+            RawEvent::Outside { kind, disk_after } => match kind {
+                OutsideKind::OutsideRebaseAbort => {
+                    let mut l = JsonLine::new("outsideAbort");
+                    add_disk_phase_fields(&mut l, &disk_after.phase, &mut origins);
+                    out.push(l.finish());
+                }
+                OutsideKind::OutsideRebaseOther => {
+                    // `before_next_shell` in `r05b` aborts the old rebase and starts
+                    // a new rebase on another branch atomically from the driver's
+                    // point of view: emit `outsideAbort` then `outsideRebaseDir`.
+                    out.push(JsonLine::new("outsideAbort").finish());
+                    let mut l = JsonLine::new("outsideRebaseDir");
+                    add_disk_phase_fields(&mut l, &disk_after.phase, &mut origins);
+                    out.push(l.finish());
+                }
+                _ => {
+                    let mut l = JsonLine::new("outsideOther");
+                    add_disk_phase_fields(&mut l, &disk_after.phase, &mut origins);
+                    out.push(l.finish());
+                }
+            },
         }
     }
     out
@@ -1736,7 +1813,7 @@ fn add_disk_phase_fields(line: &mut JsonLine, phase: &DiskPhase, origins: &mut I
             conflict,
             pause,
         } => {
-            line.int("diskOrigin", origins.id(origin_key.clone()))
+            line.int("diskOrigin", origins.id(origin_key.clone()) + 1)
                 .int("diskStep", *step as i64)
                 .bool("diskConflict", *conflict)
                 .str("diskPause", pause);

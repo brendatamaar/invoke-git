@@ -936,14 +936,16 @@ impl UndoRunner {
         if let Err(failure) = locate(&self.paths.workdir, path) {
             return OpOutcome::Failed(failure);
         }
-        if let Err(failure) = install_file(
+        let result = install_file(
             temporary.as_deref(),
             &full,
             scratch,
             path,
             after.as_ref(),
             hash,
-        ) {
+        );
+        probe_emit!(crate::probe::ShellStep::WorktreeInstall { ok: result.is_ok() });
+        if let Err(failure) = result {
             return OpOutcome::Failed(failure);
         }
         if temporary.is_none() {

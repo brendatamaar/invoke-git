@@ -782,7 +782,7 @@ impl Job {
             name: to.tracking_ref(),
             oid: Some(oid.clone()),
         };
-        precondition::check_refs(&self.paths, &[tracking]).is_ok()
+        precondition::check_refs_silent(&self.paths, &[tracking]).is_ok()
     }
 
     /// Whether a run that was stopped had already published its write. When
@@ -803,7 +803,7 @@ impl Job {
             GitArgs::CreateBranch { .. }
             | GitArgs::CreateTag { .. }
             | GitArgs::DeleteTag { .. } => {
-                precondition::check_refs(&self.paths, &self.args.expected_refs()).is_err()
+                precondition::check_refs_silent(&self.paths, &self.args.expected_refs()).is_err()
             }
             // No undo point, or nothing local that tells.
             _ => false,
