@@ -5,7 +5,7 @@
 #           Layout::passing, Layout::lane_targets)
 #   through ./REF.bend (check_layout, ref_case, pre_code) and the wire codec
 #   ./WIRE.bend (tests/conformance.rs encoder).
-# sync: 42e06c7
+# sync: 49f3492
 #
 # PRD Law 14: "Graph rendering places every commit exactly once, and every
 # edge points from child to parent." Stated here without reference to the

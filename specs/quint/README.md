@@ -11,6 +11,7 @@ Read `specs/BRIEF.md` first. A **model** is a Quint spec of policies and interle
   - `notices_core.qnt` (Model 5 core) — notice & retry queue rules (`R14`, `R23`–`R26`) at the `core::step` boundary.
   - `notices.qnt` (Model 5 full) — core + `crates/app` banner & hover lifecycle (P20 `C1`–`C4`; UI trace validation on Windows).
 - **Trace validation wrappers (`specs/quint/trace/`):** 1:1 TLA+ wrappers (`RefreshTrace`, `FetchTrace`, `CancelTrace`, `RebaseFlowTrace`, `NoticesCoreTrace` `.tla` + `.cfg`) mapping each NDJSON trace label to exactly one model action (`OTHER -> FALSE`). `RefreshTrace.tla` uses a bisimulation-preserving `VIEW TraceView` (dropping ghost/invariant-only fields, derived `vers`/`heads`, `step`-only bounds, and `quiescent`-only `watch`) so multi-hundred-step traces finish in seconds; `CancelTrace.tla` allows a bounded unobserved-git closure (`gitStep`/`gitFails`/`gitDies`) between observed core/shell steps.
+- **Model-to-code replay (`specs/quint/replay/`):** 5 witness modules (`*_witnesses.qnt`, importing the models unchanged with parity-checked `act` tables) and 20 regression ITF traces (`traces/<model>/<case>.itf.json`) extracted by `cargo xtask replay-extract` and replayed on real `core` + `shell` by `cargo test -p harness --test model_replay` on every push.
 - **Exploratory models (`specs/quint/explore/`):**
   - `explore/rebase_flow.qnt` (Model 4, post-P17) — trace-validated by `cargo xtask trace-check`, kept outside CI `quint run` / `quint verify` because `B-R3` (`law10NoPushWhileRebasing`) remains open (`specs/FINDINGS.md`, `docs/DECISIONS.md` 2026-12-07 Q3).
   - `explore/{a-queue,b-phases,c-notices,f5-trace-spike}/` — F1 exploratory models and the F5 Bagian 1 mechanism spike.
@@ -37,6 +38,11 @@ cargo xtask quint-verify --model cancel
 # Random simulation (exact .github/workflows/quint.yml check):
 quint typecheck <file>.qnt
 quint run --invariant allInvariants --max-samples 10000 --max-steps 30 <file>.qnt
+
+# F6 model-to-code replay: re-extract 20 regression traces or sample fresh traces
+cargo xtask replay-extract
+cargo xtask replay-fresh --samples 10
+cargo test -p harness --test model_replay
 ```
 
 Calibrated `cargo xtask quint-verify` bounds (`xtask/src/quint.rs`): `refresh_vs_user` 2 steps, `fetch_vs_local` 10 steps, `cancel` 10 steps, `notices_core` 6 steps, `notices` 6 steps.

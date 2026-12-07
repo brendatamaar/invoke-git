@@ -9,7 +9,7 @@
 //   crates/shell/src/git.rs: GitArgs::Fetch / GitArgs::Push invocation
 //     (`--force-with-lease=<ref>:<expected>` for a lease);
 //   crates/shell/src/runner.rs: Job::execute / run_one_on (the git run).
-// sync: b90712b
+// sync: 49f3492
 //
 // Model 2 of docs/spec/verification.md: background fetch vs local writes and
 // force push (PRD law 10: "Force push only ever runs with --force-with-lease

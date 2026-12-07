@@ -25,7 +25,7 @@
 //   crates/shell/src/rebase.rs: check (sequencer arm only), is_sequencer
 //   crates/app/src/session.rs: exec_all (the undo snapshot gates the write;
 //     a failed snapshot skips it and reports OpFinished(PreconditionChanged))
-// sync: b90712b
+// sync: 49f3492
 //
 // Model 1 of docs/spec/verification.md: refresh vs user action, written
 // from main e5a0795 (after P15a, P15b, P17, P21) for F5 Bagian 2

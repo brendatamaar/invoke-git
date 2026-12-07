@@ -4,7 +4,7 @@
 # a copy of ../diff/WIRE.bend's).
 #
 # covers: see ./LAWS.bend
-# sync: ed39e53
+# sync: 49f3492
 import Base
 import ./LAWS.bend as Laws
 import ./REF.bend as R

@@ -17,7 +17,7 @@
 //     Job::run_one_on (sequencer-only second precondition::check, then run_child);
 //   crates/shell/src/rebase.rs: check, is_sequencer;
 //   crates/shell/src/read.rs: read_markers, rebase_origin.
-// sync: b90712b (trace-validated against code; kept in specs/quint/explore/ per Q3: B-R3 law10NoPushWhileRebasing
+// sync: 49f3492 (trace-validated against code; kept in specs/quint/explore/ per Q3: B-R3 law10NoPushWhileRebasing
 //       remains an open check-then-spawn gap for non-IndexLock Push; never weakened)
 //
 // Model 4 (F5, updated from explore/b-phases/rebase_flow.qnt against main e5a0795 / P17).

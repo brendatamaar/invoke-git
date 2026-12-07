@@ -3,7 +3,7 @@
 # covers: crates/graph/tests/conformance.rs (encoder: frame, case, commit,
 #           row, edge and lane-target layout), crates/graph/tests/common/bend.rs
 #           (leb128)
-# sync: 42e06c7
+# sync: 49f3492
 #
 # Two layers, both proved round-trip in PROOF.bend (`wire_round_trip`):
 # - bytes <-> tokens: every token is an unsigned LEB128 number (low 7-bit

@@ -7,7 +7,7 @@
 # covers: crates/harness/src/record.rs (the decisions it records) and
 #   crates/harness/tests/decision_conformance.rs (law_15_*), through
 #   ./REF.bend, ./WIRE.bend and ../diff/RUN.bend (law7.go, imported)
-# sync: ed39e53
+# sync: 49f3492
 #
 # Only this file does IO. The verdicts below compare the app's decision
 # with the reference's; they decide nothing on their own.
