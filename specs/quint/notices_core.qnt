@@ -116,7 +116,7 @@ module notices_core {
         or c.snapLock or c.removingLock)
       Set(0)
     else
-      c.queue.indices().union(Set(c.queue.length()))
+      c.queue.foldl((Set(0), 1), (acc, _) => (acc._1.union(Set(acc._2)), acc._2 + 1))._1
 
   // ---------------------------------------------------------------- init
 
