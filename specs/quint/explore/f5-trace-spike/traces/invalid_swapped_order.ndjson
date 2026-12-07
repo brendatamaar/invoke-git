@@ -1,0 +1,4 @@
+{"action":"init","phase":"Idle"}
+{"action":"request","phase":"Queued"}
+{"action":"exec","phase":"Done"}
+{"action":"check","phase":"Checked"}

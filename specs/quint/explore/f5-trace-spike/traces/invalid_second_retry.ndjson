@@ -1,0 +1,10 @@
+{"action":"init","phase":"Idle"}
+{"action":"request","phase":"Queued"}
+{"action":"check","phase":"Checked"}
+{"action":"exec","phase":"Collided"}
+{"action":"retry","phase":"Queued"}
+{"action":"check","phase":"Checked"}
+{"action":"exec","phase":"Collided"}
+{"action":"retry","phase":"Queued"}
+{"action":"check","phase":"Checked"}
+{"action":"exec","phase":"Done"}

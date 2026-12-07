@@ -1,0 +1,5 @@
+{"action":"init","phase":"Idle"}
+{"action":"request","phase":"Queued"}
+{"action":"check","phase":"Checked"}
+{"action":"forceUnlock","phase":"Checked"}
+{"action":"exec","phase":"Done"}
