@@ -12,7 +12,7 @@ The app is Rust. Five layers check it; Quint and Bend never run the app, and the
 
 **Function-level conformance test.** A Rust function and its Bend reference get the same inputs and must give the same output. It checks that the shipped code is the function that was proved; it does not check sequences, IO, or git.
 
-**Sequence-level conformance test (`crates/harness`).** Generated sequences of user and outside actions run on the real core and shell. Repo contents (index, worktree, refs, objects) are compared with a plain-git twin, the oracle; the app's decisions (`R01`–`R06`, `R10`, and Law 15 partial staging) are compared with the Bend reference (`specs/bend/decisions/`, Linux only); the abstract trace is checked against the Quint models (target, F5). It does not cover the UI, forge APIs, or git's own internals.
+**Sequence-level conformance test (`crates/harness`).** Generated sequences of user and outside actions run on the real core and shell. Repo contents (index, worktree, refs, objects) are compared with a plain-git twin, the oracle; the app's decisions (`R01`–`R06`, `R10`, and Law 15 partial staging) are compared with the Bend reference (`specs/bend/decisions/`, Linux only); the abstract trace is checked against the Quint models through `quint compile --target tlaplus` + TLC `v1.8.0` (`cargo xtask trace-check`, F5). It does not cover the UI, forge APIs, or git's own internals.
 
 **Integration test.** Specific scenarios in a real environment: git, the filesystem, the watcher, outside processes, cancel at chosen points, and mock servers (local bare remotes, forge HTTP). It checks what the other layers cannot reach, one scenario at a time.
 
@@ -60,7 +60,7 @@ Each of the PRD's 15 laws has exactly one owning test (or a `Pending` placeholde
 
 ## Reference per law
 
-What each law is checked against (`specs/BRIEF.md`, "Acuan"): a Bend reference for data functions and decisions, the git oracle (twin) for concrete repo contents, and the Quint models through trace validation for ordering and policy. "Now" is the state after F4 (`specs/bend/{diff,graph,decisions}/` proven and wired into CI); "target" is reached in the phase named.
+What each law is checked against (`specs/BRIEF.md`, "Acuan"): a Bend reference for data functions and decisions, the git oracle (twin) for concrete repo contents, and the Quint models through trace validation for ordering and policy. "Now" is the state after F5 (`specs/bend/{diff,graph,decisions}/` proven and wired into CI; Quint Models 1–5 updated, `quint verify` bounded-checked, and sequence-level abstract traces validated via TLC); "target" is reached in the phase named.
 
 | Law | Now | Target |
 | --- | --- | --- |
@@ -73,10 +73,10 @@ What each law is checked against (`specs/BRIEF.md`, "Acuan"): a Bend reference f
 | Law 7 | Diff side: Bend proof (`specs/bend/diff/PROOF.bend`: `law7_patch_result_sound`) + function-level conformance (`crates/diff/tests/conformance.rs::law_7_discard_patch_matches_the_bend_reference`, literal Law 7 `UnexpressibleSelection` parity R31); shell side: real git (`crates/shell/tests/discard.rs`) + twin + Bend discard guard (`R01e`); `patch.rs` unit proptests kept for fast cross-platform coverage | Reached (F3/F4) |
 | Law 8 | twin git oracle (contents, byte+mtime undo restore and entry flags) + Bend proof and decision reference (`specs/bend/decisions/`: `R02` `index_id`, `R03a/b/c` `undo_plan`/`undo_replay`/`entry_ok`, `R04a/b` `shell_report`/`finish_undo`); hand-written undo decision model removed from `crates/harness/src/world.rs` in F4 | Reached (F4) |
 | Law 9 | twin git oracle (contents) + Bend proof and decision reference (`specs/bend/decisions/`: `R01e` `refs_ok`, `R03a` `undo_restores_recorded`, `R05a/b` `plan_control`/`rebase_check`) | Reached (F4) |
-| Law 10 | unit test on push argument building (`crates/shell/src/git.rs`) + integration test with local bare remote + Bend proof and decision reference (`specs/bend/decisions/`: `R06a/b/c` `request_push`/`dispatch_push`/`push_argv`); Model 2 simulated | Bend reached (F4); Model 2 (`R07`, aligned to PRD) through trace validation (F5) |
-| Law 11 | fresh read from disk compared with the app's `RepoState` after every step | Same (remains a PRD law, verified in Quint as an interleaving property `R08`), plus Model 1 / `rebase_flow` through trace validation (F5) and model-to-code replay (F6) |
-| Law 12 | integration test + Bend proof and decision reference (`specs/bend/decisions/`: `R01a–e` `execute_prechecks`, `R02` `index_id`) + Model 1 simulated | Bend reached (F4); Quint interleaving (`R09`, `R12`, `R13`) through trace validation (F5) and replay of rare interleavings (F6) |
-| Law 13 | integration test (`crates/shell/tests/runner.rs`) + Bend proof and decision reference (`specs/bend/decisions/`: `R10` `may_kill`/`cancel`, `R04a/b` `shell_report`/`finish_undo`) + Model 3 simulated | Bend reached (F4); Model 3 (`cancel_updated`, `R11`: lost-race completion reports `Succeeded`) through trace validation (F5) and replay (F6) |
+| Law 10 | unit test on push argument building (`crates/shell/src/git.rs`) + integration test with local bare remote + Bend proof and decision reference (`specs/bend/decisions/`: `R06a/b/c` `request_push`/`dispatch_push`/`push_argv`) + Model 2 (`fetch_vs_local`, `R07`, aligned to PRD) simulated, verified (10 steps) and trace-validated (F5) | Reached (F5) |
+| Law 11 | fresh read from disk compared with the app's `RepoState` after every step + Model 1 (`refresh_vs_user`), `explore/rebase_flow`, and Model 5 (`notices_core`) trace-validated (`R08`, F5) | Trace validation reached (F5); model-to-code replay (F6) |
+| Law 12 | integration test + Bend proof and decision reference (`specs/bend/decisions/`: `R01a–e` `execute_prechecks`, `R02` `index_id`) + Model 1 (`refresh_vs_user`, `R09`, `R12`, `R13`) simulated, verified (2 steps) and trace-validated (F5) | Trace validation reached (F5); replay of rare interleavings (F6) |
+| Law 13 | integration test (`crates/shell/tests/runner.rs`) + Bend proof and decision reference (`specs/bend/decisions/`: `R10` `may_kill`/`cancel`, `R04a/b` `shell_report`/`finish_undo`) + Model 3 (`cancel`, `R11`: lost-race completion reports `Succeeded`) simulated, verified (10 steps) and trace-validated (F5) | Trace validation reached (F5); replay of rare interleavings (F6) |
 | Law 14 | Bend proof (`specs/bend/graph/PROOF.bend`: `check_layout_is_sound`, `reference_is_accepted`, `wire_round_trip`) + function-level conformance (`crates/graph/tests/conformance.rs::law_14_every_commit_placed_once_edges_point_down_per_bend`, with column & colour canaries, distinct-colour coverage, and Rust frame read-back); direct proptest removed in F3 | Reached (F3) |
 | Law 15 | Sequence-level conformance owner (`crates/harness/tests/decision_conformance.rs::law_15_partial_staging_changes_only_selected_lines`, judged by `specs/bend/diff/REF.bend` `expected` via `specs/bend/decisions/RUN.bend` + twin git) + function-level conformance (`crates/diff/tests/conformance.rs::law_15_stage_and_unstage_patches_match_the_bend_reference`, `also`) | Reached (F4) |
 
@@ -93,19 +93,17 @@ What each law is checked against (`specs/BRIEF.md`, "Acuan"): a Bend reference f
 
 ## Bend ↔ Quint map
 
-A Quint action that relies on a decision proved in Bend is listed here, so the two never model the same thing. Proofs landed in F4 (`specs/bend/decisions/PROOF.bend`); trace validation lands in F5.
+A Quint action that relies on a decision proved in Bend is listed here, so the two never model the same thing. Proofs landed in F4 (`specs/bend/decisions/PROOF.bend`); trace validation landed in F5 (`cargo xtask trace-check`).
 
 | Quint action | Model | Bend decision function it relies on | Status |
 | --- | --- | --- | --- |
-| `shellRun` (`passes`) | `specs/quint/refresh_vs_user.qnt` (Model 1) | `lock_free`, `values` (`R01a/b`), `index_id` (`R02`) | proved (F4); trace validation in F5 |
-| `shCheckLock`, `shCheckValues`, `shAcquire` | `specs/quint/explore/a-queue/queue_guard.qnt` | `lock_free` (`R01a`), `values` (`R01b`), `acquire` (`R01c`), `index_id` (`R02`) | proved (F4); trace validation in F5 |
-| `coreOpFinished` (retry) | `queue_guard.qnt` | `execute_prechecks` (`R01`): second attempt still passes prechecks; retry itself is policy `R14` | proved (F4); trace validation in F5 |
-| `shellCheck`, `shellRecheck` | `specs/quint/explore/b-phases/rebase_flow.qnt` | `lock_free`/`values` (`R01a/b`), `rebase_check` (`R05b`) | proved (F4); trace validation in F5 |
-| `userControl` | `rebase_flow.qnt` | `plan_control` (`R05a`: `check_operation` + gates) | proved (F4); trace validation in F5 |
-| `userForcePush` | `specs/quint/fetch_vs_local.qnt` (Model 2), `rebase_flow.qnt` | `request_push` (`R06a`), `dispatch_push` (`R06b`), `push_argv` (`R06c`) | proved (F4); trace validation in F5 |
-| `cancel` | `specs/quint/cancel.qnt` (Model 3) | `may_kill`, `cancel` (`R10`) | proved (F4); trace validation in F5 |
-| `userCancel`, `shellCheckCancel` | `specs/quint/explore/b-phases/cancel_updated.qnt` | `may_kill`, `cancel` (`R10`) | proved (F4); trace validation in F5 |
-| `gitDies`/`ended` (undo `UPruned`/`UKept`) | `cancel_updated.qnt` | `shell_report` (`R04a`) + `finish_undo` (`R04b`) | proved (F4); trace validation in F5 |
+| `shCheckLock`, `shCheckValues`, `shAcquire`, `shVerify`, `shInstall` | `specs/quint/refresh_vs_user.qnt` (Model 1) | `lock_free` (`R01a`), `values` (`R01b`), `acquire` (`R01c`), `index_id` (`R02`) | active (F4 + F5) |
+| `coreOpFinished` (retry) | `specs/quint/refresh_vs_user.qnt` (Model 1), `specs/quint/notices_core.qnt` (Model 5) | `execute_prechecks` (`R01`): second attempt still passes prechecks; retry ceiling itself is policy `R14` | active (F4 + F5) |
+| `shellCheck`, `shellRecheck` | `specs/quint/explore/rebase_flow.qnt` (Model 4) | `lock_free`/`values` (`R01a/b`), `rebase_check` (`R05b`) | active (F4 + F5) |
+| `userContinue`, `userSkip`, `userAbort`, `userRebaseCancel` | `specs/quint/explore/rebase_flow.qnt` (Model 4) | `plan_control` (`R05a`: `check_operation` + gates) | active (F4 + F5) |
+| `userRequestPush` / `userForcePush` | `specs/quint/fetch_vs_local.qnt` (Model 2), `specs/quint/explore/rebase_flow.qnt` (Model 4) | `request_push` (`R06a`), `dispatch_push` (`R06b`), `push_argv` (`R06c`) | active (F4 + F5) |
+| `userCancel`, `shellCheckCancel` | `specs/quint/cancel.qnt` (Model 3) | `may_kill`, `cancel` (`R10`) | active (F4 + F5) |
+| `shellOutcome`, `coreOpFinished` (undo `UPruned`/`UKept`) | `specs/quint/cancel.qnt` (Model 3) | `shell_report` (`R04a`) + `finish_undo` (`R04b`) | active (F4 + F5) |
 | — (no Quint action) | sequence-level conformance undo step (`crates/harness`) | `undo_plan`, `undo_replay`, `entry_ok` (`R03a/b/c`), `index_id` (`R02`) | active (F4) |
 
 ## Change control
@@ -131,41 +129,55 @@ sync: <commit at which the model or reference was confirmed to match the code> |
 | `specs/bend/diff/` (F3) | `crates/diff/src/{lib,lines,hunks,apply,patch,model}.rs` (`diff_text`, `TextDiff::apply`, `hunks_with_context`, `build_patch`, `Eol`) | `42e06c7` |
 | `specs/bend/graph/` (F3) | `crates/graph/src/layout.rs` (`Layout::place`, `Layout::apply`) | `42e06c7` |
 | `specs/bend/decisions/` (F4) | `crates/core/src/{step,undo,undo_codec,conflict,ops}.rs`, `crates/shell/src/{precondition,undo,discard,runner,rebase,git}.rs` (`R01`–`R06`, `R10`, Law 15) | `ed39e53` |
-| `specs/quint/refresh_vs_user.qnt` (Model 1) | `crates/core/src/step.rs` (`step`: `Event::DiskChanged`, `Event::OpFinished`, write queue), `crates/core/src/state.rs` (`OpQueue`), `crates/shell/src/precondition.rs` (`check`, `acquire`), `crates/shell/src/read.rs` (`read_state`), `crates/shell/src/watch.rs` (`start`) | unconfirmed |
-| `specs/quint/fetch_vs_local.qnt` (Model 2) | `crates/core/src/ops.rs` (`Fetch`, `Lease`), `crates/shell/src/git.rs` (push argument building, `--force-with-lease`) | unconfirmed |
-| `specs/quint/cancel.qnt` (Model 3) | `crates/core/src/step.rs` (`cancel`, `Event::OpCancelRequested`), `crates/shell/src/runner.rs` (`cancel`) | unconfirmed |
+| `specs/quint/refresh_vs_user.qnt` (Model 1) | `crates/core/src/{step,state}.rs`, `crates/shell/src/{read,undo,precondition,runner,staging,discard,rebase}.rs`, `crates/app/src/session.rs` | `fd6949e` |
+| `specs/quint/fetch_vs_local.qnt` (Model 2) | `crates/core/src/{step,ops}.rs` (`request_push`, `Fetch`, `Lease`), `crates/shell/src/git.rs` (`--force-with-lease`), `crates/shell/src/runner.rs` | `fd6949e` |
+| `specs/quint/cancel.qnt` (Model 3) | `crates/core/src/{step,ops}.rs` (`cancel`, `may_kill`, `finish_undo`), `crates/shell/src/{runner,tree}.rs` (`Control::cancel`, `wait`, `landed`) | `fd6949e` |
+| `specs/quint/explore/rebase_flow.qnt` (Model 4, explore) | `crates/core/src/{step,conflict,state}.rs` (`RebaseState`, `Operation::Rebase.origin`, `RebaseCancelRequested`), `crates/shell/src/{rebase,runner,read}.rs` | `fd6949e` |
+| `specs/quint/notices_core.qnt` (Model 5 core) | `crates/core/src/{step,state}.rs` (`Notice`, `OpQueue::retry`, `lock_removal`, `ReadFailed` recovery) | `fd6949e` |
+| `specs/quint/notices.qnt` (Model 5 full) | `crates/core/src/{step,state}.rs` + `crates/app/src/{repo_view,sync}.rs` (P20 `C1`–`C4` banner & hover lifecycle) | unconfirmed (UI on Windows) |
 
-Bend coverage records are confirmed and maintained on every phase touching covered code. The three CI Quint models remain `unconfirmed` after F1 (which found code bugs and the Model 2 / PRD Law 10 mismatch `M2-1`) and are updated and confirmed in F5.
+Bend coverage records and the five trace-validated Quint models (`refresh_vs_user`, `fetch_vs_local`, `cancel`, `notices_core`, `explore/rebase_flow`) are confirmed at `fd6949e` in F5. `notices.qnt` passes `quint run` and `quint verify` and stays `unconfirmed` until its `crates/app` banner UI is verified on Windows.
 
 ## Quint models
 
-Quint models only the concurrent parts, before they are coded; each model stays under a few hundred lines. CI simulates each one against its invariants (`.github/workflows/quint.yml`).
+Quint models the concurrent policies and interleavings (`specs/CLASSIFICATION.md`). CI simulates every `specs/quint/*.qnt` model on push (`.github/workflows/quint.yml`, `quint run --max-samples 10000 --max-steps 30`), and the single manual Linux command `cargo xtask quint-check` runs both TLC trace validation (`cargo xtask trace-check`) and bounded exhaustive `quint verify` (`cargo xtask quint-verify`, Apalache `0.47.2`, OpenJDK 17). Approved `docs/DECISIONS.md` trade-offs are reflected in `allInvariants` while stricter properties remain named `strict_*`; unapproved bugs are never weakened (`docs/DECISIONS.md` 2026-12-07 Q3).
 
-**Model 1 — refresh vs user action** (`specs/quint/refresh_vs_user.qnt`)
+**Model 1 — refresh vs user action** (`specs/quint/refresh_vs_user.qnt`, wrapper `RefreshTrace.tla`)
 
-- Actors: the user (stage, commit), the file watcher, an outside git process, the shell's write queue
-- State: disk (index, refs, lock), the app's snapshot, queued commands with their expected values
-- Invariants: a write never applies when its expected value differs from disk; the app's snapshot equals disk whenever no event is in flight (laws 11, 12)
+- Actors: user (per-kind write requests, cancel queued, stale-lock removal, refresh), watcher, core (`step` + `dispatch`), shell (2-step read, undo snapshot, per-kind precondition/lock/git/verify/install/release steps), outside git & editor
+- Invariants (`allInvariants`): Law 12 (`noWriteUnderForeignLock` for `.git` writes), `neverClobbersLock`, `retryAtMostOnce`, `runningMatches`, Law 11 (`snapshotIsDisk`), P15b `collisionNeverClassedBug` (`FileStage`/`PatchStage`), `lockedWritesApplyOnExpectedState`, `progressIfQuietGated`
+- Verified: `quint run` 10,000 × 30, `quint verify` 2 steps, TLC trace validation (`trace-check`)
 
-**Model 2 — background fetch vs local writes** (`specs/quint/fetch_vs_local.qnt`)
+**Model 2 — fetch vs local writes** (`specs/quint/fetch_vs_local.qnt`, wrapper `FetchTrace.tla`)
 
-- Actors: a background fetch, the user committing and pushing
-- Invariants: fetch never moves a local branch; push always leases against the remote value the user reviewed (law 10)
+- Actors: user (local commits, fetch, plain/force push), remote updates, outside fetch, core, shell
+- Invariants (`allInvariants`): `fetchNeverMovesLocal`, Law 10 (`forcePushUsesSnapshotLease` on the last fetched value, aligned with PRD per `docs/DECISIONS.md` 2026-12-02)
+- Verified: `quint run` 10,000 × 30, `quint verify` 10 steps, TLC trace validation (`trace-check`)
 
-**Model 3 — cancel** (`specs/quint/cancel.qnt`)
+**Model 3 — cancel** (`specs/quint/cancel.qnt`, wrapper `CancelTrace.tla`)
 
-- Actors: a running write, a cancel at any step
-- Invariant: after cancel the repo is either unchanged or in git's own resumable state (law 13)
+- Actors: user cancel, core (`may_kill` / `R10`, `finish_undo` / `R04`), shell 3-step cancel (`CancelFlagSet`, `CancelPoll`, `CancelSignalled`, `landed()` / `R11`), git child
+- Invariants (`allInvariants`, Unix `init`): Law 13 (`law13NeverHalfWritten`), Law 8 (`law8ChangedKeepsUndo`), `nonKillableNotKilled`, `noLeftoverLock`, `nothingRunsAfterOutcome`
+- Verified: `quint run` 10,000 × 30, `quint verify` 10 steps, TLC trace validation (`trace-check`)
 
-The Rust code mirrors the models' actions by name, so a reviewer can line them up.
+**Model 4 — rebase & conflict flow** (`specs/quint/explore/rebase_flow.qnt`, wrapper `RebaseFlowTrace.tla`)
+
+- Actors: user (plan edit, start rebase, continue/skip/abort/cancel, resolve, cherry-pick/revert, force push), watcher, core (`RebaseState`, P17 `Operation::Rebase.origin`, `RebaseCancelRequested`, `RebasePause::NoCommit`), shell (`shellCheck` + sequencer `shellRecheck` + `gitRun`), outside git
+- Kept in `specs/quint/explore/` (not in CI `quint run` / `quint verify`) because `B-R3` (`law10NoPushWhileRebasing`) remains open (`specs/FINDINGS.md`); trace-validated by `cargo xtask trace-check`
+
+**Model 5 — notices & queue lifecycle** (`specs/quint/notices_core.qnt` + `specs/quint/notices.qnt`, wrapper `NoticesCoreTrace.tla`)
+
+- Actors: user requests, collisions & single retry (`R14`), stale-lock removal, read failures & recovery (P20 `C1`–`C4`), plus UI banners & hover in `notices.qnt`
+- Verified: `quint run` 10,000 × 30 and `quint verify` 6 steps on both; TLC trace validation on `notices_core`
 
 **Known gaps**
 
-- Model 1: `shellRun` checks the expected values and runs git as one step. The real shell checks first and spawns git after, so an outside write in that window is not caught by the check (`tasks/024.DONE.md`, question 5).
-- Model 1: the one-time retry of a whole-file stage or unstage after `PreconditionChanged` (`OpQueue::retry` in `crates/core/src/state.rs`, used in `crates/core/src/step.rs`; `docs/DECISIONS.md`, 2026-12-01) is not modelled.
-- Model 1: several-file stage and unstage as one write (`Event::FilesRequested`, `WriteRequest::Files`; `docs/DECISIONS.md`, 2026-12-01) is not modelled separately from a single stage.
-- Model 2: the sequence-level conformance test now generates `Push`, `Fetch`, and `RemoteAdvance` (since F4), but abstract Quint trace mirroring for `userCommit`, `fetch`, and `userForcePush` lands in F5 (together with aligning Model 2 to PRD Law 10 per `M2-1`).
-- `quint verify` is not wired in; CI runs `quint run` simulation only (`tasks/024.DONE.md`, question 3). It runs Apalache, a JVM program Quint downloads itself, so it needs an installed Java (OpenJDK 17, the version Apalache recommends); both the Java and the Apalache versions are pinned. Planned for F5.
+- **F5-1 (open, `specs/FINDINGS.md`):** `DiscardPatch` (`crates/shell/src/discard.rs:355`) holds no worktree lock; a concurrent editor edit between `CheckValues` and `git apply` is classified as `ErrorClass::Bug` rather than `PreconditionChanged` (`strict_discardCollisionNeverClassedBug` in Model 1).
+- **B-R3 (open, `specs/FINDINGS.md`):** Check-then-spawn window on `Push` allows an outside rebase to start between `shellCheck` and `gitRun` (`law10NoPushWhileRebasing` in `explore/rebase_flow.qnt`).
+- **B-C5 (open, Windows only):** Windows hard-kill (`ProcessTree::terminate`) leftover locks (`initWindows` in `cancel.qnt`) cannot be tested on headless Linux; tracked on the Windows verification checklist.
+- **Model 5 UI (`notices.qnt`):** `crates/app` banner & hover states (`RepoView`) are not trace-validated on headless Linux (`sync: unconfirmed`); `notices_core.qnt` validates the core half.
+- **Model 1 `quint verify` bound:** Exhaustive Apalache verification on `refresh_vs_user.qnt` (82 symbolic transitions) runs at `--max-steps 2` (~4 min) in `cargo xtask quint-verify`, complemented by 10,000 × 30 `quint run` simulation and multi-hundred-step TLC trace validation.
+- **Model 1 multi-file staging:** `Event::FilesRequested` (`WriteRequest::Files`) maps to `FileStage` rather than a separate kind.
 
 ## Sequence-level conformance test
 
@@ -197,9 +209,9 @@ The sequence-level conformance test (`crates/harness`) generates random sequence
 
 **Runtime budget:** 256 sequences of up to 40 steps on every CI run (32 on Windows). A longer run is started by hand when needed, e.g. `INVOKE_HARNESS_CASES=1000 cargo test -p harness --test model_based`; there is no scheduled job.
 
-**Now.** The twin is the oracle for repo contents (index tree + flags, worktree, refs, remote refs, objects). The Bend reference (`specs/bend/decisions/RUN.bend`) is the source of truth for one-step decisions (`R01`–`R06`, `R10`) and Law 15 partial staging; the hand-written undo decision model and its "the model cannot see" tolerances in `crates/harness/src/world.rs` were removed in F4. Laws 4, 5, 6, 8, 9, 11 and 15 are checked by sequence-level conformance and registered in `crates/harness/src/laws.rs`.
+**Now.** The twin is the oracle for repo contents (index tree + flags, worktree, refs, remote refs, objects). The Bend reference (`specs/bend/decisions/RUN.bend`) is the source of truth for one-step decisions (`R01`–`R06`, `R10`) and Law 15 partial staging; the hand-written undo decision model and its "the model cannot see" tolerances in `crates/harness/src/world.rs` were removed in F4. In F5, `crates/harness` also records abstract NDJSON traces (via the opt-in `crates/shell` `trace-probe` feature, verified absent from `crates/app` by `cargo xtask check`) and validates them against Quint Models 1–5 with `quint compile --target tlaplus` + TLC `v1.8.0` (`cargo xtask trace-check`). Laws 4, 5, 6, 8, 9, 11 and 15 are checked by sequence-level conformance and registered in `crates/harness/src/laws.rs`.
 
-**Target.** After F5, each sequence also writes an abstract trace that is checked against the Quint models. After F6, traces produced by the Quint model checker are replayed on the real code, to reach interleavings that random generation rarely hits.
+**Target.** After F6, traces produced by the Quint model checker are replayed on the real code, to reach interleavings that random generation rarely hits.
 
 **Known gaps** (`tasks/024.DONE.md`, updated in F4)
 
@@ -225,8 +237,8 @@ Tests run against generated repos for correctness and real repos for speed; Wind
 | --- | --- | --- | --- |
 | Build + full tests + benchmarks | Windows | Everything, including UI smoke tests | Every push |
 | Core tests | Linux, macOS | Diff, graph, core, shell, sequence-level conformance test | Every push |
-| Quint model checking | Linux | Models 1–3 | When a model or the shell changes |
-| Bend proofs + conformance | Linux | `bend PROOF.bend --verdict` (`diff`, `graph`, `decisions`), Rust against Bend references (`INVOKE_BEND=required` in Linux Core job for `diff`, `graph`, and `harness`) | Every push |
-| Trace validation + `quint verify` | Linux | Sequence-level traces against Models 1–3, exhaustive model checking | planned (F5) |
+| Quint model checking | Linux | `specs/quint/*.qnt` (Models 1–3, 5; `quint run --max-samples 10000 --max-steps 30`) | When a model or the shell changes |
+| Bend proofs + conformance | Linux | `bend PROOF.bend --verdict` (`diff`, `graph`, `decisions`), Rust against Bend references (`INVOKE_BEND=required` in Linux Core job for `diff`, `graph`, and `crates/harness`) | Every push |
+| Trace validation + `quint verify` | Linux (manual) | `cargo xtask quint-check` (`trace-check` via TLC `v1.8.0` `ee917f6` + `CommunityModules-deps` `202611060952` against Models 1–5, followed by sequential `quint verify` with Apalache `0.47.2` + OpenJDK 17 on all 5 CI models) | On demand (no cron / no extra GHA workflow, `docs/DECISIONS.md` 2026-12-07 Q4) |
 
 Bend runs on Linux only. A check that needs Bend fails (never skips silently) on Linux CI when Bend is missing, and skips with a clear message on Windows.

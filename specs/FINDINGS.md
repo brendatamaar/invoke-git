@@ -479,3 +479,25 @@ Because F1 ran on a headless Linux VPS, the following items require Windows veri
     5. `E7` classification made crisp (`invariant → Bend`, distinct-parents precondition).
     6. `E-P1` and `E-G7` labelled as structural sanity checks (11 of 13 Area E proofs are substantive).
 
+---
+
+## F5 Trace Validation Update (`phase/F5`, baseline `fd6949e`)
+
+Phase F5 updated Models 1–3 (`refresh_vs_user`, `fetch_vs_local`, `cancel`) to match the post-P15a–P21 codebase, promoted `notices_core` and `notices` to `specs/quint/`, added the post-P17 `specs/quint/explore/rebase_flow.qnt`, and validated abstract traces from `crates/harness` via `quint compile --target tlaplus` + TLC `v1.8.0` (`rev: ee917f6`) alongside bounded exhaustive `quint verify` (Apalache `0.47.2`).
+
+### New Finding (Open)
+
+#### F5-1. `DiscardPatch` classifies a concurrent worktree edit as `ErrorClass::Bug`
+- **Law / invariant:** `strict_discardCollisionNeverClassedBug` in `specs/quint/refresh_vs_user.qnt` (worktree-edit sibling of F1 `A5` / `R17`).
+- **Tool & status:** Quint `run` (`refresh_vs_user.qnt`): disproved on `strict_discardCollisionNeverClassedBug`.
+- **Counterexample (code terms):** `DiscardRunner::apply_outcome` (`crates/shell/src/discard.rs:245-360`) checks `index.lock`, the index id, and the target file bytes (`:296`), then runs `git apply --check` (`:339`) and `git apply` (`:350`) on the worktree with no lock held. If an editor modifies the file between `:296` and `:339`/`:350`, `git apply` rejects the patch and `discard.rs:355` classifies the failure as `ErrorClass::Bug` without re-checking the worktree file to map collisions to `ErrorClass::PreconditionChanged`.
+- **Rust:** `crates/shell/src/discard.rs:296`, `:339`, `:351-356`.
+- **User impact:** A concurrent editor save during a hunk/line discard surfaces an internal-bug notice instead of a precondition-changed notice.
+- **Status:** Open (out of scope for F5 per `docs/phases/F5-trace-validation.md`; kept as `strict_discardCollisionNeverClassedBug` while `collisionNeverClassedBug` covers the P15b staging boundary `FileStage`/`PatchStage` per `docs/DECISIONS.md` 2026-12-07 Q3).
+
+### Status of Earlier Open Quint Findings in F5
+
+- **B-R3 (`law10NoPushWhileRebasing`, check-then-spawn window on `Push`) — still open:** Re-confirmed on post-P17 `specs/quint/explore/rebase_flow.qnt`. While P17 resolved `B-R1` (`Operation::Rebase.origin`), `B-R2` (`RebaseCancelRequested` vs `AbortRequested`), and `R22` (`RebasePause::NoCommit` / `StagedChanges`), an outside process can still start a rebase between `KPush`'s `shellCheck` and `gitRun`, violating `law10NoPushWhileRebasing`. Additionally, an outside `git rebase --abort` between `shellRecheck` (`runner.rs:723`) and `gitRun` (`runner.rs:734`) reaches `controlMismatch` (`git` itself rejects on clean disk so `movedUntargeted` stays false). Per Q3 (`docs/DECISIONS.md` 2026-12-07), `rebase_flow.qnt` is kept in `specs/quint/explore/rebase_flow.qnt` (excluded from `.github/workflows/quint.yml` and `cargo xtask quint-verify`, while trace-validated by `cargo xtask trace-check`).
+- **B-C5 (Windows hard-kill leftover locks) — still open (Windows-only):** `specs/quint/cancel.qnt` holds `allInvariants` under Unix `init` (`quint run` 10,000 × 30, `quint verify` 10 steps); Windows `initWindows` remains a known gap pending Windows verification (`B-C5`).
+- **CI models `sync:` status:** `refresh_vs_user.qnt`, `fetch_vs_local.qnt`, `cancel.qnt`, `notices_core.qnt`, and `explore/rebase_flow.qnt` advanced to `sync: fd6949e` after trace validation; `notices.qnt` passes `quint run` (10,000 × 30) and `quint verify` (6 steps) and remains `sync: unconfirmed` until the UI banner layer (`crates/app`) is verified on Windows.
+
