@@ -35,7 +35,7 @@
 | F2 | Invariant vs policy classification | done | F1 | - |
 | F3 | Function-level conformance | done | F1, P19 | P13, P14, P15a, P15b, P16, P17, P18, P20 |
 | F4 | Decision invariants | done | F2, F3, P15a, P16, P17, P18 | - |
-| F5 | Trace validation | review | F4 | - |
+| F5 | Trace validation | done | F4 | - |
 | F6 | Model-to-code replay | todo | F5 | - |
 | P13 | Linked worktree relative gitdir pointer (bug) | done | F0 | P14, F1, F3, P15a, P15b, P16, P17, P18, P19, P20 |
 | P14 | git_discovery tests with Windows paths on Unix (bug) | done | F0 | P13, F1, F3, P15a, P15b, P16, P17, P18, P19, P20 |

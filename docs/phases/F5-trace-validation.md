@@ -1,5 +1,5 @@
 # F5 - Trace validation
-Status: review
+Status: done
 Depends on: F4
 Parallel-safe with: -
 
@@ -62,6 +62,7 @@ Trace abstrak dari conformance test level urutan dicek terhadap model Quint, seh
 - **Checklist verifikasi Windows (karena VPS Linux headless — `ui`/`app` tidak dibangun di sini):**
   - Pastikan `cargo xtask check` di Windows lulus (termasuk build `app`/`ui` dan guard `cargo tree -p app -e features` bebas `trace-probe`, serta `cargo xtask quint-check` mencetak `SKIPPED` yang jelas tanpa error).
   - Uji `B-C5` (leftover lock setelah `ProcessTree::terminate`) dan perilaku banner UI `notices.qnt` (`crates/app`) di aplikasi Windows native bila hendak memajukan `sync:` pada `specs/quint/notices.qnt`.
+- **Review silang akhir:** kedua kuota Claude (`claudeAgent` reset 19:20 WIB dan kuota pihak ketiga `antigravity` reset ~118 jam) terkena batas saat mendelegasikan review akhir atas `main..7481158` (`codex` tidak terautentikasi). Audit mandiri menyeluruh telah dijalankan oleh orchestrator (pemisahan commit Rust vs `specs/` 100%, nol crate baru, `crates/core` tidak berubah, 5/5 wrapper TLA+ `OTHER -> FALSE`, `RefreshTrace.tla` `VIEW TraceView` hanya memproyeksikan field ghost); selain itu, desain Bagian 1 telah direview silang penuh oleh Claude Opus 5.5 (`d2b165d`) dan pemodelan paralel Claude Opus 5.5 (`165665c`, `c592938`) secara independen mengonfirmasi temuan yang sama (`F5-1`, `B-R3`, `F5-3`).
 
 ---
 
