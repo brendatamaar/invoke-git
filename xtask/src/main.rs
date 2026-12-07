@@ -2,6 +2,7 @@ mod bench;
 mod fixtures;
 mod metadata;
 mod package;
+mod quint;
 
 use std::env;
 use std::ffi::OsString;
@@ -23,9 +24,19 @@ fn main() -> ExitCode {
         [command] if command == "bench-check" => bench::bench_check(false),
         // Also the benchmarks of the `ui` crate (GPUI is built: Windows).
         [command, flag] if command == "bench-check" && flag == "--ui" => bench::bench_check(true),
+        // F5: trace validation + bounded exhaustive Quint verification.
+        [command] if command == "quint-check" => quint::quint_check(),
+        [command] if command == "trace-check" => quint::trace_check(None),
+        [command, flag, model] if command == "trace-check" && flag == "--model" => {
+            quint::trace_check(model.to_str())
+        }
+        [command] if command == "quint-verify" => quint::quint_verify(None),
+        [command, flag, model] if command == "quint-verify" && flag == "--model" => {
+            quint::quint_verify(model.to_str())
+        }
         _ => {
             eprintln!(
-                "Usage: cargo xtask check [--core] | cargo xtask fixtures | cargo xtask package-windows | cargo xtask bench-check [--ui]"
+                "Usage: cargo xtask check [--core] | cargo xtask fixtures | cargo xtask package-windows | cargo xtask bench-check [--ui] | cargo xtask quint-check | cargo xtask trace-check [--model <name>] | cargo xtask quint-verify [--model <name>]"
             );
             return ExitCode::FAILURE;
         }
@@ -116,6 +127,7 @@ fn check(core_only: bool) -> Result<(), String> {
             .args(["--all-targets", "--", "-D", "warnings"]),
     )?;
     run("cargo test", cargo().arg("test").args(&workspace))?;
+    quint::check_app_no_trace_probe(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
 
     if cfg!(windows) && !core_only {
         let mut ui_check = cargo();
