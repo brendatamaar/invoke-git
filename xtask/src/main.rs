@@ -1,8 +1,10 @@
 mod bench;
 mod fixtures;
+mod json;
 mod metadata;
 mod package;
 mod quint;
+mod replay;
 
 use std::env;
 use std::ffi::OsString;
@@ -34,9 +36,13 @@ fn main() -> ExitCode {
         [command, flag, model] if command == "quint-verify" && flag == "--model" => {
             quint::quint_verify(model.to_str())
         }
+        // F6: regression traces from the Quint models, and fresh random traces
+        // replayed on the real code (manual, Linux).
+        [command, rest @ ..] if command == "replay-extract" => replay::extract_cli(rest),
+        [command, rest @ ..] if command == "replay-fresh" => replay::fresh_cli(rest),
         _ => {
             eprintln!(
-                "Usage: cargo xtask check [--core] | cargo xtask fixtures | cargo xtask package-windows | cargo xtask bench-check [--ui] | cargo xtask quint-check | cargo xtask trace-check [--model <name>] | cargo xtask quint-verify [--model <name>]"
+                "Usage: cargo xtask check [--core] | cargo xtask fixtures | cargo xtask package-windows | cargo xtask bench-check [--ui] | cargo xtask quint-check | cargo xtask trace-check [--model <name>] | cargo xtask quint-verify [--model <name>] | cargo xtask replay-extract [--model <name>] [--case <id>] | cargo xtask replay-fresh [--model <name>] [--samples <N>]"
             );
             return ExitCode::FAILURE;
         }

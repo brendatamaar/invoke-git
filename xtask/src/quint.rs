@@ -331,7 +331,7 @@ fn select_trace_targets(only_model: Option<&str>) -> Result<Vec<TraceTarget>, St
     }
 }
 
-fn check_linux_or_skip(name: &str) -> Result<bool, String> {
+pub(crate) fn check_linux_or_skip(name: &str) -> Result<bool, String> {
     if cfg!(target_os = "linux") {
         return Ok(true);
     }
@@ -348,7 +348,7 @@ fn check_linux_or_skip(name: &str) -> Result<bool, String> {
     }
 }
 
-fn repo_root() -> PathBuf {
+pub(crate) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .canonicalize()
@@ -430,7 +430,7 @@ fn resolve_tools(need_tlc: bool) -> Result<Tools, String> {
     })
 }
 
-fn find_quint(home: &Path) -> Result<(PathBuf, OsString), String> {
+pub(crate) fn find_quint(home: &Path) -> Result<(PathBuf, OsString), String> {
     let current_path = env::var_os("PATH").unwrap_or_default();
     let extra_bin = home.join(".local/node22/bin");
     let mut dirs: Vec<PathBuf> = env::split_paths(&current_path).collect();
@@ -449,7 +449,7 @@ fn find_quint(home: &Path) -> Result<(PathBuf, OsString), String> {
     ))
 }
 
-fn check_quint_version(quint: &Path, path_env: &OsString) -> Result<(), String> {
+pub(crate) fn check_quint_version(quint: &Path, path_env: &OsString) -> Result<(), String> {
     let out = Command::new(quint)
         .arg("--version")
         .env("PATH", path_env)
