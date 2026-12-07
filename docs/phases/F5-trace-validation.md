@@ -1,5 +1,5 @@
 # F5 - Trace validation
-Status: in-progress
+Status: review
 Depends on: F4
 Parallel-safe with: -
 
@@ -14,12 +14,12 @@ Trace abstrak dari conformance test level urutan dicek terhadap model Quint, seh
 - [x] **Review silang read-only (keluarga model lain):** fokus pada pemetaan yang menggabungkan langkah terpisah di kode dan aksi kode tanpa padanan di model; revisi desain lalu berhenti menunggu persetujuan user.
 
 ### Bagian 2: Implementasi (hanya setelah persetujuan user)
-- [ ] Perbarui Model 1–3 sesuai daftar desain & kendali perubahan `specs/BRIEF.md` (kegagalan invariant = temuan di `specs/FINDINGS.md`, jangan lemahkan invariant; model CI yang gagal disimpan di `specs/quint/explore/` sampai diputuskan user).
-- [ ] Tambahkan model kebijakan baru dari `specs/CLASSIFICATION.md` ke `specs/quint/` dengan catatan cakupan.
-- [ ] Implementasikan perekaman trace abstrak di `crates/harness` mengikuti pemetaan desain (+ seam tes yang disetujui).
-- [ ] Sediakan perintah tunggal trace validation + job berkala di CI, serta `quint verify` berkala untuk semua model CI dengan Java & Apalache yang dipin.
-- [ ] Bukti bisa gagal (planted bug di kode Rust, lalu dikembalikan): retry 2×, aksi kode tanpa padanan di model, dan urutan dua langkah ditukar.
-- [ ] Perbarui `crates/harness/src/laws.rs`, `docs/spec/verification.md`, dan majukan `sync:` untuk semua model yang terkonfirmasi sesuai; jalankan DoD penuh dan review silang akhir atas seluruh diff.
+- [x] Perbarui Model 1–3 sesuai daftar desain & kendali perubahan `specs/BRIEF.md` (kegagalan invariant = temuan di `specs/FINDINGS.md`, jangan lemahkan invariant; model CI yang gagal disimpan di `specs/quint/explore/` sampai diputuskan user).
+- [x] Tambahkan model kebijakan baru dari `specs/CLASSIFICATION.md` ke `specs/quint/` dengan catatan cakupan.
+- [x] Implementasikan perekaman trace abstrak di `crates/harness` mengikuti pemetaan desain (+ seam tes yang disetujui).
+- [x] Sediakan perintah tunggal trace validation + `quint verify` manual Linux (`cargo xtask quint-check`, plus `trace-check` dan `quint-verify`) dengan Java, Apalache, dan TLC yang dipin (`docs/DECISIONS.md` 2026-12-07 Q4: tanpa cron / workflow GitHub Actions baru).
+- [x] Bukti bisa gagal (planted bug di kode Rust, lalu dikembalikan): retry 2×, aksi kode tanpa padanan di model, dan urutan dua langkah ditukar.
+- [x] Perbarui `crates/harness/src/laws.rs`, `docs/spec/verification.md`, dan majukan `sync:` untuk semua model yang terkonfirmasi sesuai; jalankan DoD penuh dan review silang akhir atas seluruh diff.
 
 ## Definition of Done
 - Perintah trace validation lulus di VPS untuk semua model yang dicakup.
@@ -36,6 +36,32 @@ Trace abstrak dari conformance test level urutan dicek terhadap model Quint, seh
 - Branch fase: `phase/F5` (dari `main` `e5a0795`). Dependensi `F4` (`da63bc2`, ditambah `P21` `2beb3d9` + cleanup `e5a0795`) seluruhnya `done` dan lulus DoD (`bend specs/bend/decisions/PROOF.bend --verdict` → `ALL PROOFS CHECK`).
 - Spike mekanisme Bagian 1 dikerjakan oleh **Claude Opus 5.5** (`claudeAgent`, `claude-opus-5-5`, effort `high`, model terkonfirmasi sama) di worktree terpisah (`9419dda`, cherry-picked ke `phase/F5` sebagai `347ab14`), dan diverifikasi ulang langsung oleh orchestrator (**Gemini 4 Neon**, `antigravity`, `gemini-4-neon`): `./run-tlc.sh traces/valid_*.ndjson` → exit 0 (1,4 dtk TLC); `./run-tlc.sh traces/*.ndjson` → exit 1 (5/5 invalid tertolak dengan nomor baris dan state terakhir, 1,5 dtk TLC).
 - Review silang read-only Desain Bagian 1 (yang ditulis orchestrator **Gemini 4 Neon**) dikerjakan lintas keluarga oleh **Claude Opus 5.5** (`claudeAgent`, `claude-opus-5-5`, effort `medium`; model terkonfirmasi sama) pada `d2b165d`: verdict **REVISI** (2 blocker, 7 major, 6 minor). Seluruh 15 masukan diverifikasi terhadap kode Rust nyata dan diterapkan pada revisi desain di bawah ini.
+- **Keputusan gerbang Bagian 1 terkunci (`docs/DECISIONS.md` 2026-12-07):** Q1 = A (`quint compile --target tlaplus` + TLC 1.8.0 `ee917f6` + `CommunityModules-deps` `202611060952` pada rilis GitHub imutabel `tools-tlc-ee917f6`); Q2 = disetujui (fitur Cargo opt-in `trace-probe` pada `crates/shell`, dijaga absen dari `crates/app`); Q3 = hibrida (trade-off yang disetujui di `DECISIONS.md` masuk `allInvariants` dengan versi ketat di `strict_*`, sedangkan bug terbuka tidak dilemahkan dan tetap di `specs/FINDINGS.md` / `specs/quint/explore/`); Q4 = satu perintah manual Linux (`cargo xtask quint-check`), tanpa cron atau workflow GitHub Actions baru.
+- **Implementasi Bagian 2 (commit Rust & spesifikasi dipisah sesuai `specs/BRIEF.md`):**
+  - Rust: `ee28dc4` (`crates/shell` opt-in `trace-probe`), `c822134` (`xtask` `quint-check`/`trace-check`/`quint-verify` + guard `cargo tree -p app -e features`), `7d6fa16` (`crates/harness` recorder, proyektor 5 model, `trace_conformance`), `30327fc` / `fd6949e` / `fdb7b96` / `cd0bf3d` / `b90712b` (penyempurnaan probe `WorktreeInstall` di `restore_discard`, `check_refs_silent`, urutan kausal `CancelFlagSet`, proyektor, dan registrasi `laws.rs`).
+  - Spesifikasi & dokumentasi: `2818293` / `0dac1f6` / `4eec2c1` / `7ad59d1` / `2d3b25d` / `ce02bf7` / `ee93ce3` / `ce91b7d` / `3f2ac90` / `6a6ec35` / `16cbadd` (Model 1–3 & Model 5 di `specs/quint/`, Model 4 pasca-P17 di `specs/quint/explore/rebase_flow.qnt`, 5 wrapper TLA+ di `specs/quint/trace/`, `sync: b90712b`, `specs/FINDINGS.md`, `specs/quint/README.md`, `docs/spec/verification.md`).
+- **Bukti bisa gagal — seluruh 3 planted bug wajib tertangkap TLC lalu dikembalikan bersih:**
+  1. **Retry 2×** (hapus `!was_retry` di `crates/core/src/step.rs:428`):
+     - `refresh_vs_user`: `REJECTED at line 42 [fresh |-> "Pending", queueLen |-> 1, running |-> FALSE, retried |-> FALSE, outcome |-> "PreconditionChanged", action |-> "coreOpFinished"]: action not enabled here, or observed state differs`
+     - `notices_core`: `REJECTED at line 24 [noticeTag |-> "None", fresh |-> "Pending", queueLen |-> 1, running |-> FALSE, outcome |-> "Collision", retried |-> FALSE, retryActive |-> TRUE, action |-> "opFinished"]: action not enabled here, or observed state differs`
+  2. **Aksi kode tak dimodelkan** (emisi label `"bypassGuard"` pada langkah nyata):
+     - `refresh_vs_user`: `REJECTED at line 31 [action |-> "bypassGuard"]: action not in model`
+  3. **Urutan dua langkah ditukar:**
+     - `CheckLock` ↔ `CheckValues` di `crates/shell/src/precondition.rs:163-174`: `refresh_vs_user` `REJECTED at line 23 [ok |-> TRUE, action |-> "shCheckValues"]: action not enabled here, or observed state differs` (dan baris 33 pada trace ke-2).
+     - `IndexLock::acquire` ↔ `run_child` di `crates/shell/src/staging.rs::write_paths`: `refresh_vs_user` `REJECTED at line 60 [ok |-> TRUE, action |-> "shGitRun"]: action not enabled here, or observed state differs` (`locked |-> FALSE`).
+- **Temuan baru yang dicatat di `specs/FINDINGS.md` (di luar scope perbaikan F5):**
+  - `F5-1`: `DiscardPatch` (`crates/shell/src/discard.rs:351-356`) mengklasifikasikan race edit worktree sebagai `ErrorClass::Bug` alih-alih `PreconditionChanged` (`strict_discardCollisionNeverClassedBug`).
+  - `F5-2`: bug produk pra-eksisting di `crates/shell/src/read.rs` (Law 11) ditemukan `model_based` (8 langkah minimal): `Undo` yang memulihkan index `intent-to-add` di atas `HEAD` yang sudah memiliki path tersebut menghasilkan `' A'` alih-alih `'DA'`.
+  - `F5-3`: `Job::landed` (`crates/shell/src/runner.rs:809`) mengembalikan `false` untuk operasi killable tanpa titik undo (`Fetch`, dll.).
+  - `B-R3` terkonfirmasi masih terbuka pasca-P17 → `rebase_flow.qnt` tetap di `specs/quint/explore/` (tidak masuk CI `quint run`/`quint verify`, tetapi tetap tervalidasi trace lewat `cargo xtask trace-check`).
+- **Hasil DoD penuh pada `16cbadd`:**
+  - `INVOKE_TRACE=required cargo xtask quint-check`: **LULUS** — `trace-check` **1.263/1.263 trace diterima** (`refresh_vs_user` 308/308, `fetch_vs_local` 308/308, `cancel` 31/31, `rebase_flow` 308/308, `notices_core` 308/308); `quint-verify` **5/5 model CI OK** (`refresh_vs_user` 2 langkah 234,8 dtk, `fetch_vs_local` 10 langkah 111,3 dtk, `cancel` 10 langkah 21,8 dtk, `notices_core` 6 langkah 104,4 dtk, `notices` 6 langkah 111,8 dtk).
+  - `quint run --invariant allInvariants --max-samples 10000 --max-steps 30`: **5/5 model CI OK** (0 pelanggaran).
+  - `cargo test -p harness --test laws_registry`: **8/8 lulus**.
+  - `INVOKE_BEND=required cargo xtask check --core`: **lulus penuh** (fmt, clippy `-D warnings`, seluruh core + Bend conformance test, dan `cargo tree -p app -e features` terverifikasi bebas `trace-probe`).
+- **Checklist verifikasi Windows (karena VPS Linux headless — `ui`/`app` tidak dibangun di sini):**
+  - Pastikan `cargo xtask check` di Windows lulus (termasuk build `app`/`ui` dan guard `cargo tree -p app -e features` bebas `trace-probe`, serta `cargo xtask quint-check` mencetak `SKIPPED` yang jelas tanpa error).
+  - Uji `B-C5` (leftover lock setelah `ProcessTree::terminate`) dan perilaku banner UI `notices.qnt` (`crates/app`) di aplikasi Windows native bila hendak memajukan `sync:` pada `specs/quint/notices.qnt`.
 
 ---
 
