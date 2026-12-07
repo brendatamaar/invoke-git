@@ -13,7 +13,7 @@
 //   crates/shell/src/tree.rs: ProcessTree::terminate (:47; SIGTERM to the
 //     group on Unix, TerminateJobObject on Windows);
 //   crates/app/src/session.rs: Command::CancelOp -> GitRunner::cancel (:367).
-// sync: fdb7b96
+// sync: cd0bf3d
 //
 // Model 3 of docs/spec/verification.md: cancel. Rewritten in F5 from
 // explore/b-phases/cancel_updated.qnt and the P16 code (main e5a0795).

@@ -481,7 +481,7 @@ Because F1 ran on a headless Linux VPS, the following items require Windows veri
 
 ---
 
-## F5 Trace Validation Update (`phase/F5`, baseline `fdb7b96`)
+## F5 Trace Validation Update (`phase/F5`, baseline `cd0bf3d`)
 
 Phase F5 updated Models 1–3 (`refresh_vs_user`, `fetch_vs_local`, `cancel`) to match the post-P15a–P21 codebase, promoted `notices_core` and `notices` to `specs/quint/`, added the post-P17 `specs/quint/explore/rebase_flow.qnt`, and validated abstract traces from `crates/harness` via `quint compile --target tlaplus` + TLC `v1.8.0` (`rev: ee917f6`) alongside bounded exhaustive `quint verify` (Apalache `0.47.2`).
 
@@ -513,5 +513,5 @@ Phase F5 updated Models 1–3 (`refresh_vs_user`, `fetch_vs_local`, `cancel`) to
 
 - **B-R3 (`law10NoPushWhileRebasing`, check-then-spawn window on `Push`) — still open:** Re-confirmed on post-P17 `specs/quint/explore/rebase_flow.qnt`. While P17 resolved `B-R1` (`Operation::Rebase.origin`), `B-R2` (`RebaseCancelRequested` vs `AbortRequested`), and `R22` (`RebasePause::NoCommit` / `StagedChanges`), an outside process can still start a rebase between `KPush`'s `shellCheck` and `gitRun`, violating `law10NoPushWhileRebasing`. Additionally, an outside `git rebase --abort` between `shellRecheck` (`runner.rs:723`) and `gitRun` (`runner.rs:734`) reaches `controlMismatch` (`git` itself rejects on clean disk so `movedUntargeted` stays false). Per Q3 (`docs/DECISIONS.md` 2026-12-07), `rebase_flow.qnt` is kept in `specs/quint/explore/rebase_flow.qnt` (excluded from `.github/workflows/quint.yml` and `cargo xtask quint-verify`, while trace-validated by `cargo xtask trace-check`).
 - **B-C5 (Windows hard-kill leftover locks) — still open (Windows-only):** `specs/quint/cancel.qnt` holds `allInvariants` under Unix `init` (`quint run` 10,000 × 30, `quint verify` 10 steps); Windows `initWindows` remains a known gap pending Windows verification (`B-C5`).
-- **CI models `sync:` status:** `refresh_vs_user.qnt`, `fetch_vs_local.qnt`, `cancel.qnt`, `notices_core.qnt`, and `explore/rebase_flow.qnt` advanced to `sync: fdb7b96` after trace validation; `notices.qnt` passes `quint run` (10,000 × 30) and `quint verify` (6 steps) and remains `sync: unconfirmed` until the UI banner layer (`crates/app`) is verified on Windows.
+- **CI models `sync:` status:** `refresh_vs_user.qnt`, `fetch_vs_local.qnt`, `cancel.qnt`, `notices_core.qnt`, and `explore/rebase_flow.qnt` advanced to `sync: cd0bf3d` after trace validation; `notices.qnt` passes `quint run` (10,000 × 30) and `quint verify` (6 steps) and remains `sync: unconfirmed` until the UI banner layer (`crates/app`) is verified on Windows.
 

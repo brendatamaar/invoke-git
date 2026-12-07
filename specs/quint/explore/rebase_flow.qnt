@@ -17,7 +17,7 @@
 //     Job::run_one_on (sequencer-only second precondition::check, then run_child);
 //   crates/shell/src/rebase.rs: check, is_sequencer;
 //   crates/shell/src/read.rs: read_markers, rebase_origin.
-// sync: fdb7b96 (trace-validated against code; kept in specs/quint/explore/ per Q3: B-R3 law10NoPushWhileRebasing
+// sync: cd0bf3d (trace-validated against code; kept in specs/quint/explore/ per Q3: B-R3 law10NoPushWhileRebasing
 //       remains an open check-then-spawn gap for non-IndexLock Push; never weakened)
 //
 // Model 4 (F5, updated from explore/b-phases/rebase_flow.qnt against main e5a0795 / P17).
@@ -728,14 +728,27 @@ module rebase_flow {
   }
 
   // Any other outside change (worktree edit, stage/commit, lock flip, reset).
+  // Worktree edits / remote moves do not change HEAD/index (`bumpsVer = false`).
   action outsideOther = {
     nondet staged = Bool.oneOf()
     nondet lockVal = Bool.oneOf()
-    outsideChange({
-      ...disk,
-      locked: lockVal,
-      stagedChanges: if (disk.phase == DRebasing and disk.pause == PNoCommit) staged else disk.stagedChanges,
-    })
+    nondet bumpsVer = Bool.oneOf()
+    all {
+      disk' = {
+        ...disk,
+        locked: lockVal,
+        stagedChanges: if (disk.phase == DRebasing and disk.pause == PNoCommit) staged else disk.stagedChanges,
+        ver: if (bumpsVer) disk.ver + 1 else disk.ver,
+      },
+      watcherPending' = true,
+      outsideCount' = outsideCount + 1,
+      app' = app, job' = job,
+      readsRequested' = readsRequested, readsCaptured' = readsCaptured,
+      userCount' = userCount, abortWanted' = abortWanted,
+      controlMismatch' = controlMismatch, movedUntargeted' = movedUntargeted,
+      pushedWhileRebasing' = pushedWhileRebasing,
+      continuedNoCommitWithStaged' = continuedNoCommitWithStaged, obs' = obs,
+    }
   }
 
   // Any other core event not affecting rebase state (NoticeDismissed, OpProgress,

@@ -25,7 +25,7 @@
 //   crates/shell/src/rebase.rs: check (sequencer arm only), is_sequencer
 //   crates/app/src/session.rs: exec_all (the undo snapshot gates the write;
 //     a failed snapshot skips it and reports OpFinished(PreconditionChanged))
-// sync: fdb7b96
+// sync: cd0bf3d
 //
 // Model 1 of docs/spec/verification.md: refresh vs user action, written
 // from main e5a0795 (after P15a, P15b, P17, P21) for F5 Bagian 2
@@ -787,8 +787,9 @@ module refresh_vs_user {
         else shellOnly(at(r1, Verify(true)), disk, watch, log, false)
       } else if (k == Commit) {
         nondet landedOnCancel = (if (not(success) and cancelled) Bool else Set(false)).oneOf()
+        nondet commitH = (if (success or (cancelled and landedOnCancel)) disk.heads.union(Set(disk.hiHead + 1)) else Set(disk.head)).oneOf()
         if (success or (cancelled and landedOnCancel)) {
-          val d = newHead(disk)
+          val d = setHead(disk, commitH)
           val rec = applied(r, disk, true, false,
             (disk.idx.aOut and disk.idx.aVer != r.op.seenA) or (disk.idx.bOut and disk.idx.bVer != r.op.seenB),
             disk.wt)

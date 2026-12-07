@@ -9,7 +9,7 @@
 //     refusals);
 //   crates/core/src/state.rs: RepoState::notice, Notice, OpQueue::retry,
 //     OpQueue::lock_removal, Freshness, LockState.
-// sync: fdb7b96
+// sync: cd0bf3d
 //
 // Model 5 (core layer, trace-validated against `crates/harness`): notice
 // lifecycle, retry ceiling, and ReadFailed recovery (R23, R24, R25 in
