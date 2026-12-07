@@ -160,7 +160,7 @@ module refresh_vs_user_witnesses {
     else if (k == 2) shell[0].undoEvt
     else if (k == 4) core.queue.length() == 1 and core.queue[0].kind == PatchStage
       and core.queue[0].takesUndo and core.queue[0].basedOn == core.snap.ver
-    else if (k == 8) shell[0].phase == Verify(false) and disk.head == disk.hiHead
+    else if (k == 8) shell[0].phase == Verify(false) and obs.ok and disk.head == disk.hiHead
       and disk.head != shell[0].expHead
     else if (k == 10) shell[0].phase == Done(Succeeded) and disk.idx.ver != core.snap.ver
     else if (k == 11) reads.length() == 1
