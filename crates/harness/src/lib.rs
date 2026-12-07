@@ -17,6 +17,7 @@ pub mod model;
 pub mod observe;
 pub mod record;
 pub mod replay;
+pub mod replay_driver;
 pub mod trace;
 pub mod transition;
 pub mod world;

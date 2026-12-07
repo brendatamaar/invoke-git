@@ -155,6 +155,11 @@ struct Run {
     file: Option<(String, RawFile)>,
     /// Records the precheck case once the outcome is known.
     precheck: Option<Precheck>,
+    /// F6: an outside action ran on disk while the shell ran (a replay
+    /// step hook). The F4 precheck and finish-undo abstractions only encode
+    /// runs whose disk stayed put after the shell started (`landed` would
+    /// credit the outside change to the op), so those cases are not recorded.
+    disturbed: bool,
 }
 
 /// A precheck case waiting for the shell's outcome.
@@ -166,6 +171,22 @@ struct Precheck {
 
 /// A custom disturbance fired right before the next shell run.
 pub type ShellDisturbance = Box<dyn FnOnce(&RepoDir)>;
+
+/// F6 command scheduler (`docs/phases/F6-model-to-code-replay.md` §2): while
+/// installed on the [`App`], the commands a `core::step` returns are held in
+/// `pending_commands` instead of running, and the event a shell run reports
+/// back is held in `pending_events` instead of reaching the core. The replay
+/// releases each one exactly when the model trace takes the matching step,
+/// so `ReadState`, `RemoveStaleLock`, `SnapshotForUndo` and the writes can
+/// interleave with other `core::step` calls the way the model says.
+#[derive(Debug, Default)]
+pub struct Schedule {
+    pub pending_commands: VecDeque<Command>,
+    pub pending_events: VecDeque<Event>,
+    /// `OpProgress` events a git run reported (not modelled: dropped, and
+    /// counted here so a test can see they happened).
+    pub dropped_progress: usize,
+}
 
 pub struct App {
     pub repo: RepoDir,
@@ -200,10 +221,28 @@ pub struct App {
     /// Hold `ReadState` commands instead of running them.
     pub defer_reads: bool,
     deferred: Vec<Command>,
+    /// F6: the command scheduler; `None` runs every command at once (F4/F5).
+    pub schedule: Option<Schedule>,
+    /// F6: precheck (R01) and finish-undo (R04) cases left out because an
+    /// outside action changed the disk mid-run.
+    pub disturbed_cases: usize,
+    /// F6: the disk when the core emitted a held `SnapshotForUndo`.
+    emitted: HashMap<OpId, RawObs>,
 }
 
 impl App {
     pub fn open(repo: RepoDir, editor: Option<&Path>) -> Self {
+        Self::open_inner(repo, editor, false)
+    }
+
+    /// F6: opens with the command scheduler installed, so `open`'s first
+    /// `ReadState` waits in `pending_commands` (the model's `init` may start
+    /// before or after that read lands). The trace recorder is in-memory.
+    pub fn open_scheduled(repo: RepoDir, editor: Option<&Path>) -> Self {
+        Self::open_inner(repo, editor, true)
+    }
+
+    fn open_inner(repo: RepoDir, editor: Option<&Path>, scheduled: bool) -> Self {
         let git = || Git::detect("git").expect("git on PATH");
         let (state, commands) = open(RepoId {
             root_commit: None,
@@ -238,7 +277,17 @@ impl App {
             push_local: None,
             defer_reads: false,
             deferred: Vec::new(),
+            schedule: scheduled.then(Schedule::default),
+            disturbed_cases: 0,
+            emitted: HashMap::new(),
         };
+        if scheduled {
+            if let Some(schedule) = &mut app.schedule {
+                schedule.pending_commands.extend(commands);
+            }
+            app.trace = TraceRecorder::in_memory(&app.repo, &app.state);
+            return app;
+        }
         for command in commands {
             app.exec(command);
         }
@@ -273,8 +322,35 @@ impl App {
         self.trace
             .record_core_step(&self.repo, &event, &old, &self.state, &commands);
         self.after_step(&event, &old, &before, &commands);
+        if self.schedule.is_some() {
+            for command in &commands {
+                if let Command::SnapshotForUndo(point) = command {
+                    let seen = self.observe();
+                    self.emitted.insert(point.op, seen);
+                }
+            }
+            if let Some(schedule) = &mut self.schedule {
+                schedule.pending_commands.extend(commands);
+            }
+            return;
+        }
         for command in commands {
             self.exec(command);
+        }
+    }
+
+    /// F6: runs one command now (the scheduler releases it here). The event
+    /// its shell run reports is queued while the scheduler is installed.
+    pub fn run_command(&mut self, command: Command) {
+        self.exec(command);
+    }
+
+    /// A shell result: straight to the core, or held by the scheduler.
+    fn shell_result(&mut self, event: Event) {
+        if let Some(schedule) = &mut self.schedule {
+            schedule.pending_events.push_back(event);
+        } else {
+            self.deliver(event);
         }
     }
 
@@ -299,10 +375,15 @@ impl App {
                     let _probe = self.trace.enter_shell();
                     read_event(&self.repo.paths, read)
                 };
-                self.deliver(event);
+                self.shell_result(event);
             }
             Command::SnapshotForUndo(point) => {
-                let planned = self.observe();
+                // F6: a held snapshot may run after an outside action; its
+                // expectation is the disk when the core emitted it.
+                let planned = match self.emitted.remove(&point.op) {
+                    Some(seen) => seen,
+                    None => self.observe(),
+                };
                 self.check_expect_head_target(&planned.head, &point.head, "SnapshotForUndo");
                 self.check_expect_index(&planned.index, &point.index, "SnapshotForUndo");
                 if self
@@ -354,9 +435,19 @@ impl App {
                     },
                 );
                 match taken {
-                    Snapshotted::Taken(event) => self.deliver(event),
+                    Snapshotted::Taken(event) => self.shell_result(event),
                     Snapshotted::Failed(event) => {
-                        self.skip.insert(point.op);
+                        // F6: the op's git run is still held; drop it there
+                        // (a retry reuses the op id and emits its own run).
+                        let held = self.schedule.as_mut().and_then(|schedule| {
+                            let at = schedule.pending_commands.iter().position(
+                                |c| matches!(c, Command::RunGit { op, .. } if *op == point.op),
+                            )?;
+                            schedule.pending_commands.remove(at)
+                        });
+                        if held.is_none() {
+                            self.skip.insert(point.op);
+                        }
                         self.deliver_finished(event);
                     }
                 }
@@ -377,8 +468,12 @@ impl App {
                     let _probe = self.trace.enter_shell();
                     self.runner.run(op, args, expect, sender);
                 }
+                // F6: a cancel the core decided while this write waited in
+                // the scheduler reaches the shell right after it starts.
+                self.run_scheduled_cancels();
                 if std::mem::take(&mut self.cancel_soon) {
                     self.deliver(Event::OpCancelRequested(op));
+                    self.run_scheduled_cancels();
                 }
                 let mut wait_cancel = self.cancel_after_file.take();
                 let deadline = std::time::Instant::now() + Duration::from_secs(60);
@@ -388,6 +483,7 @@ impl App {
                     {
                         wait_cancel = None;
                         self.deliver(Event::OpCancelRequested(op));
+                        self.run_scheduled_cancels();
                     }
                     let slice = if wait_cancel.is_some() {
                         Duration::from_millis(10)
@@ -400,7 +496,13 @@ impl App {
                                 self.deliver_finished(event);
                                 break;
                             }
-                            self.deliver(event);
+                            if let Some(schedule) = &mut self.schedule
+                                && matches!(event, Event::OpProgress(..))
+                            {
+                                schedule.dropped_progress += 1;
+                                continue;
+                            }
+                            self.shell_result(event);
                         }
                         Err(mpsc::RecvTimeoutError::Timeout)
                             if std::time::Instant::now() < deadline => {}
@@ -487,7 +589,7 @@ impl App {
                     let _probe = self.trace.enter_shell();
                     let _ = shell::remove_index_lock(&self.repo.paths);
                 }
-                self.deliver(Event::StaleLockRemoved);
+                self.shell_result(Event::StaleLockRemoved);
             }
             other => panic!("the harness does not drive {other:?}"),
         }
@@ -533,8 +635,29 @@ impl App {
         false
     }
 
+    /// F6: a cancel delivered on the main thread while a `RunGit` waits
+    /// (the sentinel rendezvous) is sent to the shell at once, as the app
+    /// does: the scheduler holds commands only between replay steps.
+    fn run_scheduled_cancels(&mut self) {
+        let Some(schedule) = &mut self.schedule else {
+            return;
+        };
+        let (cancels, rest): (VecDeque<Command>, VecDeque<Command>) = schedule
+            .pending_commands
+            .drain(..)
+            .partition(|command| matches!(command, Command::CancelOp(_)));
+        schedule.pending_commands = rest;
+        for command in cancels {
+            self.exec(command);
+        }
+    }
+
     /// Delivers a write's last event with the held lock released first.
     fn deliver_finished(&mut self, event: Event) {
+        if self.schedule.is_some() {
+            self.shell_result(event);
+            return;
+        }
         let released = self.drop_window_lock();
         self.deliver(event);
         if released {
@@ -577,8 +700,17 @@ impl App {
                 unmerged,
                 file,
                 precheck: Some(precheck),
+                disturbed: false,
             },
         );
+    }
+
+    /// F6: marks every run in flight as disturbed: an outside action changed
+    /// the disk after its shell started (see `Run::disturbed`).
+    pub fn mark_runs_disturbed(&mut self) {
+        for run in self.runs.values_mut() {
+            run.disturbed = true;
+        }
     }
 
     // ---- test 4: the command's expectation is the observed repo ------------
@@ -1055,6 +1187,7 @@ impl App {
         commands: &[Command],
     ) {
         let run = self.runs.remove(&op);
+        let disturbed = run.as_ref().is_some_and(|run| run.disturbed);
         let now = self.observe();
         let landed = run.as_ref().is_some_and(|run| {
             let entries = record::index_entries(&self.repo);
@@ -1072,7 +1205,11 @@ impl App {
             (matches!(now.phase, record::RawPhase::Paused { .. }) && now.phase != run.shell.phase)
                 || (!now_unmerged.is_empty() && now_unmerged != run.unmerged)
         });
-        if let Some(mut run) = run
+        if disturbed {
+            if run.as_ref().is_some_and(|run| run.precheck.is_some()) {
+                self.disturbed_cases += 1;
+            }
+        } else if let Some(mut run) = run
             && let Some(precheck) = run.precheck.take()
         {
             // Disk unchanged: what the shell saw before it ran is still there.
@@ -1122,6 +1259,11 @@ impl App {
         } else {
             4
         };
+        if disturbed {
+            // `landed`/`conflicted` would credit the outside action to the op.
+            self.disturbed_cases += 1;
+            return;
+        }
         let mut enc = Enc::new(7, &mut self.recorder.interner);
         enc.bool(self.cancel_sent.contains(&op))
             .bool(landed)

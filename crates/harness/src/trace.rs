@@ -296,7 +296,8 @@ pub enum RawEvent {
 }
 
 struct ActiveTrace {
-    out_dir: PathBuf,
+    /// `None`: F6 in-memory mode, read back through [`TraceRecorder::projections`].
+    out_dir: Option<PathBuf>,
     remote_dir: Option<PathBuf>,
     events: Vec<RawEvent>,
     tx: Sender<ShellStep>,
@@ -325,6 +326,16 @@ impl TraceRecorder {
         let Some(out_dir) = dir else {
             return Self::disabled();
         };
+        Self::start(Some(out_dir), repo, state)
+    }
+
+    /// F6: a recorder that keeps its projections in memory (never writes
+    /// files); read them with [`TraceRecorder::projections`].
+    pub fn in_memory(repo: &RepoDir, state: &RepoState) -> Self {
+        Self::start(None, repo, state)
+    }
+
+    fn start(out_dir: Option<PathBuf>, repo: &RepoDir, state: &RepoState) -> Self {
         let remote_dir = origin_remote_dir(repo);
         let disk = observe_disk(repo, remote_dir.as_deref());
         let core = CoreSnap::from_state(state);
@@ -405,6 +416,57 @@ impl TraceRecorder {
         }
     }
 
+    /// F6: drains the probe channel like [`TraceRecorder::drain_shell`], with
+    /// the outside actions a `shell::probe::StepHook` ran in the middle of a
+    /// shell operation put back in causal order: `marks[i].after_steps` is the
+    /// number of drained steps the outside action came after.
+    pub fn drain_shell_merged(&mut self, repo: &RepoDir, mut marks: Vec<OutsideMark>) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        let drained: Vec<ShellStep> = active.rx.try_iter().collect();
+        let needs_disk = drained.iter().any(step_may_observe_disk);
+        let disk = needs_disk.then(|| observe_disk(repo, active.remote_dir.as_deref()));
+        marks.sort_by_key(|mark| mark.after_steps);
+        let mut marks = marks.into_iter().peekable();
+        for (i, step) in drained.into_iter().enumerate() {
+            while let Some(mark) = marks.next_if(|mark| mark.after_steps <= i) {
+                active.events.push(RawEvent::Outside {
+                    kind: mark.kind,
+                    disk_after: mark.disk_after,
+                });
+            }
+            let disk_after = if step_may_observe_disk(&step) {
+                disk.clone()
+            } else {
+                None
+            };
+            active.events.push(RawEvent::ShellStep { step, disk_after });
+        }
+        for mark in marks {
+            active.events.push(RawEvent::Outside {
+                kind: mark.kind,
+                disk_after: mark.disk_after,
+            });
+        }
+    }
+
+    /// F6: the per-model projections of everything recorded so far (pending
+    /// shell steps drained first).
+    pub fn projections(&mut self, repo: &RepoDir) -> Projections {
+        self.drain_shell(repo);
+        let Some(active) = &self.active else {
+            return Projections::default();
+        };
+        Projections {
+            refresh_vs_user: project_refresh(&active.events),
+            fetch_vs_local: project_fetch(&active.events),
+            cancel: project_cancel_slices(&active.events),
+            rebase_flow: project_rebase(&active.events),
+            notices_core: project_notices_core(&active.events),
+        }
+    }
+
     /// Records an explicit outside disk action driven by the test world.
     pub fn record_outside(&mut self, repo: &RepoDir, kind: OutsideKind) {
         if self.active.is_none() {
@@ -425,17 +487,20 @@ impl TraceRecorder {
         if active.flushed || active.events.len() <= 1 {
             return;
         }
+        let Some(out_dir) = active.out_dir.clone() else {
+            return;
+        };
         active.flushed = true;
         let pid = std::process::id();
         let seq = TRACE_SEQ.fetch_add(1, Ordering::Relaxed);
         let base_name = format!("trace-{pid}-{seq:06}.ndjson");
 
         write_lines(
-            &active.out_dir.join("refresh_vs_user").join(&base_name),
+            &out_dir.join("refresh_vs_user").join(&base_name),
             &project_refresh(&active.events),
         );
         write_lines(
-            &active.out_dir.join("fetch_vs_local").join(&base_name),
+            &out_dir.join("fetch_vs_local").join(&base_name),
             &project_fetch(&active.events),
         );
         for (slice_idx, slice) in project_cancel_slices(&active.events)
@@ -443,14 +508,14 @@ impl TraceRecorder {
             .enumerate()
         {
             let slice_name = format!("trace-{pid}-{seq:06}-op{slice_idx}.ndjson");
-            write_lines(&active.out_dir.join("cancel").join(slice_name), &slice);
+            write_lines(&out_dir.join("cancel").join(slice_name), &slice);
         }
         write_lines(
-            &active.out_dir.join("rebase_flow").join(&base_name),
+            &out_dir.join("rebase_flow").join(&base_name),
             &project_rebase(&active.events),
         );
         write_lines(
-            &active.out_dir.join("notices_core").join(&base_name),
+            &out_dir.join("notices_core").join(&base_name),
             &project_notices_core(&active.events),
         );
     }
@@ -462,6 +527,32 @@ impl Drop for TraceRecorder {
             self.flush();
         }
     }
+}
+
+/// F6: the NDJSON lines of one sequence, per model (F5 §8 contract).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Projections {
+    pub refresh_vs_user: Vec<String>,
+    pub fetch_vs_local: Vec<String>,
+    /// One slice per operation that saw a cancel.
+    pub cancel: Vec<Vec<String>>,
+    pub rebase_flow: Vec<String>,
+    pub notices_core: Vec<String>,
+}
+
+/// F6: an outside action a step hook ran inside a shell operation, after
+/// `after_steps` probe steps of the drained stream.
+#[derive(Clone, Debug)]
+pub struct OutsideMark {
+    pub after_steps: usize,
+    pub kind: OutsideKind,
+    pub disk_after: DiskSnap,
+}
+
+/// F6: the disk as the trace projections see it, for an [`OutsideMark`]
+/// taken off the main thread.
+pub fn observe_for_trace(repo: &RepoDir) -> DiskSnap {
+    observe_disk(repo, origin_remote_dir(repo).as_deref())
 }
 
 fn write_lines(path: &Path, lines: &[String]) {
