@@ -54,7 +54,10 @@ pub enum OutsideKind {
     OutsideFetch,
     RemoteMoves,
     OutsideRebaseAbort,
+    OutsideRebaseDir,
     OutsideRebaseOther,
+    OutsideMerge,
+    OutsideCrash,
     OutsideOther,
 }
 
@@ -1298,11 +1301,20 @@ fn project_refresh(events: &[RawEvent]) -> Vec<String> {
                     OutsideKind::RemoteMoves | OutsideKind::OutsideFetch => {
                         // Remote / tracking-ref updates do not touch HEAD, index, or index.lock.
                     }
+                    OutsideKind::OutsideCrash => {
+                        let mut l = JsonLine::new("outsideCrash");
+                        l.int("head", h)
+                            .int("indexVer", idx)
+                            .bool("locked", disk_after.locked);
+                        out.push(l.finish());
+                    }
                     OutsideKind::OutsideCommit
                     | OutsideKind::OutsideCheckout
                     | OutsideKind::OutsideRefresh
                     | OutsideKind::OutsideRebaseAbort
+                    | OutsideKind::OutsideRebaseDir
                     | OutsideKind::OutsideRebaseOther
+                    | OutsideKind::OutsideMerge
                     | OutsideKind::OutsideOther => {
                         out.push(JsonLine::new("outsideLock").finish());
                         let mut l = JsonLine::new("outsideRelease");
@@ -1334,14 +1346,22 @@ fn project_fetch(events: &[RawEvent]) -> Vec<String> {
                     .remote_tip
                     .as_ref()
                     .map_or(local, |o| oids.id(o.clone()));
-                let tracking = disk
-                    .tracking_tip
-                    .as_ref()
-                    .map_or(remote, |o| oids.id(o.clone()));
-                let snap_tracking = core
-                    .snap_tracking_oid
-                    .as_ref()
-                    .map_or(tracking, |o| oids.id(o.clone()));
+                let tracking = disk.tracking_tip.as_ref().map_or(
+                    if disk.remote_tip.is_some() {
+                        -1
+                    } else {
+                        remote
+                    },
+                    |o| oids.id(o.clone()),
+                );
+                let snap_tracking = core.snap_tracking_oid.as_ref().map_or(
+                    if disk.remote_tip.is_some() {
+                        -1
+                    } else {
+                        tracking
+                    },
+                    |o| oids.id(o.clone()),
+                );
                 last_local = Some(local);
                 let mut l = JsonLine::new("init");
                 l.int("remote", remote)
@@ -1624,7 +1644,7 @@ fn project_rebase(events: &[RawEvent]) -> Vec<String> {
         match raw {
             RawEvent::Init { disk, core } => {
                 let mut l = JsonLine::new("init");
-                add_disk_phase_fields(&mut l, &disk.phase, &mut origins);
+                add_disk_phase_fields(&mut l, &disk.phase, &mut origins, true);
                 l.str("appRebase", core.app_rebase)
                     .str("intent", core.rebase_intent)
                     .int("queueLen", core.queue_len as i64)
@@ -1812,7 +1832,12 @@ fn project_rebase(events: &[RawEvent]) -> Vec<String> {
                     let mut l = JsonLine::new("gitRun");
                     l.bool("ok", *success);
                     if let Some(disk) = disk_after {
-                        add_disk_phase_fields(&mut l, &disk.phase, &mut origins);
+                        add_disk_phase_fields(
+                            &mut l,
+                            &disk.phase,
+                            &mut origins,
+                            rebase_queued == 0 && !in_rebase_op,
+                        );
                     }
                     out.push(l.finish());
                 }
@@ -1821,7 +1846,32 @@ fn project_rebase(events: &[RawEvent]) -> Vec<String> {
             RawEvent::Outside { kind, disk_after } => match kind {
                 OutsideKind::OutsideRebaseAbort => {
                     let mut l = JsonLine::new("outsideAbort");
-                    add_disk_phase_fields(&mut l, &disk_after.phase, &mut origins);
+                    add_disk_phase_fields(
+                        &mut l,
+                        &disk_after.phase,
+                        &mut origins,
+                        rebase_queued == 0 && !in_rebase_op,
+                    );
+                    out.push(l.finish());
+                }
+                OutsideKind::OutsideRebaseDir => {
+                    let mut l = JsonLine::new("outsideRebaseDir");
+                    add_disk_phase_fields(
+                        &mut l,
+                        &disk_after.phase,
+                        &mut origins,
+                        rebase_queued == 0 && !in_rebase_op,
+                    );
+                    out.push(l.finish());
+                }
+                OutsideKind::OutsideMerge => {
+                    let mut l = JsonLine::new("outsideMerge");
+                    add_disk_phase_fields(
+                        &mut l,
+                        &disk_after.phase,
+                        &mut origins,
+                        rebase_queued == 0 && !in_rebase_op,
+                    );
                     out.push(l.finish());
                 }
                 OutsideKind::OutsideRebaseOther => {
@@ -1830,12 +1880,22 @@ fn project_rebase(events: &[RawEvent]) -> Vec<String> {
                     // point of view: emit `outsideAbort` then `outsideRebaseDir`.
                     out.push(JsonLine::new("outsideAbort").finish());
                     let mut l = JsonLine::new("outsideRebaseDir");
-                    add_disk_phase_fields(&mut l, &disk_after.phase, &mut origins);
+                    add_disk_phase_fields(
+                        &mut l,
+                        &disk_after.phase,
+                        &mut origins,
+                        rebase_queued == 0 && !in_rebase_op,
+                    );
                     out.push(l.finish());
                 }
                 _ => {
                     let mut l = JsonLine::new("outsideOther");
-                    add_disk_phase_fields(&mut l, &disk_after.phase, &mut origins);
+                    add_disk_phase_fields(
+                        &mut l,
+                        &disk_after.phase,
+                        &mut origins,
+                        rebase_queued == 0 && !in_rebase_op,
+                    );
                     out.push(l.finish());
                 }
             },
@@ -1844,11 +1904,18 @@ fn project_rebase(events: &[RawEvent]) -> Vec<String> {
     out
 }
 
-fn add_disk_phase_fields(line: &mut JsonLine, phase: &DiskPhase, origins: &mut Interner<String>) {
+fn add_disk_phase_fields(
+    line: &mut JsonLine,
+    phase: &DiskPhase,
+    origins: &mut Interner<String>,
+    reset_on_clean: bool,
+) {
     line.str("diskPhase", phase.tag());
     match phase {
         DiskPhase::Clean => {
-            *origins = Interner::default();
+            if reset_on_clean {
+                *origins = Interner::default();
+            }
             line.bool("diskConflict", false).str("diskPause", "PNone");
         }
         DiskPhase::Rebasing {

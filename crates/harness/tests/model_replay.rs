@@ -18,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use harness::replay::{Model, ReplayMode};
-use harness::replay_driver::{Report, replay_text};
+use harness::replay_driver::{Report, replay_text, replay_text_with_editor};
 
 fn traces_in(dir: &Path) -> Vec<(Model, PathBuf)> {
     let mut found = Vec::new();
@@ -48,11 +48,12 @@ fn play_all(dir: &Path, mode: ReplayMode) -> usize {
         "{} exists but holds no `<model>/*.itf.json` trace",
         dir.display()
     );
+    let editor = Path::new(env!("CARGO_BIN_EXE_harness-rebase-editor"));
     let mut failures = Vec::new();
     for (model, path) in &traces {
         let text = fs::read_to_string(path).expect("read trace");
         let name = path.display().to_string();
-        match replay_text(*model, &name, &text, mode) {
+        match replay_text_with_editor(*model, &name, &text, mode, Some(editor)) {
             Ok(report) => println!("replayed {name}: {report:?}"),
             Err(error) => failures.push(error),
         }

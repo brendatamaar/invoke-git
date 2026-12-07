@@ -228,6 +228,8 @@ pub struct App {
     pub disturbed_cases: usize,
     /// F6: the disk when the core emitted a held `SnapshotForUndo`.
     emitted: HashMap<OpId, RawObs>,
+    /// F6: an outside commit/fetch moved refs while no `StateRead` landed yet.
+    pub replay_outside_moved: bool,
 }
 
 impl App {
@@ -280,6 +282,7 @@ impl App {
             schedule: scheduled.then(Schedule::default),
             disturbed_cases: 0,
             emitted: HashMap::new(),
+            replay_outside_moved: false,
         };
         if scheduled {
             if let Some(schedule) = &mut app.schedule {
@@ -458,8 +461,10 @@ impl App {
                 }
                 self.args_of.insert(op, args.clone());
                 let planned = self.planned_for(op);
-                self.check_expect_head(&planned.head, &expect.head, "RunGit");
-                self.check_expect_index(&planned.index, &expect.index, "RunGit");
+                if !(self.schedule.is_some() && self.replay_outside_moved) {
+                    self.check_expect_head(&planned.head, &expect.head, "RunGit");
+                    self.check_expect_index(&planned.index, &expect.index, "RunGit");
+                }
                 self.before_shell(op, planned, None, |app, obs, planned| {
                     app.precheck_r01(&args, &expect.head, planned, obs)
                 });
@@ -1443,17 +1448,29 @@ impl App {
                 self.push_local = Some(name.clone());
             }
             if let Some(app) = app {
-                let mut enc = Enc::new(9, &mut self.recorder.interner);
-                enc.bool(read)
-                    .head(&obs.head)
-                    .moid(tracking.as_deref())
-                    .bool(*force_with_lease);
-                match app {
-                    Err(code) => enc.n(0).n(code),
-                    Ok(lease) => enc.n(1).moid(lease.as_deref()),
-                };
-                let ns = enc.ns;
-                self.recorder.push(ns, "R06a request_push");
+                let snap_tracking = old.snapshot.disk().and_then(|disk| {
+                    disk.refs
+                        .refs
+                        .get(&to.tracking_ref())
+                        .map(std::string::ToString::to_string)
+                });
+                if self.schedule.is_some() && tracking != snap_tracking {
+                    // F6: an outside fetch moved the tracking ref on disk
+                    // before a `StateRead` landed; `R06a` assumes disk == snap.
+                    self.disturbed_cases += 1;
+                } else {
+                    let mut enc = Enc::new(9, &mut self.recorder.interner);
+                    enc.bool(read)
+                        .head(&obs.head)
+                        .moid(tracking.as_deref())
+                        .bool(*force_with_lease);
+                    match app {
+                        Err(code) => enc.n(0).n(code),
+                        Ok(lease) => enc.n(1).moid(lease.as_deref()),
+                    };
+                    let ns = enc.ns;
+                    self.recorder.push(ns, "R06a request_push");
+                }
             }
         }
         // R06b and R06c, at dispatch.

@@ -26,8 +26,9 @@ use std::time::{Duration, SystemTime};
 
 use invoke_core::event::ALL_AREAS;
 use invoke_core::{
-    BranchName, ChangeSet, Command, Event, FileAction, FileRequest, IndexId, OpOutcome, PullMode,
-    RemoteBranch, RepoPath, WriteRequest,
+    BranchName, ChangeSet, Command, Event, FileAction, FileRequest, IndexId, Oid, OpOutcome, Patch,
+    PullMode, RebaseAction, RebasePlan, RemoteBranch, RepoPath, Selection, StageRequest,
+    WriteRequest,
 };
 use shell::probe::{self, RunTag, ShellStep, StepHook};
 
@@ -63,8 +64,20 @@ pub fn replay_text(
     text: &str,
     mode: ReplayMode,
 ) -> Result<Report, String> {
+    replay_text_with_editor(model, name, text, mode, None)
+}
+
+/// Replays the ITF text of one trace of `model`, passing an interactive rebase
+/// sequence editor binary when needed (Model 4).
+pub fn replay_text_with_editor(
+    model: Model,
+    name: &str,
+    text: &str,
+    mode: ReplayMode,
+    editor: Option<&Path>,
+) -> Result<Report, String> {
     let trace = itf::parse_trace(text).map_err(|e| format!("{name}: {e}"))?;
-    replay_trace(model, name, &trace, mode)
+    replay_trace_with_editor(model, name, &trace, mode, editor)
 }
 
 /// Replays one parsed trace; every failure names the file, the step `k`,
@@ -74,6 +87,17 @@ pub fn replay_trace(
     name: &str,
     trace: &ItfTrace,
     mode: ReplayMode,
+) -> Result<Report, String> {
+    replay_trace_with_editor(model, name, trace, mode, None)
+}
+
+/// Replays one parsed trace with an optional rebase sequence editor binary.
+pub fn replay_trace_with_editor(
+    model: Model,
+    name: &str,
+    trace: &ItfTrace,
+    mode: ReplayMode,
+    editor: Option<&Path>,
 ) -> Result<Report, String> {
     let fail = |e: ReplayError| format!("{name} ({model}): {e}");
     let steps = replay::translate_trace(model, trace).map_err(fail)?;
@@ -89,7 +113,7 @@ pub fn replay_trace(
         });
     }
     let run = catch_unwind(AssertUnwindSafe(|| -> Result<Report, ReplayError> {
-        let mut driver = Driver::new(model, trace, steps)?;
+        let mut driver = Driver::new(model, trace, steps, editor)?;
         driver.run()?;
         let code = driver.code_lines()?;
         replay::compare(model, trace, &observable, &code)?;
@@ -145,6 +169,10 @@ enum Mutation {
     Release(Release),
     /// An editor saves `a.txt`.
     EditWorktree { text: String },
+    /// A foreign process dies leaving its existing `index.lock` on disk.
+    Crash,
+    /// Model 4: outside index change (e.g. between RebaseCheck and SequencerRecheck).
+    StageOther { path: &'static str, text: String },
 }
 
 #[derive(Clone, Debug)]
@@ -187,6 +215,8 @@ impl Mutation {
             Mutation::TakeLock => OutsideKind::LockAcquireForeign,
             Mutation::Release(_) => OutsideKind::LockReleaseForeign,
             Mutation::EditWorktree { .. } => OutsideKind::WorktreeEdit,
+            Mutation::Crash => OutsideKind::OutsideCrash,
+            Mutation::StageOther { .. } => OutsideKind::OutsideOther,
         }
     }
 
@@ -196,6 +226,13 @@ impl Mutation {
         match self {
             Mutation::TakeLock => fs::write(&lock, b"outside").expect("take index.lock"),
             Mutation::EditWorktree { text } => dir.write(content::FILES[0], text),
+            Mutation::Crash => {
+                assert!(lock.exists(), "outsideCrash expects index.lock on disk");
+            }
+            Mutation::StageOther { path, text } => {
+                dir.write(path, text);
+                assert!(dir.git(&["add", "--", path]).ok, "outside git add");
+            }
             Mutation::Release(release) => {
                 let _ = fs::remove_file(&lock);
                 match release {
@@ -302,7 +339,12 @@ fn unsupported(k: usize, action: Action, why: &str) -> ReplayError {
 }
 
 impl<'t> Driver<'t> {
-    fn new(model: Model, trace: &'t ItfTrace, steps: Vec<TraceStep>) -> Result<Self, ReplayError> {
+    fn new(
+        model: Model,
+        trace: &'t ItfTrace,
+        steps: Vec<TraceStep>,
+        editor: Option<&Path>,
+    ) -> Result<Self, ReplayError> {
         let root = Root::new();
         let app_repo = RepoDir::init(&root.path, "app");
         for (path, text) in content::initial_files() {
@@ -338,7 +380,7 @@ impl<'t> Driver<'t> {
         let mut pre = Prepared::default();
         prepare_init(model, trace, &app_repo, &twin, &remotes, &mut pre)?;
 
-        let app = App::open_scheduled(app_repo, None);
+        let app = App::open_scheduled(app_repo, editor);
         let mut driver = Self {
             model,
             trace,
@@ -451,7 +493,7 @@ impl<'t> Driver<'t> {
                 Action::M1(a) => self.m1(n, step.k, a)?,
                 Action::M2(a) => self.m2(step.k, a)?,
                 Action::M3(a) => self.m3(step.k, a)?,
-                Action::M4(a) => self.m4(step.k, a)?,
+                Action::M4(a) => self.m4(n, step.k, a)?,
                 Action::M5(a) => self.m5(step.k, a)?,
             }
             self.learn_ids(step.k);
@@ -569,6 +611,13 @@ impl<'t> Driver<'t> {
             }) => {
                 assert!(twin.git(&["add", "--", &path.0]).ok, "twin git add");
             }
+            WriteRequest::Stage(StageRequest { patch, .. }) => {
+                assert!(
+                    twin.git_stdin(&["apply", "--cached", "-"], patch.0.as_bytes())
+                        .ok,
+                    "twin git apply --cached"
+                );
+            }
             WriteRequest::Commit {
                 message,
                 amend: false,
@@ -602,6 +651,56 @@ impl<'t> Driver<'t> {
                 }
                 argv.extend(["origin", "main"]);
                 assert!(twin.git(&argv).ok, "twin git push");
+            }
+            WriteRequest::InteractiveRebase { plan, .. } => {
+                let upstream = plan.upstream().to_string();
+                let mut script = String::new();
+                for (oid, action) in plan.steps() {
+                    let verb = match action {
+                        RebaseAction::Pick => "pick",
+                        RebaseAction::Edit => "edit",
+                        RebaseAction::Squash => "squash",
+                        RebaseAction::Fixup => "fixup",
+                        RebaseAction::Drop => "drop",
+                    };
+                    script.push_str(&format!("{verb} {oid}\n"));
+                }
+                let seq = twin.paths.git_dir.join("twin-todo");
+                fs::write(&seq, script).expect("write twin rebase todo");
+                let editor = twin.paths.git_dir.join("twin-seq-editor.sh");
+                fs::write(
+                    &editor,
+                    format!("#!/bin/sh\ncp '{}' \"$1\"\n", seq.to_string_lossy()),
+                )
+                .expect("write twin seq editor");
+                make_executable(&editor);
+                let _ = twin.git_with_env(
+                    &["rebase", "-i", &upstream],
+                    &[("GIT_SEQUENCE_EDITOR", editor.as_os_str())],
+                );
+            }
+            WriteRequest::Continue { operation, .. } => {
+                let args: &[&str] = match operation {
+                    invoke_core::Operation::Rebase { .. } => &["rebase", "--continue"],
+                    invoke_core::Operation::Merge => &["merge", "--continue"],
+                    invoke_core::Operation::CherryPick => &["cherry-pick", "--continue"],
+                    invoke_core::Operation::Revert => &["revert", "--continue"],
+                    invoke_core::Operation::Apply { .. } => &["am", "--continue"],
+                };
+                let _ = twin.git_with_env(args, &[("GIT_EDITOR", std::ffi::OsStr::new("true"))]);
+            }
+            WriteRequest::Skip { .. } => {
+                let _ = twin.git(&["rebase", "--skip"]);
+            }
+            WriteRequest::Abort { operation, .. } => {
+                let args: &[&str] = match operation {
+                    invoke_core::Operation::Rebase { .. } => &["rebase", "--abort"],
+                    invoke_core::Operation::Merge => &["merge", "--abort"],
+                    invoke_core::Operation::CherryPick => &["cherry-pick", "--abort"],
+                    invoke_core::Operation::Revert => &["revert", "--abort"],
+                    invoke_core::Operation::Apply { .. } => &["am", "--abort"],
+                };
+                assert!(twin.git(args).ok, "twin abort {operation:?}");
             }
             other => panic!("the replay twin has no plain-git copy of {other:?}"),
         }
@@ -885,6 +984,7 @@ impl<'t> Driver<'t> {
                     .take_command(|c| matches!(c, Command::RemoveStaleLock))
                     .ok_or_else(|| ReplayError::at(k, a.label(), "no RemoveStaleLock held"))?;
                 self.app.run_command(command);
+                let _ = fs::remove_file(self.twin.paths.git_dir.join("index.lock"));
             }
             M1::ShellReadIndex
             | M1::ShUndoSnap
@@ -908,17 +1008,12 @@ impl<'t> Driver<'t> {
                     "`shellReadLock` without its `shellReadIndex`",
                 ));
             }
-            M1::OutsideLock | M1::OutsideRelease | M1::OutsideWorktreeEdit => {
+            M1::OutsideLock
+            | M1::OutsideRelease
+            | M1::OutsideWorktreeEdit
+            | M1::OutsideCrash => {
                 let mutation = self.m1_mutation(k, a)?;
                 self.outside_now(mutation);
-            }
-            M1::OutsideCrash => {
-                return Err(unsupported(
-                    k,
-                    act,
-                    "a git that dies holding `index.lock` leaves the disk exactly as \
-                     `outsideLock` did; the code (and the F5 projection) cannot see it",
-                ));
             }
             M1::ShellReadFailed | M1::CoreReadFailed => {
                 return Err(unsupported(
@@ -927,8 +1022,43 @@ impl<'t> Driver<'t> {
                     "a failing read is realised only in Model 5 (corrupt HEAD)",
                 ));
             }
-            M1::UserPatchStage
-            | M1::UserDiscardPatch
+            M1::UserPatchStage => {
+                let stale = self
+                    .pick(k, "stale")
+                    .and_then(Itf::as_bool)
+                    .unwrap_or(false);
+                if stale && self.app.is_idle() {
+                    return Err(unsupported(
+                        k,
+                        act,
+                        "a `stale` request refused on arrival is projected as `coreOther`",
+                    ));
+                }
+                self.m1_needs_undo(k, act)?;
+                let based_on = if stale {
+                    IndexId::Absent
+                } else {
+                    self.snapshot_index()
+                };
+                let text = format!("replay patch edit {}\n", self.next_unique());
+                self.app.repo.write(content::FILES[0], &text);
+                self.twin.write(content::FILES[0], &text);
+                let diff = self.app.repo.git(&["diff", "--", content::FILES[0]]);
+                assert!(
+                    diff.ok && !diff.stdout.is_empty(),
+                    "patch stage needs a non-empty worktree diff"
+                );
+                let patch = Patch(String::from_utf8_lossy(&diff.stdout).into_owned());
+                self.app.deliver(Event::StageRequested(StageRequest {
+                    selection: Selection::Hunk {
+                        path: RepoPath(content::FILES[0].into()),
+                        hunk: 0,
+                    },
+                    patch,
+                    based_on,
+                }));
+            }
+            M1::UserDiscardPatch
             | M1::UserDiscardPath
             | M1::UserUndo
             | M1::UserRunGitPlain => {
@@ -1103,6 +1233,7 @@ impl<'t> Driver<'t> {
         let act = Action::M1(a);
         Ok(match a {
             M1::OutsideLock => Mutation::TakeLock,
+            M1::OutsideCrash => Mutation::Crash,
             M1::OutsideWorktreeEdit => Mutation::EditWorktree {
                 text: format!("worktree edit {}\n", self.next_unique()),
             },
@@ -1264,6 +1395,17 @@ impl<'t> Driver<'t> {
                         }
                     }
                 }
+                // In Model 2 `userCommit` is the user's own local commit: HEAD
+                // and index advance in the snapshot while `snapTracking` stays
+                // where the last read left it (not modelled as a separate
+                // `coreStateRead`).
+                if let invoke_core::Snapshot::Read { disk, .. } = &mut self.app.state.snapshot
+                    && let Ok(fresh) = shell::read::read_state(&self.app.repo.paths)
+                {
+                    disk.head = fresh.head;
+                    disk.index = fresh.index;
+                }
+                self.app.replay_outside_moved = true;
                 self.app.record_outside(OutsideKind::OutsideCommit);
             }
             M2::UserRequestFetch => {
@@ -1334,6 +1476,7 @@ impl<'t> Driver<'t> {
                     self.app.run_command(command);
                 }
                 self.deliver_held(k, act, |e| matches!(e, Event::StateRead { .. }))?;
+                self.app.replay_outside_moved = false;
             }
             M2::CoreOther | M2::Quiescent => unreachable!("filtered before the run"),
         }
@@ -1412,12 +1555,162 @@ impl<'t> Driver<'t> {
 
     // ---- Model 4: rebase_flow ----------------------------------------------
 
-    fn m4(&mut self, k: usize, a: M4) -> Result<(), ReplayError> {
-        Err(unsupported(
-            k,
-            Action::M4(a),
-            "Model 4 (rebase_flow) has a translator but no fixture realisation yet",
-        ))
+    fn m4(&mut self, n: usize, k: usize, a: M4) -> Result<(), ReplayError> {
+        let act = Action::M4(a);
+        match a {
+            M4::UserEditPlan => {
+                let upstream = self.app.repo.git(&["rev-parse", "HEAD~2"]).text();
+                let list = self
+                    .app
+                    .repo
+                    .git(&["rev-list", "--reverse", "HEAD~2..HEAD"])
+                    .text();
+                let commits: Vec<Oid> = list
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|h| Oid::from_hex(h.trim()).expect("valid commit oid"))
+                    .collect();
+                assert!(commits.len() >= 2, "Model 4 needs >=2 commits on branch a");
+                let mut steps = Vec::with_capacity(commits.len());
+                steps.push((commits[0].clone(), RebaseAction::Edit));
+                for c in &commits[1..] {
+                    steps.push((c.clone(), RebaseAction::Pick));
+                }
+                let plan = RebasePlan::new(Oid::from_hex(&upstream).expect("valid upstream"), steps)
+                    .expect("valid rebase plan");
+                self.app.deliver(Event::RebasePlanEdited(plan));
+            }
+            M4::UserStartRebase => self.app.deliver(Event::RebaseStartRequested),
+            M4::UserAbort => self.app.deliver(Event::AbortRequested),
+            M4::UserRebaseCancel => self.app.deliver(Event::RebaseCancelRequested),
+            M4::UserContinue => self.app.deliver(Event::ContinueRequested),
+            M4::UserSkip => self.app.deliver(Event::SkipRequested),
+            M4::WatcherEvent => self.app.deliver(Event::DiskChanged(ChangeSet(
+                ALL_AREAS.into_iter().collect(),
+            ))),
+            M4::UserRefresh => self.app.deliver(Event::RefreshRequested),
+            M4::ShellUndoSnapshot => {
+                let command = self
+                    .take_command(|c| matches!(c, Command::SnapshotForUndo(_)))
+                    .ok_or_else(|| ReplayError::at(k, a.label(), "no SnapshotForUndo held"))?;
+                self.run_hooked(command, Plan::new(), m4_label);
+            }
+            M4::CoreUndoSnapshotTaken => {
+                self.deliver_held(k, act, |e| matches!(e, Event::UndoSnapshotTaken { .. }))?;
+            }
+            M4::ShellCheck | M4::ShellRecheck | M4::GitRun => self.m4_segment(n, k, a)?,
+            M4::CoreOpFinished => {
+                self.deliver_held(k, act, |e| matches!(e, Event::OpFinished(..)))?;
+            }
+            M4::ShellRead => {
+                let command = self
+                    .take_command(|c| matches!(c, Command::ReadState { .. }))
+                    .ok_or_else(|| ReplayError::at(k, a.label(), "no ReadState held"))?;
+                self.app.run_command(command);
+            }
+            M4::CoreStateRead => {
+                self.deliver_held(k, act, |e| matches!(e, Event::StateRead { .. }))?;
+            }
+            M4::OutsideAbort => {
+                for dir in [&self.app.repo, &self.twin] {
+                    assert!(dir.git(&["rebase", "--abort"]).ok, "outside rebase --abort");
+                }
+                self.app.record_outside(OutsideKind::OutsideRebaseAbort);
+            }
+            M4::OutsideRebaseDir => {
+                for dir in [&self.app.repo, &self.twin] {
+                    assert!(dir.git(&["switch", "-q", "b"]).ok, "outside switch b");
+                    let list = dir.git(&["rev-list", "--reverse", "main..b"]).text();
+                    let commits: Vec<&str> = list.lines().filter(|l| !l.trim().is_empty()).collect();
+                    assert!(commits.len() >= 2, "branch b needs >=2 commits");
+                    let mut script = format!("edit {}\n", commits[0]);
+                    for c in &commits[1..] {
+                        script.push_str(&format!("pick {c}\n"));
+                    }
+                    let seq = dir.paths.git_dir.join("outside-todo");
+                    fs::write(&seq, script).expect("write outside todo");
+                    let editor = dir.paths.git_dir.join("outside-seq-editor.sh");
+                    fs::write(
+                        &editor,
+                        format!("#!/bin/sh\ncp '{}' \"$1\"\n", seq.to_string_lossy()),
+                    )
+                    .expect("write outside seq editor");
+                    make_executable(&editor);
+                    let res = dir.git_with_env(
+                        &["rebase", "-i", "main"],
+                        &[("GIT_SEQUENCE_EDITOR", editor.as_os_str())],
+                    );
+                    assert!(res.ok, "outside rebase -i on b failed: {}", res.stderr);
+                }
+                self.app.record_outside(OutsideKind::OutsideRebaseDir);
+            }
+            M4::OutsideMerge => {
+                for dir in [&self.app.repo, &self.twin] {
+                    let res = dir.git(&["merge", "--no-commit", "conflict_branch"]);
+                    assert!(!res.ok, "outsideMerge expected a conflict");
+                }
+                self.app.record_outside(OutsideKind::OutsideMerge);
+            }
+            M4::OutsideOther => {
+                let mutation = Mutation::StageOther {
+                    path: content::FILES[3],
+                    text: format!("outside m4 {}\n", self.next_unique()),
+                };
+                self.outside_now(mutation);
+            }
+            other => {
+                return Err(unsupported(
+                    k,
+                    Action::M4(other),
+                    "this Model 4 action has no fixture realisation yet",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn m4_segment(&mut self, n: usize, k: usize, a: M4) -> Result<(), ReplayError> {
+        let command = self
+            .take_command(|c| matches!(c, Command::RunGit { .. }))
+            .ok_or_else(|| ReplayError::at(k, a.label(), "no RunGit held for Model 4"))?;
+        let is_shell = |x: M4| matches!(x, M4::ShellCheck | M4::ShellRecheck | M4::GitRun);
+        let is_outside = |x: M4| matches!(x, M4::OutsideOther);
+        let mut end = n;
+        let mut last_shell = n;
+        for (m, later) in self.steps.iter().enumerate().skip(n + 1) {
+            let Some(Action::M4(x)) = later.action else {
+                break;
+            };
+            if is_shell(x) {
+                last_shell = m;
+                end = m;
+            } else if is_outside(x) {
+                end = m;
+            } else {
+                break;
+            }
+        }
+        let end = last_shell.min(end);
+        let mut plan = Plan::new();
+        let mut labelled = 1usize;
+        let inside: Vec<TraceStep> = self.steps[n + 1..=end].to_vec();
+        for step in inside {
+            let Some(Action::M4(x)) = step.action else {
+                continue;
+            };
+            if is_shell(x) {
+                labelled += 1;
+            } else if x == M4::OutsideOther {
+                let mutation = Mutation::StageOther {
+                    path: content::FILES[3],
+                    text: format!("outside m4 {}\n", self.next_unique()),
+                };
+                plan.push((labelled, mutation));
+            }
+        }
+        self.run_hooked(command, plan, m4_label);
+        self.done_until = self.steps[end].k;
+        Ok(())
     }
 
     // ---- Model 5: notices_core ---------------------------------------------
@@ -1589,18 +1882,35 @@ impl<'t> Driver<'t> {
         let lock = self.app.repo.paths.git_dir.join("index.lock");
         let hooks = self.app.repo.paths.git_dir.join("hooks");
         let mut cleanup: Vec<PathBuf> = Vec::new();
+        let mut restore_remote: Option<(PathBuf, PathBuf)> = None;
         match outcome.as_str() {
-            "Ok" | "Failed" => {}
-            "Collision" => {
-                if lock.exists() {
-                    return Err(unsupported(
-                        k,
-                        act,
-                        "a collision while the lock is already held",
-                    ));
+            "Ok" => {}
+            "Failed" => {
+                let is_net = matches!(
+                    &command,
+                    Command::RunGit {
+                        args: invoke_core::GitArgs::Fetch { .. } | invoke_core::GitArgs::Push { .. },
+                        ..
+                    }
+                );
+                if is_net {
+                    let remote = self.remotes.as_ref().expect("remotes").app.clone();
+                    let hidden = remote.with_extension("offline");
+                    fs::rename(&remote, &hidden).expect("take the remote offline");
+                    restore_remote = Some((hidden, remote));
+                } else {
+                    fs::create_dir_all(&hooks).expect("hooks dir");
+                    let hook = hooks.join("pre-commit");
+                    fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("failing pre-commit hook");
+                    make_executable(&hook);
+                    cleanup.push(hook);
                 }
-                fs::write(&lock, b"transient").expect("take lock");
-                cleanup.push(lock.clone());
+            }
+            "Collision" => {
+                if !lock.exists() {
+                    fs::write(&lock, b"transient").expect("take lock");
+                    cleanup.push(lock.clone());
+                }
             }
             "Cancelled" => {
                 fs::create_dir_all(&hooks).expect("hooks dir");
@@ -1635,6 +1945,9 @@ impl<'t> Driver<'t> {
             other => return Err(unsupported(k, act, &format!("outcome `{other}`"))),
         }
         self.run_hooked(command, Plan::new(), m1_label);
+        if let Some((hidden, remote)) = restore_remote {
+            fs::rename(&hidden, &remote).expect("bring the remote back");
+        }
         for path in cleanup {
             let _ = fs::remove_file(path);
         }
@@ -1684,12 +1997,16 @@ fn prepare_init(
         Model::FetchVsLocal => {
             let tracking = init.get("tracking").and_then(Itf::as_int);
             let read = init.get("snapRead").and_then(Itf::as_bool);
-            if tracking != Some(0) || read != Some(true) {
+            if !matches!(tracking, Some(0 | -1)) || read != Some(true) {
                 return bad(
                     "unsupported by the replay driver: Model 2 traces must start with \
-                     `tracking = 0` and `snapRead = true` (the F5 projection writes a \
-                     missing tracking ref / snapshot as the remote's id)",
+                     `tracking in {-1, 0}` and `snapRead = true`",
                 );
+            }
+            if tracking == Some(-1) {
+                for dir in [app, twin] {
+                    let _ = dir.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+                }
             }
             pre.read_lands = true;
         }
@@ -1732,7 +2049,40 @@ fn prepare_init(
             }
         }
         Model::RebaseFlow => {
-            return bad("unsupported by the replay driver: Model 4 (rebase_flow) fixture");
+            // Set up main (base + m2), branch `a` (checked out, 2 commits a1/a2),
+            // branch `b` (2 commits b1/b2), and `conflict_branch` (conflicts with `a` on a.txt).
+            for dir in [app, twin] {
+                let base = dir.git(&["rev-parse", "HEAD"]).text();
+                // Advance main by 1 commit (m2) on a non-conflicting file.
+                dir.write("main_only.txt", "main commit\n");
+                assert!(dir.git(&["add", "--", "main_only.txt"]).ok);
+                assert!(dir.git(&["commit", "-q", "-m", "main2"]).ok);
+
+                // Branch `b` from base with 2 commits.
+                assert!(dir.git(&["switch", "-q", "-c", "b", &base]).ok);
+                dir.write("b1.txt", "b1\n");
+                assert!(dir.git(&["add", "--", "b1.txt"]).ok);
+                assert!(dir.git(&["commit", "-q", "-m", "b1"]).ok);
+                dir.write("b2.txt", "b2\n");
+                assert!(dir.git(&["add", "--", "b2.txt"]).ok);
+                assert!(dir.git(&["commit", "-q", "-m", "b2"]).ok);
+
+                // Branch `conflict_branch` from base editing a.txt differently.
+                assert!(dir.git(&["switch", "-q", "-c", "conflict_branch", &base]).ok);
+                dir.write(content::FILES[0], "conflict branch version\n");
+                assert!(dir.git(&["add", "--", content::FILES[0]]).ok);
+                assert!(dir.git(&["commit", "-q", "-m", "conflict"]).ok);
+
+                // Branch `a` from base with 2 commits (editing a.txt so conflict_branch conflicts).
+                assert!(dir.git(&["switch", "-q", "-c", "a", &base]).ok);
+                dir.write("a1.txt", "a1\n");
+                assert!(dir.git(&["add", "--", "a1.txt"]).ok);
+                assert!(dir.git(&["commit", "-q", "-m", "a1"]).ok);
+                dir.write(content::FILES[0], "branch a version\n");
+                assert!(dir.git(&["add", "--", content::FILES[0]]).ok);
+                assert!(dir.git(&["commit", "-q", "-m", "a2"]).ok);
+            }
+            pre.read_lands = true;
         }
         Model::NoticesCore => {
             let fresh = init
@@ -1740,6 +2090,17 @@ fn prepare_init(
                 .and_then(|c| c.get("fresh"))
                 .and_then(Itf::as_str);
             pre.read_lands = fresh == Some("Fresh");
+            let has_other = trace.states.iter().any(|s| {
+                itf::action_taken(s) == Some(M5::UserRequest.label())
+                    && s.get("ev").and_then(|e| e.get("kind")).and_then(Itf::as_str)
+                        == Some("Other")
+            });
+            if has_other {
+                for dir in [app, twin] {
+                    dir.write(content::FILES[1], "staged for a replay commit\n");
+                    assert!(dir.git(&["add", "--", content::FILES[1]]).ok);
+                }
+            }
             if init.get("diskLock").and_then(Itf::as_bool) == Some(true) {
                 for dir in [app, twin] {
                     fs::write(dir.paths.git_dir.join("index.lock"), b"outside").expect("lock");
@@ -1858,6 +2219,31 @@ fn m1_label(step: &ShellStep, st: &mut LabelState) -> bool {
         | ShellStep::CancelPoll { .. }
         | ShellStep::CancelSignalled
         | ShellStep::ShellOutcome { .. } => false,
+    }
+}
+
+/// Whether `step` is one labelled Model 4 shell step (`RebaseFlow`).
+fn m4_label(step: &ShellStep, st: &mut LabelState) -> bool {
+    match step {
+        ShellStep::UndoSnapStart => {
+            st.in_undo_snap = true;
+            false
+        }
+        ShellStep::UndoSnapDone { .. } => {
+            st.in_undo_snap = false;
+            true
+        }
+        _ if st.in_undo_snap => false,
+        ShellStep::RebaseCheck { ok } => {
+            st.after_rebase_check = *ok;
+            true
+        }
+        ShellStep::SequencerRecheck { .. } => {
+            st.after_rebase_check = false;
+            true
+        }
+        ShellStep::GitExited { tag, .. } => !matches!(tag, RunTag::Preflight | RunTag::Clone),
+        _ => false,
     }
 }
 
