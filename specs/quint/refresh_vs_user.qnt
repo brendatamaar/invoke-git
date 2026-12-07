@@ -813,8 +813,9 @@ module refresh_vs_user {
           nondet nextV = (if (r.op.writesIndex) disk.vers.union(Set(disk.hiVer + 1)) else Set(disk.idx.ver)).oneOf()
           val willMore = more and r1.runs < r.op.maxRuns
           // `runner.rs:757` `classify_stash_save`: `git stash push` exits 0
-          // ("No local changes to save") and is classified `ErrorClass::Expected`.
-          nondet stashNoop = (if (not(willMore) and not(r.op.sequencer) and not(r.op.writesIndex)) Bool else Set(false)).oneOf()
+          // ("No local changes to save", even if git refreshed index stat data)
+          // and is classified `ErrorClass::Expected`.
+          nondet stashNoop = (if (not(willMore) and not(r.op.sequencer)) Bool else Set(false)).oneOf()
           val d0 = if (r.op.writesIndex) setVer(disk, nextV) else disk
           val d = if (r.op.movesHead) setHead(d0, nextH) else d0
           val l = if (r.op.writesIndex) log.append(applied(r, disk, false, false, false, disk.wt)) else log
