@@ -97,9 +97,9 @@ A Quint action that relies on a decision proved in Bend is listed here, so the t
 
 | Quint action | Model | Bend decision function it relies on | Status |
 | --- | --- | --- | --- |
-| `shCheckLock`, `shCheckValues`, `shAcquire`, `shVerify`, `shInstall` | `specs/quint/refresh_vs_user.qnt` (Model 1) | `lock_free` (`R01a`), `values` (`R01b`), `acquire` (`R01c`), `index_id` (`R02`) | active (F4 + F5) |
-| `coreOpFinished` (retry) | `specs/quint/refresh_vs_user.qnt` (Model 1), `specs/quint/notices_core.qnt` (Model 5) | `execute_prechecks` (`R01`): second attempt still passes prechecks; retry ceiling itself is policy `R14` | active (F4 + F5) |
-| `shellCheck`, `shellRecheck` | `specs/quint/explore/rebase_flow.qnt` (Model 4) | `lock_free`/`values` (`R01a/b`), `rebase_check` (`R05b`) | active (F4 + F5) |
+| `shCheckLock`, `shCheckValues`, `shCheckRefs`, `shAcquire`, `shVerify`, `shInstall` | `specs/quint/refresh_vs_user.qnt` (Model 1) | `lock_free` (`R01a`), `values` (`R01b`), `acquire` (`R01c`), `refs_ok` (`R01e`), `index_id` (`R02`) | active (F4 + F5 + F6) |
+| `coreOpFinished` (retry) | `specs/quint/refresh_vs_user.qnt` (Model 1), `specs/quint/notices_core.qnt` (Model 5) | `execute_prechecks` (`R01`): second attempt still passes prechecks; retry ceiling itself is policy `R14` | active (F4 + F5 + F6) |
+| `shRebaseCheck`, `shSequencerRecheck`, `shellCheck`, `shellRecheck` | `specs/quint/refresh_vs_user.qnt` (Model 1), `specs/quint/explore/rebase_flow.qnt` (Model 4) | `lock_free`/`values` (`R01a/b`), `rebase_check` (`R05b`) | active (F4 + F5 + F6) |
 | `userContinue`, `userSkip`, `userAbort`, `userRebaseCancel` | `specs/quint/explore/rebase_flow.qnt` (Model 4) | `plan_control` (`R05a`: `check_operation` + gates) | active (F4 + F5) |
 | `userRequestPush` / `userForcePush` | `specs/quint/fetch_vs_local.qnt` (Model 2), `specs/quint/explore/rebase_flow.qnt` (Model 4) | `request_push` (`R06a`), `dispatch_push` (`R06b`), `push_argv` (`R06c`) | active (F4 + F5) |
 | `userCancel`, `shellCheckCancel` | `specs/quint/cancel.qnt` (Model 3) | `may_kill`, `cancel` (`R10`) | active (F4 + F5) |
@@ -170,9 +170,10 @@ Quint models the concurrent policies and interleavings (`specs/CLASSIFICATION.md
 - Actors: user requests, collisions & single retry (`R14`), stale-lock removal, read failures & recovery (P20 `C1`–`C4`), plus UI banners & hover in `notices.qnt`
 - Verified: `quint run` 10,000 × 30 and `quint verify` 6 steps on both; TLC trace validation on `notices_core`
 
-**Known gaps**
+**Known gaps** (see also "Open gaps after F6" below for the full consolidated list including `F5-2` `read.rs` `intent-to-add` `' A'` vs `'DA'` and `F5-3` `Job::landed` on non-undo ops)
 
 - **F5-1 (open, `specs/FINDINGS.md`):** `DiscardPatch` (`crates/shell/src/discard.rs:355`) holds no worktree lock; a concurrent editor edit between `CheckValues` and `git apply` is classified as `ErrorClass::Bug` rather than `PreconditionChanged` (`strict_discardCollisionNeverClassedBug` in Model 1).
+- **F5-2 & F5-3 (open, `specs/FINDINGS.md`):** `crates/shell/src/read.rs` `intent-to-add` status mismatch (`' A'` vs `'DA'`, Law 11) and `Job::landed` returning `false` for killable non-undo ops (`runner.rs:808-809`).
 - **B-R3 (open, `specs/FINDINGS.md`):** Check-then-spawn window on `Push` allows an outside rebase to start between `shellCheck` and `gitRun` (`law10NoPushWhileRebasing` in `explore/rebase_flow.qnt`).
 - **B-C5 (open, Windows only):** Windows hard-kill (`ProcessTree::terminate`) leftover locks (`initWindows` in `cancel.qnt`) cannot be tested on headless Linux; tracked on the Windows verification checklist.
 - **Model 5 UI (`notices.qnt`):** `crates/app` banner & hover states (`RepoView`) are not trace-validated on headless Linux (`sync: unconfirmed`); `notices_core.qnt` validates the core half.
