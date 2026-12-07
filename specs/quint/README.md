@@ -14,7 +14,7 @@ Read `specs/BRIEF.md` first. A **model** is a Quint spec of policies and interle
 - **Model-to-code replay (`specs/quint/replay/`):** 5 witness modules (`*_witnesses.qnt`, importing the models unchanged with parity-checked `act` tables) and 20 regression ITF traces (`traces/<model>/<case>.itf.json`) extracted by `cargo xtask replay-extract` and replayed on real `core` + `shell` by `cargo test -p harness --test model_replay` on every push.
 - **Exploratory models (`specs/quint/explore/`):**
   - `explore/rebase_flow.qnt` (Model 4, post-P17) — trace-validated by `cargo xtask trace-check`, kept outside CI `quint run` / `quint verify` because `B-R3` (`law10NoPushWhileRebasing`) remains open (`specs/FINDINGS.md`, `docs/DECISIONS.md` 2026-12-07 Q3).
-  - `explore/{a-queue,b-phases,c-notices,f5-trace-spike}/` — F1 exploratory models and the F5 Bagian 1 mechanism spike.
+  - `explore/{a-queue,b-phases,c-notices,f5-trace-spike}/` — frozen historical archives from F1 exploratory formalization and the F5 Bagian 1 spike (not in CI, not maintained).
 
 ## Pinned versions
 
