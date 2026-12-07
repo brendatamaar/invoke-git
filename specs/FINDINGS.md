@@ -495,6 +495,13 @@ Phase F5 updated Models 1–3 (`refresh_vs_user`, `fetch_vs_local`, `cancel`) to
 - **User impact:** A concurrent editor save during a hunk/line discard surfaces an internal-bug notice instead of a precondition-changed notice.
 - **Status:** Open (out of scope for F5 per `docs/phases/F5-trace-validation.md`; kept as `strict_discardCollisionNeverClassedBug` while `collisionNeverClassedBug` covers the P15b staging boundary `FileStage`/`PatchStage` per `docs/DECISIONS.md` 2026-12-07 Q3).
 
+#### F5-2. `read_state` misclassifies an `intent-to-add` index entry as `' A'` instead of `'DA'` when `HEAD` already contains the path (Law 11)
+- **Law / invariant:** Law 11 — app state equals state derived from `.git` on disk (`crates/harness/src/world.rs:2009`).
+- **Tool & status:** Sequence-level conformance (`crates/harness/tests/model_based.rs::second_half::model_based_sequences_second_half`, proptest shrunk to 8 steps; pre-existing on `main` `e5a0795`, unrelated to F5's `trace-probe` seam).
+- **Minimal reproducer (8 steps):** `WriteFile(0)` → `OutsideCommitAll` → `WriteFile(2)` → `OutsideIntentToAdd` (`git add -N -- ita.txt`) → `StageThenUnstage(2)` (saves index bytes `T1` holding `ita.txt` as `intent-to-add`) → `OutsideCommitAll` (`git commit -a` commits `ita.txt` into `HEAD`) → `InteractiveRebase(2, Squash, Continue)` → `Undo` (restores `T1.index` over the rebased `HEAD` that already contains `ita.txt`).
+- **Observed mismatch:** `git status --porcelain` reports `("ita.txt", 'D', 'A', None)` (deleted from `HEAD`→index because index has an `intent-to-add` entry, added in index→worktree), whereas `crates/shell/src/read.rs::read_state` reports `("ita.txt", ' ', 'A', None)`.
+- **Status:** Open (product bug in `crates/shell/src/read.rs` / `gix` status mapping, out of scope for F5).
+
 ### Status of Earlier Open Quint Findings in F5
 
 - **B-R3 (`law10NoPushWhileRebasing`, check-then-spawn window on `Push`) — still open:** Re-confirmed on post-P17 `specs/quint/explore/rebase_flow.qnt`. While P17 resolved `B-R1` (`Operation::Rebase.origin`), `B-R2` (`RebaseCancelRequested` vs `AbortRequested`), and `R22` (`RebasePause::NoCommit` / `StagedChanges`), an outside process can still start a rebase between `KPush`'s `shellCheck` and `gitRun`, violating `law10NoPushWhileRebasing`. Additionally, an outside `git rebase --abort` between `shellRecheck` (`runner.rs:723`) and `gitRun` (`runner.rs:734`) reaches `controlMismatch` (`git` itself rejects on clean disk so `movedUntargeted` stays false). Per Q3 (`docs/DECISIONS.md` 2026-12-07), `rebase_flow.qnt` is kept in `specs/quint/explore/rebase_flow.qnt` (excluded from `.github/workflows/quint.yml` and `cargo xtask quint-verify`, while trace-validated by `cargo xtask trace-check`).
