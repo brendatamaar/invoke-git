@@ -168,7 +168,14 @@ impl DiscardRunner {
                 .args(run.args)
                 .envs(self.env.iter().cloned())
                 .env("GIT_INDEX_FILE", self.paths.git_dir.join("index"));
-            let done = run_child(command, None, None, &Control::default()).map_err(environment)?;
+            let done = run_child(
+                command,
+                None,
+                None,
+                &Control::default(),
+                crate::probe::RunTag::DiscardCheckout,
+            )
+            .map_err(environment)?;
             if !done.success {
                 return Err(Failure {
                     class: ErrorClass::Environment,
@@ -230,7 +237,9 @@ impl DiscardRunner {
         };
         lock.verify(&self.paths, expect)?;
         locate(&self.paths.workdir, path)?;
-        install_file(staged.as_deref(), &full, scratch, path, file, hash)
+        let result = install_file(staged.as_deref(), &full, scratch, path, file, hash);
+        probe_emit!(crate::probe::ShellStep::WorktreeInstall { ok: result.is_ok() });
+        result
     }
 
     fn apply_outcome(
@@ -247,31 +256,45 @@ impl DiscardRunner {
             Err(failure) => return OpOutcome::Failed(failure),
         };
         if self.paths.git_dir.join("index.lock").exists() {
+            probe_emit!(crate::probe::ShellStep::CheckLock { free: false });
             return stale("index.lock exists: another git process is running".into());
         }
+        probe_emit!(crate::probe::ShellStep::CheckLock { free: true });
         match precondition::current(&self.paths) {
             Ok(found) if found.index == *expect_index => {}
             Ok(found) => {
+                probe_emit!(crate::probe::ShellStep::CheckValues { ok: false });
                 return stale(format!(
                     "index changed: expected {expect_index:?}, found {:?}",
                     found.index
                 ));
             }
-            Err(details) => return failed(ErrorClass::Bug, details),
+            Err(details) => {
+                probe_emit!(crate::probe::ShellStep::CheckValues { ok: false });
+                return failed(ErrorClass::Bug, details);
+            }
         }
         let hash = match precondition::open(&self.paths) {
             Ok(repo) => repo.object_hash(),
-            Err(details) => return failed(ErrorClass::Bug, details),
+            Err(details) => {
+                probe_emit!(crate::probe::ShellStep::CheckValues { ok: false });
+                return failed(ErrorClass::Bug, details);
+            }
         };
         let before = match version_on_disk(&full, path, hash) {
             Ok(Some(file)) if file.mode == WorktreeMode::Symlink => {
+                probe_emit!(crate::probe::ShellStep::CheckValues { ok: false });
                 return stale(format!("{} is now a symlink", path.0));
             }
             Ok(before) => before,
-            Err(failure) => return OpOutcome::Failed(failure),
+            Err(failure) => {
+                probe_emit!(crate::probe::ShellStep::CheckValues { ok: false });
+                return OpOutcome::Failed(failure);
+            }
         };
         let found = before.as_ref().map(|file| &file.blob);
         if found != expect_file {
+            probe_emit!(crate::probe::ShellStep::CheckValues { ok: false });
             return stale(format!(
                 "{} changed since the diff was made: expected {expect_file:?}, found {found:?}",
                 path.0
@@ -282,14 +305,19 @@ impl DiscardRunner {
         match self.undo.read_saved(&discard_ref(op), path) {
             Ok(saved) if saved == before => {}
             Ok(saved) => {
+                probe_emit!(crate::probe::ShellStep::CheckValues { ok: false });
                 return stale(format!(
                     "{} changed while it was saved for undo: expected {expect_file:?}, saved {:?}",
                     path.0,
                     saved.map(|file| file.blob)
                 ));
             }
-            Err(details) => return failed(ErrorClass::Bug, details),
+            Err(details) => {
+                probe_emit!(crate::probe::ShellStep::CheckValues { ok: false });
+                return failed(ErrorClass::Bug, details);
+            }
         }
+        probe_emit!(crate::probe::ShellStep::CheckValues { ok: true });
         // Same flags both times, as `git add -p` does. `nowarn` keeps CRLF
         // lines from producing whitespace warnings (or errors, when the
         // user's config says `apply.whitespace=error`).
@@ -303,11 +331,17 @@ impl DiscardRunner {
                 command.arg("--check");
             }
             command.arg("-");
+            let tag = if check {
+                crate::probe::RunTag::DiscardPatchCheck
+            } else {
+                crate::probe::RunTag::DiscardPatchApply
+            };
             let done = match run_child(
                 command,
                 Some(patch.0.as_bytes().to_vec()),
                 None,
                 &Control::default(),
+                tag,
             ) {
                 Ok(done) => done,
                 Err(error) => {

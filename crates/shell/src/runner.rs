@@ -64,8 +64,10 @@ impl Control {
     pub(crate) fn cancel(&self) {
         if !self.defer_cancellation {
             self.cancelled.store(true, Ordering::SeqCst);
+            probe_emit!(crate::probe::ShellStep::CancelFlagSet);
         } else if let Some(server) = lock(&self.askpass).as_ref() {
             self.declined.store(true, Ordering::SeqCst);
+            probe_emit!(crate::probe::ShellStep::CancelFlagSet);
             server.shutdown();
         }
     }
@@ -151,11 +153,18 @@ impl GitRunner {
             events: events.clone(),
         };
         let ops = Arc::clone(&self.ops);
+        #[cfg(feature = "trace-probe")]
+        let probe_sender = crate::probe::current();
         let spawned = thread::Builder::new()
             .name(format!("git op {}", op.0))
             .spawn(move || {
+                #[cfg(feature = "trace-probe")]
+                let _probe_guard = crate::probe::install_opt(probe_sender);
                 let events = job.events.clone();
                 let outcome = job.execute();
+                probe_emit!(crate::probe::ShellStep::ShellOutcome {
+                    outcome: outcome.clone(),
+                });
                 lock(&ops).remove(&op);
                 let _ = events.send(Event::OpFinished(op, outcome));
             });
@@ -203,7 +212,13 @@ impl Job {
         command
             .args(["lfs", "version"])
             .envs(self.env.iter().map(|(key, value)| (key, value)));
-        match run_child(command, None, None, &self.control) {
+        match run_child(
+            command,
+            None,
+            None,
+            &self.control,
+            crate::probe::RunTag::Preflight,
+        ) {
             Ok(done) if done.killed && !done.success => Some(OpOutcome::Cancelled),
             Ok(done) if done.success && done.output.trim_start().starts_with("git-lfs/") => None,
             Ok(_) => Some(failed(
@@ -239,7 +254,13 @@ impl Job {
             // Never refresh the target worktree's index during the read-only
             // cleanliness probe, or the post-probe index guard would see drift.
             .env("GIT_OPTIONAL_LOCKS", "0");
-        match run_child(command, None, None, &self.control) {
+        match run_child(
+            command,
+            None,
+            None,
+            &self.control,
+            crate::probe::RunTag::Preflight,
+        ) {
             Ok(done) if done.killed && !done.success => Some(OpOutcome::Cancelled),
             Ok(done) if !done.success => Some(failed(
                 ErrorClass::Expected,
@@ -558,7 +579,13 @@ impl Job {
             defer_cancellation: true,
             ..Control::default()
         };
-        match run_child(command, None, None, &non_cancel) {
+        match run_child(
+            command,
+            None,
+            None,
+            &non_cancel,
+            crate::probe::RunTag::Preflight,
+        ) {
             Ok(done) => classify(done.success, &done.output),
             Err(error) => failed(ErrorClass::Environment, format!("start git: {error}")),
         }
@@ -692,15 +719,25 @@ impl Job {
         if let Some(trace) = &trace {
             command.env("GIT_TRACE2_EVENT", &trace.path);
         }
-        if crate::rebase::is_sequencer(&self.args)
-            && let Err(failure) = precondition::check(&self.paths, &self.expect)
-        {
-            return OpOutcome::Failed(failure);
+        if crate::rebase::is_sequencer(&self.args) {
+            let recheck = precondition::check(&self.paths, &self.expect);
+            probe_emit!(crate::probe::ShellStep::SequencerRecheck {
+                ok: recheck.is_ok(),
+            });
+            if let Err(failure) = recheck {
+                return OpOutcome::Failed(failure);
+            }
         }
         // A push that has nothing to move cannot be told apart from one
         // that never ran, so remember how the tracking ref stood before.
         let was_pushed = self.pushed();
-        let outcome = match run_child(command, run.stdin, Some(sink), &self.control) {
+        let outcome = match run_child(
+            command,
+            run.stdin,
+            Some(sink),
+            &self.control,
+            crate::probe::RunTag::GitRunner,
+        ) {
             // R04, R11: git was stopped, by a kill or a refused prompt. Only
             // a write that did not land is `Cancelled`; the core drops the
             // undo point of that one.
@@ -856,7 +893,9 @@ pub(crate) fn run_child(
     stdin: Option<Vec<u8>>,
     progress: Option<ProgressSink>,
     control: &Control,
+    tag: crate::probe::RunTag,
 ) -> std::io::Result<Finished> {
+    let _ = tag;
     command
         .stdin(if stdin.is_some() {
             Stdio::piped()
@@ -867,6 +906,7 @@ pub(crate) fn run_child(
         .stderr(Stdio::piped());
     tree::prepare(&mut command);
     let mut child = command.spawn()?;
+    probe_emit!(crate::probe::ShellStep::GitSpawned { tag });
     let tree = ProcessTree::attach(&child);
 
     if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), stdin) {
@@ -880,6 +920,11 @@ pub(crate) fn run_child(
     let stderr = drain(child.stderr.take(), progress);
 
     let (success, killed) = wait(control, &mut child, &tree);
+    probe_emit!(crate::probe::ShellStep::GitExited {
+        tag,
+        success,
+        killed,
+    });
     let mut output = collect(stdout);
     output.push_str(&collect(stderr));
     Ok(Finished {
@@ -893,6 +938,8 @@ pub(crate) fn run_child(
 /// outlives the grace period. Returns (exit success, cancel was sent).
 fn wait(control: &Control, child: &mut Child, tree: &ProcessTree) -> (bool, bool) {
     let mut terminated_at: Option<Instant> = None;
+    #[cfg(feature = "trace-probe")]
+    let (mut polled_unflagged, mut polled_flagged) = (false, false);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return (status.success(), terminated_at.is_some()),
@@ -902,9 +949,21 @@ fn wait(control: &Control, child: &mut Child, tree: &ProcessTree) -> (bool, bool
                 return (false, terminated_at.is_some());
             }
         }
+        let cancelled = control.is_cancelled();
+        #[cfg(feature = "trace-probe")]
+        if cancelled {
+            if !polled_flagged {
+                polled_flagged = true;
+                crate::probe::emit(crate::probe::ShellStep::CancelPoll { cancel_flag: true });
+            }
+        } else if !polled_unflagged {
+            polled_unflagged = true;
+            crate::probe::emit(crate::probe::ShellStep::CancelPoll { cancel_flag: false });
+        }
         match terminated_at {
-            None if control.is_cancelled() => {
+            None if cancelled => {
                 tree.terminate(child);
+                probe_emit!(crate::probe::ShellStep::CancelSignalled);
                 terminated_at = Some(Instant::now());
             }
             Some(at) if at.elapsed() >= GRACE => tree.kill(child),

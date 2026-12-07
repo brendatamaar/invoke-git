@@ -85,7 +85,10 @@ impl UndoRunner {
     /// the `UndoSnapshotTaken` event. `Failed` carries the `OpFinished` for
     /// the operation: the driver must then not run the operation's `RunGit`.
     pub fn snapshot(&self, point: &UndoPoint) -> Snapshotted {
-        match self.try_snapshot(point) {
+        probe_emit!(crate::probe::ShellStep::UndoSnapStart);
+        let result = self.try_snapshot(point);
+        probe_emit!(crate::probe::ShellStep::UndoSnapDone { ok: result.is_ok() });
+        match result {
             Ok(tree) => Snapshotted::Taken(Event::UndoSnapshotTaken { op: point.op, tree }),
             Err(failure) => {
                 Snapshotted::Failed(Event::OpFinished(point.op, OpOutcome::Failed(failure)))
@@ -366,12 +369,30 @@ impl UndoRunner {
             ) {
                 return failed(ErrorClass::PreconditionChanged, details);
             }
-            if let Err(details) = self.move_head(restore) {
+            probe_emit!(crate::probe::ShellStep::GitSpawned {
+                tag: crate::probe::RunTag::UndoReplay,
+            });
+            let moved = self.move_head(restore);
+            probe_emit!(crate::probe::ShellStep::GitExited {
+                tag: crate::probe::RunTag::UndoReplay,
+                success: moved.is_ok(),
+                killed: false,
+            });
+            if let Err(details) = moved {
                 // git refuses a checkout before changing anything.
                 return classify(false, &details);
             }
         }
-        if let Err(details) = refs(true) {
+        probe_emit!(crate::probe::ShellStep::GitSpawned {
+            tag: crate::probe::RunTag::UndoReplay,
+        });
+        let applied_refs = refs(true);
+        probe_emit!(crate::probe::ShellStep::GitExited {
+            tag: crate::probe::RunTag::UndoReplay,
+            success: applied_refs.is_ok(),
+            killed: false,
+        });
+        if let Err(details) = applied_refs {
             // The ref transaction is all or nothing; only `HEAD` may have
             // moved, and that is put back.
             let back = replay.head.as_ref().map_or(String::new(), |restore| {

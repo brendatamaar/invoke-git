@@ -5,6 +5,12 @@ edition.workspace = true
 publish.workspace = true
 description = "IO for Invoke Git: runs the core's commands through gix and the git CLI and reports events."
 
+[features]
+default = []
+# F5 (DECISIONS.md 2026-12-07): opt-in read-only observation probe for
+# sequence-level trace validation. Never enabled in production `app` builds.
+trace-probe = []
+
 [dependencies]
 invoke-core = { path = "../core" }
 askpass = { path = "../askpass" }

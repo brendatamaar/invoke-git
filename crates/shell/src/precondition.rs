@@ -162,12 +162,16 @@ pub fn check(paths: &RepoPaths, expect: &Expect) -> Result<(), Failure> {
     };
     let lock = paths.git_dir.join("index.lock");
     if lock.exists() {
+        probe_emit!(crate::probe::ShellStep::CheckLock { free: false });
         return Err(refuse(format!(
             "{} exists: another git process is running",
             lock.display()
         )));
     }
-    check_values(paths, expect)
+    probe_emit!(crate::probe::ShellStep::CheckLock { free: true });
+    let result = check_values(paths, expect);
+    probe_emit!(crate::probe::ShellStep::CheckValues { ok: result.is_ok() });
+    result
 }
 
 fn check_values(paths: &RepoPaths, expect: &Expect) -> Result<(), Failure> {
@@ -255,19 +259,53 @@ pub(crate) fn read_copy(copy: &Path) -> io::Result<(Vec<u8>, Option<SystemTime>)
 pub(crate) struct IndexLock {
     path: Option<PathBuf>,
     file: Option<File>,
+    #[cfg(feature = "trace-probe")]
+    emit_release: bool,
 }
 
 impl IndexLock {
     pub(crate) fn acquire(paths: &RepoPaths, expect: &Expect) -> Result<Self, Failure> {
-        let lock = Self::take(paths)?;
-        check_values(paths, expect)?;
+        #[cfg_attr(not(feature = "trace-probe"), allow(unused_mut))]
+        let mut lock = match Self::take(paths) {
+            Ok(lock) => lock,
+            Err(failure) => {
+                probe_emit!(crate::probe::ShellStep::LockAcquire { ok: false });
+                return Err(failure);
+            }
+        };
+        if let Err(failure) = check_values(paths, expect) {
+            probe_emit!(crate::probe::ShellStep::LockAcquire { ok: false });
+            drop(lock);
+            return Err(failure);
+        }
+        #[cfg(feature = "trace-probe")]
+        {
+            lock.emit_release = true;
+        }
+        probe_emit!(crate::probe::ShellStep::LockAcquire { ok: true });
         Ok(lock)
     }
 
     /// [`IndexLock::acquire`] for a write that depends on the index only.
     pub(crate) fn acquire_index(paths: &RepoPaths, expect: &IndexId) -> Result<Self, Failure> {
-        let lock = Self::take(paths)?;
-        check_index(paths, expect)?;
+        #[cfg_attr(not(feature = "trace-probe"), allow(unused_mut))]
+        let mut lock = match Self::take(paths) {
+            Ok(lock) => lock,
+            Err(failure) => {
+                probe_emit!(crate::probe::ShellStep::LockAcquire { ok: false });
+                return Err(failure);
+            }
+        };
+        if let Err(failure) = check_index(paths, expect) {
+            probe_emit!(crate::probe::ShellStep::LockAcquire { ok: false });
+            drop(lock);
+            return Err(failure);
+        }
+        #[cfg(feature = "trace-probe")]
+        {
+            lock.emit_release = true;
+        }
+        probe_emit!(crate::probe::ShellStep::LockAcquire { ok: true });
         Ok(lock)
     }
 
@@ -284,11 +322,15 @@ impl IndexLock {
         Ok(Self {
             path: Some(path),
             file: Some(file),
+            #[cfg(feature = "trace-probe")]
+            emit_release: false,
         })
     }
 
     pub(crate) fn verify(&self, paths: &RepoPaths, expect: &Expect) -> Result<(), Failure> {
-        check_values(paths, expect)
+        let result = check_values(paths, expect);
+        probe_emit!(crate::probe::ShellStep::LockVerify { ok: result.is_ok() });
+        result
     }
 
     /// Whether the guarded write still stands where it started: our lock
@@ -301,8 +343,11 @@ impl IndexLock {
         paths: &RepoPaths,
         expect: &IndexId,
     ) -> Result<(), Failure> {
-        self.ensure_ours(None)?;
-        check_index(paths, expect)
+        let result = self
+            .ensure_ours(None)
+            .and_then(|()| check_index(paths, expect));
+        probe_emit!(crate::probe::ShellStep::LockVerify { ok: result.is_ok() });
+        result
     }
 
     /// Install an index using Git's lock-and-rename protocol. An empty
@@ -312,6 +357,17 @@ impl IndexLock {
     /// anything, when `index.lock` is no longer the file we created.
     pub(crate) fn replace(
         mut self,
+        git_dir: &Path,
+        bytes: &[u8],
+        modified: Option<SystemTime>,
+    ) -> Result<(), Failure> {
+        let result = self.replace_inner(git_dir, bytes, modified);
+        probe_emit!(crate::probe::ShellStep::LockInstall { ok: result.is_ok() });
+        result
+    }
+
+    fn replace_inner(
+        &mut self,
         git_dir: &Path,
         bytes: &[u8],
         modified: Option<SystemTime>,
@@ -432,15 +488,25 @@ fn same_file(held: &fs::Metadata, found: &fs::Metadata) -> bool {
 
 impl Drop for IndexLock {
     fn drop(&mut self) {
+        let had_path = self.path.is_some();
         // A lock that is no longer ours is left alone (`ensure_ours` gives
         // it up); ours is closed and deleted.
         if self.path.is_some() && self.file.is_some() && self.ensure_ours(None).is_err() {
+            #[cfg(feature = "trace-probe")]
+            if self.emit_release {
+                crate::probe::emit(crate::probe::ShellStep::LockReleased);
+            }
             return;
         }
         drop(self.file.take());
         if let Some(path) = &self.path {
             let _ = fs::remove_file(path);
         }
+        #[cfg(feature = "trace-probe")]
+        if had_path && self.emit_release {
+            crate::probe::emit(crate::probe::ShellStep::LockReleased);
+        }
+        let _ = had_path;
     }
 }
 
@@ -588,6 +654,12 @@ pub fn check_refs(paths: &RepoPaths, expected: &[RefValue]) -> Result<(), Failur
     if expected.is_empty() {
         return Ok(());
     }
+    let result = check_refs_inner(paths, expected);
+    probe_emit!(crate::probe::ShellStep::CheckRefs { ok: result.is_ok() });
+    result
+}
+
+fn check_refs_inner(paths: &RepoPaths, expected: &[RefValue]) -> Result<(), Failure> {
     let bug = |details: String| Failure {
         class: ErrorClass::Bug,
         details,
@@ -631,7 +703,7 @@ pub fn check_stash(paths: &RepoPaths, index: usize, id: &Oid) -> Result<(), Fail
     let fail = |class, details: String| Failure { class, details };
     let repo = open(paths).map_err(|error| fail(ErrorClass::Bug, error))?;
     let stashes = crate::read::read_stashes(&repo).map_err(|error| fail(ErrorClass::Bug, error))?;
-    match stashes.get(index) {
+    let result = match stashes.get(index) {
         Some(entry) if entry.id == *id => Ok(()),
         found => Err(fail(
             ErrorClass::PreconditionChanged,
@@ -640,7 +712,9 @@ pub fn check_stash(paths: &RepoPaths, index: usize, id: &Oid) -> Result<(), Fail
                 found.map_or("nothing".to_owned(), |entry| entry.id.to_string())
             ),
         )),
-    }
+    };
+    probe_emit!(crate::probe::ShellStep::CheckStash { ok: result.is_ok() });
+    result
 }
 
 fn branch_name(full: String) -> BranchName {
@@ -659,11 +733,13 @@ pub(crate) fn oid(id: &gix::oid) -> Result<Oid, String> {
 /// whether there was one. The core asks for it only after the user agreed and
 /// when none of our own operations is running.
 pub fn remove_index_lock(paths: &RepoPaths) -> io::Result<bool> {
-    match std::fs::remove_file(paths.git_dir.join("index.lock")) {
+    let result = match std::fs::remove_file(paths.git_dir.join("index.lock")) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
-    }
+    };
+    probe_emit!(crate::probe::ShellStep::RemoveLockDone);
+    result
 }
 
 #[cfg(test)]
@@ -701,6 +777,8 @@ mod lock_tests {
         IndexLock {
             file: Some(create_lock_file(&path).unwrap()),
             path: Some(path),
+            #[cfg(feature = "trace-probe")]
+            emit_release: false,
         }
     }
 

@@ -178,7 +178,13 @@ impl Job {
         let sink: ProgressSink = Box::new(move |update| {
             let _ = events.send(CloneEvent::Progress(op, update));
         });
-        let outcome = match run_child(command, None, Some(sink), &self.entry.control) {
+        let outcome = match run_child(
+            command,
+            None,
+            Some(sink),
+            &self.entry.control,
+            crate::probe::RunTag::Clone,
+        ) {
             Ok(done) if done.killed && !done.success => OpOutcome::Cancelled,
             Ok(done) => classify(done.success, &done.output),
             Err(error) => failed(ErrorClass::Environment, format!("start git: {error}")),

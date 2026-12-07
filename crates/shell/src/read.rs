@@ -71,7 +71,10 @@ pub fn read_state(paths: &RepoPaths) -> Result<DiskState, Failure> {
     };
     let stashes = read_stashes(&repo).map_err(fail)?;
     let advanced = crate::advanced::read_advanced(&repo, &worktree, paths, &status);
-    let lock = if paths.git_dir.join("index.lock").exists() {
+    probe_emit!(crate::probe::ShellStep::ReadHeadIndex);
+    let locked = paths.git_dir.join("index.lock").exists();
+    probe_emit!(crate::probe::ShellStep::ReadLock { locked });
+    let lock = if locked {
         LockState::HeldByOther
     } else {
         LockState::Free

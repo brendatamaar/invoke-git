@@ -198,7 +198,14 @@ impl StagingRunner {
             command
                 .envs(self.env.iter().cloned())
                 .env("GIT_INDEX_FILE", &copy);
-            let done = run_child(command, None, None, &Control::default()).map_err(environment)?;
+            let done = run_child(
+                command,
+                None,
+                None,
+                &Control::default(),
+                crate::probe::RunTag::StagingPaths,
+            )
+            .map_err(environment)?;
             if done.success {
                 return Ok(());
             }
@@ -295,11 +302,17 @@ impl StagingRunner {
                 command.arg("--check");
             }
             command.arg("-");
+            let tag = if check {
+                crate::probe::RunTag::StagingPatchCheck
+            } else {
+                crate::probe::RunTag::StagingPatchApply
+            };
             let done = run_child(
                 command,
                 Some(patch.0.as_bytes().to_vec()),
                 None,
                 &Control::default(),
+                tag,
             )
             .map_err(|error| environment("start git", error))?;
             if !done.success {

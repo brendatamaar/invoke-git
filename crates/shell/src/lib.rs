@@ -3,6 +3,41 @@
 //! outcome into an event. It holds no business logic; the parsing here is
 //! the boundary between git's text and the core's types.
 
+/// Emits one [`probe::ShellStep`] when `trace-probe` is enabled; compiles out
+/// completely otherwise (zero overhead and zero probe code in `crates/app`).
+#[cfg(feature = "trace-probe")]
+macro_rules! probe_emit {
+    ($step:expr) => {
+        $crate::probe::emit($step)
+    };
+}
+
+#[cfg(not(feature = "trace-probe"))]
+macro_rules! probe_emit {
+    ($step:expr) => {{}};
+}
+
+#[cfg(feature = "trace-probe")]
+pub mod probe;
+
+#[cfg(not(feature = "trace-probe"))]
+pub(crate) mod probe {
+    #[allow(dead_code)]
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum RunTag {
+        GitRunner,
+        StagingPaths,
+        StagingPatchCheck,
+        StagingPatchApply,
+        DiscardCheckout,
+        DiscardPatchCheck,
+        DiscardPatchApply,
+        UndoReplay,
+        Preflight,
+        Clone,
+    }
+}
+
 pub mod advanced;
 pub mod askpass;
 pub mod blame;

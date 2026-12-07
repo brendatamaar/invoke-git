@@ -50,6 +50,15 @@ pub(crate) fn is_sequencer(args: &GitArgs) -> bool {
 }
 
 pub(crate) fn check(paths: &RepoPaths, args: &GitArgs, expect: &Expect) -> Result<(), Failure> {
+    if !is_sequencer(args) {
+        return Ok(());
+    }
+    let result = check_sequencer(paths, args, expect);
+    probe_emit!(crate::probe::ShellStep::RebaseCheck { ok: result.is_ok() });
+    result
+}
+
+fn check_sequencer(paths: &RepoPaths, args: &GitArgs, expect: &Expect) -> Result<(), Failure> {
     // `app_run`: the control of the app's own rebase, whose branch ref the
     // core already tracks through its undo point.
     let (expected, app_run) = match args {
