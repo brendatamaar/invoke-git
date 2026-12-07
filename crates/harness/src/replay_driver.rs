@@ -1008,10 +1008,7 @@ impl<'t> Driver<'t> {
                     "`shellReadLock` without its `shellReadIndex`",
                 ));
             }
-            M1::OutsideLock
-            | M1::OutsideRelease
-            | M1::OutsideWorktreeEdit
-            | M1::OutsideCrash => {
+            M1::OutsideLock | M1::OutsideRelease | M1::OutsideWorktreeEdit | M1::OutsideCrash => {
                 let mutation = self.m1_mutation(k, a)?;
                 self.outside_now(mutation);
             }
@@ -1058,10 +1055,7 @@ impl<'t> Driver<'t> {
                     based_on,
                 }));
             }
-            M1::UserDiscardPatch
-            | M1::UserDiscardPath
-            | M1::UserUndo
-            | M1::UserRunGitPlain => {
+            M1::UserDiscardPatch | M1::UserDiscardPath | M1::UserUndo | M1::UserRunGitPlain => {
                 return Err(unsupported(
                     k,
                     act,
@@ -1576,8 +1570,9 @@ impl<'t> Driver<'t> {
                 for c in &commits[1..] {
                     steps.push((c.clone(), RebaseAction::Pick));
                 }
-                let plan = RebasePlan::new(Oid::from_hex(&upstream).expect("valid upstream"), steps)
-                    .expect("valid rebase plan");
+                let plan =
+                    RebasePlan::new(Oid::from_hex(&upstream).expect("valid upstream"), steps)
+                        .expect("valid rebase plan");
                 self.app.deliver(Event::RebasePlanEdited(plan));
             }
             M4::UserStartRebase => self.app.deliver(Event::RebaseStartRequested),
@@ -1621,7 +1616,8 @@ impl<'t> Driver<'t> {
                 for dir in [&self.app.repo, &self.twin] {
                     assert!(dir.git(&["switch", "-q", "b"]).ok, "outside switch b");
                     let list = dir.git(&["rev-list", "--reverse", "main..b"]).text();
-                    let commits: Vec<&str> = list.lines().filter(|l| !l.trim().is_empty()).collect();
+                    let commits: Vec<&str> =
+                        list.lines().filter(|l| !l.trim().is_empty()).collect();
                     assert!(commits.len() >= 2, "branch b needs >=2 commits");
                     let mut script = format!("edit {}\n", commits[0]);
                     for c in &commits[1..] {
@@ -1889,7 +1885,8 @@ impl<'t> Driver<'t> {
                 let is_net = matches!(
                     &command,
                     Command::RunGit {
-                        args: invoke_core::GitArgs::Fetch { .. } | invoke_core::GitArgs::Push { .. },
+                        args: invoke_core::GitArgs::Fetch { .. }
+                            | invoke_core::GitArgs::Push { .. },
                         ..
                     }
                 );
@@ -2068,7 +2065,10 @@ fn prepare_init(
                 assert!(dir.git(&["commit", "-q", "-m", "b2"]).ok);
 
                 // Branch `conflict_branch` from base editing a.txt differently.
-                assert!(dir.git(&["switch", "-q", "-c", "conflict_branch", &base]).ok);
+                assert!(
+                    dir.git(&["switch", "-q", "-c", "conflict_branch", &base])
+                        .ok
+                );
                 dir.write(content::FILES[0], "conflict branch version\n");
                 assert!(dir.git(&["add", "--", content::FILES[0]]).ok);
                 assert!(dir.git(&["commit", "-q", "-m", "conflict"]).ok);
@@ -2092,7 +2092,9 @@ fn prepare_init(
             pre.read_lands = fresh == Some("Fresh");
             let has_other = trace.states.iter().any(|s| {
                 itf::action_taken(s) == Some(M5::UserRequest.label())
-                    && s.get("ev").and_then(|e| e.get("kind")).and_then(Itf::as_str)
+                    && s.get("ev")
+                        .and_then(|e| e.get("kind"))
+                        .and_then(Itf::as_str)
                         == Some("Other")
             });
             if has_other {
