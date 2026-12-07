@@ -10,7 +10,7 @@ Read `specs/BRIEF.md` first. A **model** is a Quint spec of policies and interle
   - `cancel.qnt` (Model 3) — 3-step cancel, `may_kill` (`R10`), lost-race completion (`R11`), undo retention (`R04`).
   - `notices_core.qnt` (Model 5 core) — notice & retry queue rules (`R14`, `R23`–`R26`) at the `core::step` boundary.
   - `notices.qnt` (Model 5 full) — core + `crates/app` banner & hover lifecycle (P20 `C1`–`C4`; UI trace validation on Windows).
-- **Trace validation wrappers (`specs/quint/trace/`):** 1:1 TLA+ wrappers (`RefreshTrace`, `FetchTrace`, `CancelTrace`, `RebaseFlowTrace`, `NoticesCoreTrace` `.tla` + `.cfg`) mapping each NDJSON trace label to exactly one model action (`OTHER -> FALSE`).
+- **Trace validation wrappers (`specs/quint/trace/`):** 1:1 TLA+ wrappers (`RefreshTrace`, `FetchTrace`, `CancelTrace`, `RebaseFlowTrace`, `NoticesCoreTrace` `.tla` + `.cfg`) mapping each NDJSON trace label to exactly one model action (`OTHER -> FALSE`). `RefreshTrace.tla` uses a bisimulation-preserving `VIEW TraceView` (dropping ghost/invariant-only fields, derived `vers`/`heads`, `step`-only bounds, and `quiescent`-only `watch`) so multi-hundred-step traces finish in seconds; `CancelTrace.tla` allows a bounded unobserved-git closure (`gitStep`/`gitFails`/`gitDies`) between observed core/shell steps.
 - **Exploratory models (`specs/quint/explore/`):**
   - `explore/rebase_flow.qnt` (Model 4, post-P17) — trace-validated by `cargo xtask trace-check`, kept outside CI `quint run` / `quint verify` because `B-R3` (`law10NoPushWhileRebasing`) remains open (`specs/FINDINGS.md`, `docs/DECISIONS.md` 2026-12-07 Q3).
   - `explore/{a-queue,b-phases,c-notices,f5-trace-spike}/` — F1 exploratory models and the F5 Bagian 1 mechanism spike.

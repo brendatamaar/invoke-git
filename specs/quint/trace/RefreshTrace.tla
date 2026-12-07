@@ -125,12 +125,18 @@ TraceNext ==
 vars == <<disk, core, shell, reads, watch, removeCmd, removedLive, outEvents,
           requests, log, obs, t, i>>
 
-\* Bisimulation-preserving TLC VIEW: projects out ghost fields (`log`,
-\* `core.ended`, `watch`, `removedLive`, `outEvents`, `requests`, and the
-\* unseen-path counters `aVer`/`aOut`/`bVer`/`bOut`/`wtOut`/`outAt`) that
-\* are never read by any action guard or observable in `Act`/`Seen`. Keeps
-\* every non-ghost state component exact while collapsing equivalent branches
-\* once an operation completes.
+\* Bisimulation-preserving TLC VIEW for trace validation (`Act`/`Seen` only):
+\* drops state components that cannot change any `Act` guard or `Seen` value:
+\*   - ghost/invariant-only fields: `log`, `core.ended`, `removedLive`,
+\*     `disk.idx.{aVer,aOut,bVer,bOut}`, `disk.wtOut`, `core.snap.{aVer,bVer,outAt}`,
+\*     `reads[j].{aVer,bVer,outAt}`, and `Op.{origin,attempt,seenA,seenB,outAtRequest,gated}`;
+\*   - derived sets `disk.vers` (`0..disk.hiVer`) and `disk.heads` (`0..disk.hiHead`),
+\*     fully determined by `disk.hiVer` and `disk.hiHead` which the view keeps;
+\*   - `requests` and `outEvents`, read only by search bounds inside `step` (never
+\*     called by `TraceNext`);
+\*   - `watch`, read only by `quiescent` (which has no trace label in `Act`).
+\* Keeps every action-affecting and observable component exact while collapsing
+\* equivalent branches once an operation completes.
 OpView(op) == [
   id          |-> op.id,
   kind        |-> op.kind,

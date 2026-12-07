@@ -509,6 +509,10 @@ Phase F5 updated Models 1–3 (`refresh_vs_user`, `fetch_vs_local`, `cancel`) to
 - **Rust:** `crates/shell/src/runner.rs:791-811`.
 - **Status:** Open (minor reporting gap, out of scope for F5).
 
+### Trace-Validation Model Notes (F5)
+
+- **Fixed-timestamp repeat commit SHA (`refresh_vs_user.qnt:790`, commit `6a6ec35`):** Because `crates/harness` pins `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE` to `2020-01-01T00:00:00 +0000`, a `Commit` after an undo/reset with identical tree, parent, and message produces the exact earlier SHA-1. `refresh_vs_user.qnt`'s `Commit` arm therefore chooses `commitH` from `disk.heads.union(Set(disk.hiHead + 1))` rather than strictly `hiHead + 1` (no invariant weakened; noted because `CheckRefs` in the model can observe a previously seen head id again).
+
 ### Status of Earlier Open Quint Findings in F5
 
 - **B-R3 (`law10NoPushWhileRebasing`, check-then-spawn window on `Push`) — still open:** Re-confirmed on post-P17 `specs/quint/explore/rebase_flow.qnt`. While P17 resolved `B-R1` (`Operation::Rebase.origin`), `B-R2` (`RebaseCancelRequested` vs `AbortRequested`), and `R22` (`RebasePause::NoCommit` / `StagedChanges`), an outside process can still start a rebase between `KPush`'s `shellCheck` and `gitRun`, violating `law10NoPushWhileRebasing`. Additionally, an outside `git rebase --abort` between `shellRecheck` (`runner.rs:723`) and `gitRun` (`runner.rs:734`) reaches `controlMismatch` (`git` itself rejects on clean disk so `movedUntargeted` stays false). Per Q3 (`docs/DECISIONS.md` 2026-12-07), `rebase_flow.qnt` is kept in `specs/quint/explore/rebase_flow.qnt` (excluded from `.github/workflows/quint.yml` and `cargo xtask quint-verify`, while trace-validated by `cargo xtask trace-check`).
