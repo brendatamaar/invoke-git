@@ -551,12 +551,12 @@ module refresh_vs_user {
     // checks and before each git run (including the first, `r.runs == 0`).
     | CheckLock => if (r.op.killable) Set(Cancelled) else Set()
     | GitRun => if (r.op.kind == RunGitPlain and r.op.killable) Set(Cancelled) else Set()
-    // undo.rs replay_outcome without the lock: a stash restore or
-    // `read-tree` that succeeded, or a saved index it could not read.
+    // undo.rs replay_outcome without the lock: a stash restore, no-op replay
+    // (`r.runs == 0`), or `read-tree` that succeeded, or a saved index it
+    // could not read.
     | UBody =>
       if (r.held) Set()
-      else if (r.runs > 0) Set(Succeeded, Failed(Bug), Failed(Expected))
-      else Set(Failed(Bug), Failed(Expected))
+      else Set(Succeeded, Failed(Bug), Failed(Expected))
     | _ => Set()
   }
 
