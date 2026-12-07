@@ -156,12 +156,12 @@ impl GitRunner {
         };
         let ops = Arc::clone(&self.ops);
         #[cfg(feature = "trace-probe")]
-        let probe_sender = crate::probe::current();
+        let (probe_sender, probe_hook) = crate::probe::current();
         let spawned = thread::Builder::new()
             .name(format!("git op {}", op.0))
             .spawn(move || {
                 #[cfg(feature = "trace-probe")]
-                let _probe_guard = crate::probe::install_opt(probe_sender);
+                let _probe_guard = crate::probe::install_with_hook(probe_sender, probe_hook);
                 let events = job.events.clone();
                 let outcome = job.execute();
                 probe_emit!(crate::probe::ShellStep::ShellOutcome {
@@ -1095,5 +1095,96 @@ mod tests {
             Err(f) => assert_eq!(f.class, ErrorClass::PreconditionChanged),
             Ok(()) => panic!("expected PreconditionChanged when index.lock appeared during scan"),
         }
+    }
+
+    /// F6: the worker thread of `GitRunner::run` inherits both the probe
+    /// sender and the step hook of the calling thread, so a replay can inject
+    /// an outside change between two shell sub-steps of a running op.
+    #[cfg(feature = "trace-probe")]
+    #[test]
+    fn worker_thread_inherits_probe_sender_and_step_hook() {
+        use crate::probe::{ShellStep, StepHook};
+
+        let dir = std::env::temp_dir().join(format!(
+            "invoke-runner-hook-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let global = dir.join("gitconfig");
+        std::fs::write(&global, "").unwrap();
+        let env: Vec<(OsString, OsString)> = [
+            ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
+            ("GIT_CONFIG_GLOBAL", global.into_os_string()),
+            ("GIT_AUTHOR_NAME", "Test".into()),
+            ("GIT_AUTHOR_EMAIL", "test@example.com".into()),
+            ("GIT_COMMITTER_NAME", "Test".into()),
+            ("GIT_COMMITTER_EMAIL", "test@example.com".into()),
+        ]
+        .into_iter()
+        .map(|(key, value)| (OsString::from(key), value))
+        .collect();
+        let workdir = dir.join("repo");
+        std::fs::create_dir_all(&workdir).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(&workdir)
+                .envs(env.iter().map(|(k, v)| (k, v)))
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(workdir.join("a.txt"), "one\n").unwrap();
+        git(&["add", "a.txt"]);
+        let paths = RepoPaths {
+            git_dir: workdir.join(".git"),
+            workdir: workdir.clone(),
+        };
+        let expect = precondition::current(&paths).unwrap();
+        let runner =
+            GitRunner::new(Git::detect("git").unwrap(), paths.clone()).with_env(env.clone());
+
+        let worker_seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&worker_seen);
+        let main_thread = thread::current().id();
+        let hook: StepHook = Arc::new(move |step: &ShellStep| {
+            if thread::current().id() != main_thread {
+                log.lock().unwrap().push(step.clone());
+            }
+        });
+        let (probe_tx, probe_rx) = mpsc::channel();
+        let (events_tx, events_rx) = mpsc::channel();
+        {
+            let _guard = crate::probe::install_with_hook(Some(probe_tx), Some(hook));
+            runner.run(
+                OpId(1),
+                GitArgs::Commit {
+                    message: "first".into(),
+                    amend: false,
+                },
+                expect,
+                events_tx,
+            );
+        }
+        let outcome = loop {
+            match events_rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+                Event::OpFinished(_, outcome) => break outcome,
+                _ => continue,
+            }
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(outcome, OpOutcome::Succeeded);
+        let sent: Vec<ShellStep> = probe_rx.try_iter().collect();
+        let hooked = worker_seen.lock().unwrap().clone();
+        assert!(
+            matches!(sent.last(), Some(ShellStep::ShellOutcome { .. })),
+            "worker sent its steps: {sent:?}"
+        );
+        assert_eq!(hooked, sent, "the hook ran on the worker after every step");
     }
 }
