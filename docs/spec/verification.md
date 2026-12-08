@@ -163,7 +163,7 @@ Quint models the concurrent policies and interleavings (`specs/CLASSIFICATION.md
 **Model 4 — rebase & conflict flow** (`specs/quint/rebase_flow.qnt`, wrapper `RebaseFlowTrace.tla`)
 
 - Actors: user (plan edit, start rebase, continue/skip/abort/cancel, resolve, cherry-pick/revert, force push), watcher, core (`RebaseState`, P17 `Operation::Rebase.origin`, `RebaseCancelRequested`, `RebasePause::NoCommit`), shell (`shellCheck` + sequencer `shellRecheck` + `gitRun`), outside git
-- Promoted to CI (`specs/quint/rebase_flow.qnt`) in P22 per `docs/DECISIONS.md` 2026-12-08 (`B-R3` non-IndexLock `Push` window accepted as trade-off, stricter invariant kept as `strict_law10NoPushWhileRebasing`); verified via `quint run`, `quint verify` (4 steps), TLC trace validation (`trace-check`), and F6 replay (`model_replay`)
+- Promoted to CI (`specs/quint/rebase_flow.qnt`) in P22 per `docs/DECISIONS.md` 2026-12-08 (`B-R3` non-IndexLock `Push` window accepted as trade-off, stricter invariant kept as `strict_law10NoPushWhileRebasing`); verified via `quint run`, `quint verify` (3 steps), TLC trace validation (`trace-check`), and F6 replay (`model_replay`)
 
 **Model 5 — notices & queue lifecycle** (`specs/quint/notices_core.qnt` + `specs/quint/notices.qnt`, wrapper `NoticesCoreTrace.tla`)
 
