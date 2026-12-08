@@ -25,6 +25,11 @@ use crate::scrollbar::Scrollbar;
 use crate::text::TextStyleExt;
 use crate::theme::ThemeExt;
 
+/// Slot height in the virtualized status list: a standard `ROW_LIST` row plus
+/// `SPACE_1` of vertical breathing room so section headers and selected rows
+/// do not crowd each other.
+const ROW_SLOT: f32 = ROW_LIST + SPACE_1;
+
 /// Display mode for the changed files list. Defaults to [`StatusViewMode::File`]
 /// (flat list with muted parent directory hints).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -417,64 +422,83 @@ impl RenderOnce for StatusTree {
                         };
                         div()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(SPACE_1))
-                            .h(px(ROW_LIST))
-                            .px(px(SPACE_2))
+                            .items_start()
+                            .h(px(ROW_SLOT))
+                            .pb(px(SPACE_1))
                             .child(
                                 div()
                                     .flex()
                                     .flex_1()
                                     .min_w(px(0.))
                                     .items_center()
-                                    .gap(px(SPACE_2))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_style(&TEXT_LABEL, cx)
-                                            .text_color(hsla(p.ink_faint))
-                                            .child(title),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .px(px(SPACE_1))
-                                            .rounded(px(RADIUS_SM))
-                                            .bg(hsla(p.bg_raised))
-                                            .text_style(&TEXT_SMALL, cx)
-                                            .text_color(hsla(p.ink_muted))
-                                            .child(count.to_string()),
-                                    ),
-                            )
-                            .child({
-                                let discard = on_action.clone();
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
+                                    .justify_between()
                                     .gap(px(SPACE_1))
-                                    .children((section == Section::Unstaged && count > 0).then(
-                                        || {
-                                            Button::new(("tree-discard-all", index), "")
-                                                .tooltip("Discard all unstaged changes")
-                                                .icon(IconName::Trash)
-                                                .danger_ghost()
-                                                .compact()
-                                                .on_click(move |_, window, cx| {
-                                                    discard(TreeAction::DiscardAll, window, cx)
-                                                })
-                                        },
-                                    ))
-                                    .children((count > 0).then(|| {
-                                        Button::new(("tree-all", index), action)
-                                            .ghost()
-                                            .compact()
-                                            .on_click(move |_, window, cx| {
-                                                on_action(TreeAction::All { section }, window, cx)
-                                            })
-                                    }))
-                            })
+                                    .h(px(ROW_LIST))
+                                    .px(px(SPACE_2))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .items_center()
+                                            .gap(px(SPACE_2))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_style(&TEXT_LABEL, cx)
+                                                    .text_color(hsla(p.ink_faint))
+                                                    .child(title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .px(px(SPACE_1))
+                                                    .rounded(px(RADIUS_SM))
+                                                    .bg(hsla(p.bg_raised))
+                                                    .text_style(&TEXT_SMALL, cx)
+                                                    .text_color(hsla(p.ink_muted))
+                                                    .child(count.to_string()),
+                                            ),
+                                    )
+                                    .child({
+                                        let discard = on_action.clone();
+                                        div()
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .gap(px(SPACE_1))
+                                            .children(
+                                                (section == Section::Unstaged && count > 0).then(
+                                                    || {
+                                                        Button::new(("tree-discard-all", index), "")
+                                                            .tooltip("Discard all unstaged changes")
+                                                            .icon(IconName::Trash)
+                                                            .danger_ghost()
+                                                            .compact()
+                                                            .on_click(move |_, window, cx| {
+                                                                discard(
+                                                                    TreeAction::DiscardAll,
+                                                                    window,
+                                                                    cx,
+                                                                )
+                                                            })
+                                                    },
+                                                ),
+                                            )
+                                            .children((count > 0).then(|| {
+                                                Button::new(("tree-all", index), action)
+                                                    .ghost()
+                                                    .compact()
+                                                    .on_click(move |_, window, cx| {
+                                                        on_action(
+                                                            TreeAction::All { section },
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    })
+                                            }))
+                                    }),
+                            )
                             .into_any_element()
                     }
                     TreeRow::Dir {
@@ -497,10 +521,12 @@ impl RenderOnce for StatusTree {
                         let id = ElementId::from(("tree-dir", index));
                         let handle = focus::handle(&id, window, cx);
                         let hover = hsla(p.bg_hover);
-                        div()
+                        let dir_row = div()
                             .group("tree-dir")
                             .relative()
                             .flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .items_center()
                             .gap(px(SPACE_1))
                             .h(px(ROW_LIST))
@@ -581,7 +607,12 @@ impl RenderOnce for StatusTree {
                                                 )
                                             }),
                                     ),
-                            )
+                            );
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(ROW_SLOT))
+                            .child(dir_row)
                             .into_any_element()
                     }
                     TreeRow::File {
@@ -614,6 +645,8 @@ impl RenderOnce for StatusTree {
                         let row = div()
                             .relative()
                             .flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .items_center()
                             .gap(px(SPACE_2))
                             .h(px(ROW_LIST))
@@ -711,22 +744,26 @@ impl RenderOnce for StatusTree {
                                             })),
                                     ),
                             );
-                        if chosen {
-                            row.bg(hsla(p.bg_raised))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(0.))
-                                        .top(px(SPACE_1))
-                                        .bottom(px(SPACE_1))
-                                        .w(px(focus::ACCENT_BAR_W))
-                                        .rounded(px(RADIUS_SM))
-                                        .bg(hsla(p.accent)),
-                                )
-                                .into_any_element()
+                        let file_row = if chosen {
+                            row.bg(hsla(p.bg_raised)).child(
+                                div()
+                                    .absolute()
+                                    .left(px(0.))
+                                    .top(px(SPACE_1))
+                                    .bottom(px(SPACE_1))
+                                    .w(px(focus::ACCENT_BAR_W))
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(hsla(p.accent)),
+                            )
                         } else {
-                            row.hover(move |style| style.bg(hover)).into_any_element()
-                        }
+                            row.hover(move |style| style.bg(hover))
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(ROW_SLOT))
+                            .child(file_row)
+                            .into_any_element()
                     }
                 })
                 .collect()
@@ -744,7 +781,7 @@ impl RenderOnce for StatusTree {
                 "status-tree-scrollbar",
                 scroll,
                 count,
-                ROW_LIST,
+                ROW_SLOT,
             ))
     }
 }

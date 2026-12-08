@@ -25,17 +25,14 @@ use super::secrets::{Credential, Secret, TokenStore};
 
 /// The OAuth app registered for Invoke Git on GitHub (a public identifier,
 /// not a secret; the device flow has no client secret).
-///
-/// SPEC GAP (P8): the real value is not known yet. Until the maintainers
-/// register the app and fill this in, GitHub sign-in answers
-/// `NotConfigured` and a personal access token still works.
 /// `INVOKE_GIT_GITHUB_CLIENT_ID` overrides it for development.
-pub const GITHUB_OAUTH_CLIENT_ID: Option<&str> = None;
+pub const GITHUB_OAUTH_CLIENT_ID: Option<&str> = Some("Ov23liTcHNtLalfABUMI");
 
 /// The OAuth application registered on gitlab.com (public identifier; PKCE
-/// needs no secret). Same spec gap as above;
+/// needs no secret).
 /// `INVOKE_GIT_GITLAB_CLIENT_ID` overrides it for development.
-pub const GITLAB_OAUTH_CLIENT_ID: Option<&str> = None;
+pub const GITLAB_OAUTH_CLIENT_ID: Option<&str> =
+    Some("c02b7512a74376f114df2547015d1107092aace2700aae1f6720a64a147397ab");
 
 /// The loopback port the GitLab application's redirect address names:
 /// `http://127.0.0.1:47821/callback`. GitLab matches the redirect address
