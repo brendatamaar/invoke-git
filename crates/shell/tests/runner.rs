@@ -413,3 +413,67 @@ fn f5_3_fetch_cancelled_after_updating_tracking_ref_reports_succeeded() {
         "fetch already updated refs/remotes/origin/main before kill (F5-3)"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn b_c5_hard_kill_cleans_child_lock_and_preserves_preexisting_foreign_lock() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = TempRepo::new();
+    repo.write("a.txt", "base\n");
+    repo.git(&["add", "a.txt"]);
+    repo.git(&["commit", "-q", "-m", "base"]);
+
+    // Pre-existing foreign lock on `packed-refs.lock` must never be touched (Law 12).
+    let foreign_lock = repo.paths.git_dir.join("packed-refs.lock");
+    fs::write(&foreign_lock, b"foreign").unwrap();
+
+    // A git wrapper that ignores SIGTERM (forcing SIGKILL escalation = hard_killed),
+    // creates `HEAD.lock` as its own lock, touches sentinel, and sleeps.
+    let sentinel = repo.root.join("hard-kill-ready");
+    let head_lock = repo.paths.git_dir.join("HEAD.lock");
+    let wrapper = repo.root.join("git-sigterm-ignore.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then exec git \"$@\"; fi\ntrap '' TERM\ntouch '{}'\ntouch '{}'\nsleep 20\n",
+            head_lock.to_string_lossy(),
+            sentinel.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runner = GitRunner::new(Git::detect(&wrapper).unwrap(), repo.paths.clone())
+        .with_env(repo.env.clone());
+    let (sender, events) = mpsc::channel();
+    runner.run(
+        OpId(77),
+        GitArgs::Fetch {
+            remote: "origin".into(),
+        },
+        repo.expect(),
+        sender,
+    );
+    let started = Instant::now();
+    while !sentinel.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "wrapper never created HEAD.lock"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(head_lock.exists(), "child should have created HEAD.lock");
+    runner.cancel(OpId(77));
+    let (_, outcome) = finish(&events, OpId(77));
+    assert_eq!(outcome, OpOutcome::Cancelled);
+    assert!(
+        !head_lock.exists(),
+        "hard-kill cleanup should remove leftover HEAD.lock (B-C5)"
+    );
+    assert_eq!(
+        fs::read(&foreign_lock).unwrap(),
+        b"foreign",
+        "pre-existing foreign lock must never be deleted (Law 12)"
+    );
+}
