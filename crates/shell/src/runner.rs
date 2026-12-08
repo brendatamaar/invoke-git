@@ -731,8 +731,9 @@ impl Job {
             }
         }
         // A push that has nothing to move cannot be told apart from one
-        // that never ran, so remember how the tracking ref stood before.
-        let was_pushed = self.pushed();
+        // that never ran, so remember how the tracking ref (or remote refs /
+        // upstream / worktree for F5-3 killable non-undo ops) stood before.
+        let pre_run = self.capture_pre_run();
         let outcome = match run_child(
             command,
             run.stdin,
@@ -747,7 +748,7 @@ impl Job {
                 if !done.success
                     && (done.killed || self.control.declined.load(Ordering::SeqCst)) =>
             {
-                if self.landed(was_pushed) {
+                if self.landed(&pre_run) {
                     OpOutcome::Succeeded
                 } else {
                     OpOutcome::Cancelled
@@ -787,30 +788,98 @@ impl Job {
         precondition::check_refs_silent(&self.paths, &[tracking]).is_ok()
     }
 
+    /// Snapshot of local observables before `run_child` for `landed()` (R11, F5-3).
+    fn capture_pre_run(&self) -> PreRunSnap {
+        match &self.args {
+            GitArgs::Push { .. } => PreRunSnap {
+                was_pushed: self.pushed(),
+                ..PreRunSnap::default()
+            },
+            GitArgs::Fetch { remote } => PreRunSnap {
+                remote_refs: read_remote_refs(&self.paths, remote),
+                ..PreRunSnap::default()
+            },
+            GitArgs::SetUpstream { local, .. } => PreRunSnap {
+                upstream: Some(crate::read::read_branch_upstream(&self.paths, &local.0)),
+                ..PreRunSnap::default()
+            },
+            GitArgs::WorktreeAdd { path, .. } | GitArgs::WorktreeRemove { path, .. } => {
+                PreRunSnap {
+                    worktree_existed: Some(std::path::Path::new(path).exists()),
+                    ..PreRunSnap::default()
+                }
+            }
+            _ => PreRunSnap::default(),
+        }
+    }
+
     /// Whether a run that was stopped had already published its write. When
     /// disk cannot be read this answers `true`: an undo point is dropped only
     /// when disk is known not to have changed (R04).
-    fn landed(&self, was_pushed: bool) -> bool {
+    fn landed(&self, pre: &PreRunSnap) -> bool {
         match &self.args {
             GitArgs::Commit { amend, .. } => {
                 commit_landed(&self.paths, &self.expect.head, *amend).unwrap_or(true)
             }
             // Only reached through a refused prompt: a pull is never killed.
             // git may have merged before it asked (submodules).
-            GitArgs::Pull { .. } => {
+            GitArgs::Pull { .. } | GitArgs::CheckoutPr { .. } => {
                 precondition::current(&self.paths).map_or(true, |now| now.head != self.expect.head)
             }
-            GitArgs::Push { .. } => !was_pushed && self.pushed(),
+            GitArgs::Push { .. } => !pre.was_pushed && self.pushed(),
+            // F5-3: killable non-undo ops that publish local refs/config/worktrees.
+            GitArgs::Fetch { remote } => match (&pre.remote_refs, read_remote_refs(&self.paths, remote)) {
+                (Some(before), Some(after)) => before != &after,
+                _ => false,
+            },
+            GitArgs::SetUpstream { local, .. } => match &pre.upstream {
+                Some(before) => &crate::read::read_branch_upstream(&self.paths, &local.0) != before,
+                None => false,
+            },
+            GitArgs::WorktreeAdd { path, .. } => {
+                pre.worktree_existed == Some(false) && std::path::Path::new(path).exists()
+            }
+            GitArgs::WorktreeRemove { path, .. } => {
+                pre.worktree_existed == Some(true) && !std::path::Path::new(path).exists()
+            }
             // One ref each: it landed when the ref no longer is as expected.
             GitArgs::CreateBranch { .. }
             | GitArgs::CreateTag { .. }
             | GitArgs::DeleteTag { .. } => {
                 precondition::check_refs_silent(&self.paths, &self.args.expected_refs()).is_err()
             }
-            // No undo point, or nothing local that tells.
+            // Remote-only tag ops (`PushTag`/`DeleteRemoteTag`) or network-only
+            // steps without a local ref indicator.
             _ => false,
         }
     }
+}
+
+#[derive(Default)]
+struct PreRunSnap {
+    was_pushed: bool,
+    remote_refs: Option<std::collections::BTreeMap<String, String>>,
+    upstream: Option<Option<invoke_core::forge::BranchUpstream>>,
+    worktree_existed: Option<bool>,
+}
+
+/// Reads `refs/remotes/<remote>/*` through `gix` (no IO writes, no `index.lock`).
+fn read_remote_refs(
+    paths: &RepoPaths,
+    remote: &str,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let repo = gix::open(&paths.git_dir).ok()?;
+    let prefix = format!("refs/remotes/{remote}/");
+    let refs = repo.references().ok()?;
+    let iter = refs.prefixed(prefix.as_str()).ok()?;
+    let mut map = std::collections::BTreeMap::new();
+    for reference in iter.flatten() {
+        let name = reference.name().as_bstr().to_string();
+        if let Some(id) = reference.try_id() {
+            map.insert(name, id.to_string());
+        }
+    }
+    Some(map)
 }
 
 fn head_oid(head: &Head) -> Option<&Oid> {

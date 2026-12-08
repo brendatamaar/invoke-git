@@ -340,3 +340,76 @@ fn unknown_ops_ignore_cancel() {
     let repo = TempRepo::new();
     repo.runner().cancel(OpId(99));
 }
+
+#[cfg(unix)]
+#[test]
+fn f5_3_fetch_cancelled_after_updating_tracking_ref_reports_succeeded() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = TempRepo::new();
+    repo.write("a.txt", "base\n");
+    repo.git(&["add", "a.txt"]);
+    repo.git(&["commit", "-q", "-m", "base"]);
+
+    // Bare remote with one new commit ahead of our repo.
+    let remote_dir = repo.root.join("origin.git");
+    repo.git(&["init", "-q", "--bare", "-b", "main", remote_dir.to_str().unwrap()]);
+    repo.git(&["remote", "add", "origin", remote_dir.to_str().unwrap()]);
+    repo.git(&["push", "-q", "-u", "origin", "main"]);
+
+    let helper_dir = repo.root.join("helper");
+    repo.git(&["clone", "-q", remote_dir.to_str().unwrap(), helper_dir.to_str().unwrap()]);
+    let helper_run = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&helper_dir)
+            .envs(repo.env.iter().map(|(k, v)| (k, v)))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "helper git {args:?}");
+    };
+    helper_run(&["commit", "-q", "--allow-empty", "-m", "upstream"]);
+    helper_run(&["push", "-q", "origin", "HEAD:main"]);
+
+    // A git wrapper that finishes the real `git fetch` (updating
+    // `refs/remotes/origin/main`), touches a sentinel, then sleeps until killed
+    // — modelling a cancel that lost the race to the ref publish (F5-3).
+    let sentinel = repo.root.join("fetch-landed");
+    let wrapper = repo.root.join("git-slow-fetch.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ngit \"$@\" || exit $?\nfor a in \"$@\"; do\n  if [ \"$a\" = \"fetch\" ]; then\n    touch '{}'\n    sleep 20\n  fi\ndone\n",
+            sentinel.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runner = GitRunner::new(Git::detect(&wrapper).unwrap(), repo.paths.clone())
+        .with_env(repo.env.clone());
+    let (sender, events) = mpsc::channel();
+    runner.run(
+        OpId(42),
+        GitArgs::Fetch {
+            remote: "origin".into(),
+        },
+        repo.expect(),
+        sender,
+    );
+    let started = Instant::now();
+    while !sentinel.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "fetch wrapper never finished publishing"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    runner.cancel(OpId(42));
+    let (_, outcome) = finish(&events, OpId(42));
+    assert_eq!(
+        outcome,
+        OpOutcome::Succeeded,
+        "fetch already updated refs/remotes/origin/main before kill (F5-3)"
+    );
+}
