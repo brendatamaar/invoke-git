@@ -353,12 +353,24 @@ fn f5_3_fetch_cancelled_after_updating_tracking_ref_reports_succeeded() {
 
     // Bare remote with one new commit ahead of our repo.
     let remote_dir = repo.root.join("origin.git");
-    repo.git(&["init", "-q", "--bare", "-b", "main", remote_dir.to_str().unwrap()]);
+    repo.git(&[
+        "init",
+        "-q",
+        "--bare",
+        "-b",
+        "main",
+        remote_dir.to_str().unwrap(),
+    ]);
     repo.git(&["remote", "add", "origin", remote_dir.to_str().unwrap()]);
     repo.git(&["push", "-q", "-u", "origin", "main"]);
 
     let helper_dir = repo.root.join("helper");
-    repo.git(&["clone", "-q", remote_dir.to_str().unwrap(), helper_dir.to_str().unwrap()]);
+    repo.git(&[
+        "clone",
+        "-q",
+        remote_dir.to_str().unwrap(),
+        helper_dir.to_str().unwrap(),
+    ]);
     let helper_run = |args: &[&str]| {
         let out = Command::new("git")
             .args(args)

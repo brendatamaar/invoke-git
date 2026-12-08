@@ -838,10 +838,12 @@ impl Job {
             }
             GitArgs::Push { .. } => !pre.was_pushed && self.pushed(),
             // F5-3: killable non-undo ops that publish local refs/config/worktrees.
-            GitArgs::Fetch { remote } => match (&pre.remote_refs, read_remote_refs(&self.paths, remote)) {
-                (Some(before), Some(after)) => before != &after,
-                _ => false,
-            },
+            GitArgs::Fetch { remote } => {
+                match (&pre.remote_refs, read_remote_refs(&self.paths, remote)) {
+                    (Some(before), Some(after)) => before != &after,
+                    _ => false,
+                }
+            }
             GitArgs::SetUpstream { local, .. } => match &pre.upstream {
                 Some(before) => &crate::read::read_branch_upstream(&self.paths, &local.0) != before,
                 None => false,
@@ -904,11 +906,7 @@ fn candidate_lock_paths(paths: &RepoPaths, expect_head: &Head, args: &GitArgs) -
 /// Removes only lock files that (1) are candidates for this op, (2) did NOT
 /// exist before spawn (Law 12), and (3) have `mtime <= kill_time` (not created
 /// by a new process after our child was reaped).
-fn cleanup_hard_kill_locks(
-    _paths: &RepoPaths,
-    pre: &PreRunSnap,
-    kill_time: std::time::SystemTime,
-) {
+fn cleanup_hard_kill_locks(_paths: &RepoPaths, pre: &PreRunSnap, kill_time: std::time::SystemTime) {
     for path in &pre.candidate_locks {
         if pre.pre_existing_locks.contains(path) {
             continue;
