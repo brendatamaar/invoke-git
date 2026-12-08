@@ -99,9 +99,9 @@ A Quint action that relies on a decision proved in Bend is listed here, so the t
 | --- | --- | --- | --- |
 | `shCheckLock`, `shCheckValues`, `shCheckRefs`, `shAcquire`, `shVerify`, `shInstall` | `specs/quint/refresh_vs_user.qnt` (Model 1) | `lock_free` (`R01a`), `values` (`R01b`), `acquire` (`R01c`), `refs_ok` (`R01e`), `index_id` (`R02`) | active (F4 + F5 + F6) |
 | `coreOpFinished` (retry) | `specs/quint/refresh_vs_user.qnt` (Model 1), `specs/quint/notices_core.qnt` (Model 5) | `execute_prechecks` (`R01`): second attempt still passes prechecks; retry ceiling itself is policy `R14` | active (F4 + F5 + F6) |
-| `shRebaseCheck`, `shSequencerRecheck`, `shellCheck`, `shellRecheck` | `specs/quint/refresh_vs_user.qnt` (Model 1), `specs/quint/explore/rebase_flow.qnt` (Model 4) | `lock_free`/`values` (`R01a/b`), `rebase_check` (`R05b`) | active (F4 + F5 + F6) |
-| `userContinue`, `userSkip`, `userAbort`, `userRebaseCancel` | `specs/quint/explore/rebase_flow.qnt` (Model 4) | `plan_control` (`R05a`: `check_operation` + gates) | active (F4 + F5) |
-| `userRequestPush` / `userForcePush` | `specs/quint/fetch_vs_local.qnt` (Model 2), `specs/quint/explore/rebase_flow.qnt` (Model 4) | `request_push` (`R06a`), `dispatch_push` (`R06b`), `push_argv` (`R06c`) | active (F4 + F5) |
+| `shRebaseCheck`, `shSequencerRecheck`, `shellCheck`, `shellRecheck` | `specs/quint/refresh_vs_user.qnt` (Model 1), `specs/quint/rebase_flow.qnt` (Model 4) | `lock_free`/`values` (`R01a/b`), `rebase_check` (`R05b`) | active (F4 + F5 + F6) |
+| `userContinue`, `userSkip`, `userAbort`, `userRebaseCancel` | `specs/quint/rebase_flow.qnt` (Model 4) | `plan_control` (`R05a`: `check_operation` + gates) | active (F4 + F5 + F6) |
+| `userRequestPush` / `userForcePush` | `specs/quint/fetch_vs_local.qnt` (Model 2), `specs/quint/rebase_flow.qnt` (Model 4) | `request_push` (`R06a`), `dispatch_push` (`R06b`), `push_argv` (`R06c`) | active (F4 + F5 + F6) |
 | `userCancel`, `shellCheckCancel` | `specs/quint/cancel.qnt` (Model 3) | `may_kill`, `cancel` (`R10`) | active (F4 + F5) |
 | `shellOutcome`, `coreOpFinished` (undo `UPruned`/`UKept`) | `specs/quint/cancel.qnt` (Model 3) | `shell_report` (`R04a`) + `finish_undo` (`R04b`) | active (F4 + F5) |
 | — (no Quint action) | sequence-level conformance undo step (`crates/harness`) | `undo_plan`, `undo_replay`, `entry_ok` (`R03a/b/c`), `index_id` (`R02`) | active (F4) |
@@ -124,19 +124,19 @@ covers: <Rust file> (<function or type>), ...
 sync: <commit at which the model or reference was confirmed to match the code> | unconfirmed
 ```
 
-| Spec | covers | sync | F6 maintenance status |
+| Spec | covers | sync | Maintenance status (P22) |
 | --- | --- | --- | --- |
-| `specs/bend/diff/` (F3) | `crates/diff/src/{lib,lines,hunks,apply,patch,model}.rs` (`diff_text`, `TextDiff::apply`, `hunks_with_context`, `build_patch`, `Eol`) | `49f3492` | `in sync` (`PROOF.bend --verdict`: `ALL PROOFS CHECK`) |
-| `specs/bend/graph/` (F3) | `crates/graph/src/layout.rs` (`Layout::place`, `Layout::apply`) | `49f3492` | `in sync` (`PROOF.bend --verdict`: `ALL PROOFS CHECK`) |
-| `specs/bend/decisions/` (F4) | `crates/core/src/{step,undo,undo_codec,conflict,ops}.rs`, `crates/shell/src/{precondition,undo,discard,runner,rebase,git}.rs` (`R01`–`R06`, `R10`, Law 15) | `49f3492` | `in sync` (`PROOF.bend --verdict`: `ALL PROOFS CHECK`; only opt-in `trace-probe` touched `shell`) |
-| `specs/quint/refresh_vs_user.qnt` (Model 1) | `crates/core/src/{step,state}.rs`, `crates/shell/src/{read,undo,precondition,runner,staging,discard,rebase}.rs`, `crates/app/src/session.rs` | `49f3492` | `in sync` (10k×30 sim + 9/9 F6 replay pass) |
-| `specs/quint/fetch_vs_local.qnt` (Model 2) | `crates/core/src/{step,ops}.rs` (`request_push`, `Fetch`, `Lease`), `crates/shell/src/git.rs` (`--force-with-lease`), `crates/shell/src/runner.rs` | `49f3492` | `in sync` (10k×30 sim + 3/3 F6 replay pass) |
-| `specs/quint/cancel.qnt` (Model 3) | `crates/core/src/{step,ops}.rs` (`cancel`, `may_kill`, `finish_undo`), `crates/shell/src/{runner,tree}.rs` (`Control::cancel`, `wait`, `landed`) | `49f3492` | `in sync` (Unix; 10k×30 sim + 3/3 F6 replay pass; Windows `B-C5` open) |
-| `specs/quint/explore/rebase_flow.qnt` (Model 4, explore) | `crates/core/src/{step,conflict,state}.rs` (`RebaseState`, `Operation::Rebase.origin`, `RebaseCancelRequested`), `crates/shell/src/{rebase,runner,read}.rs` | `49f3492` | `bug` (3/3 F6 replay pass & code-matched; `B-R3` `law10NoPushWhileRebasing` still open) |
-| `specs/quint/notices_core.qnt` (Model 5 core) | `crates/core/src/{step,state}.rs` (`Notice`, `OpQueue::retry`, `lock_removal`, `ReadFailed` recovery) | `49f3492` | `in sync` (10k×30 sim + 2/2 F6 replay pass) |
+| `specs/bend/diff/` (F3) | `crates/diff/src/{lib,lines,hunks,apply,patch,model}.rs` (`diff_text`, `TextDiff::apply`, `hunks_with_context`, `build_patch`, `Eol`) | `6f0774d` | `in sync` (`PROOF.bend --verdict`: `ALL PROOFS CHECK`) |
+| `specs/bend/graph/` (F3) | `crates/graph/src/layout.rs` (`Layout::place`, `Layout::apply`) | `6f0774d` | `in sync` (`PROOF.bend --verdict`: `ALL PROOFS CHECK`) |
+| `specs/bend/decisions/` (F4) | `crates/core/src/{step,undo,undo_codec,conflict,ops}.rs`, `crates/shell/src/{precondition,undo,discard,runner,rebase,git}.rs` (`R01`–`R06`, `R10`, Law 15) | `6f0774d` | `in sync` (`PROOF.bend --verdict`: `ALL PROOFS CHECK`) |
+| `specs/quint/refresh_vs_user.qnt` (Model 1) | `crates/core/src/{step,state}.rs`, `crates/shell/src/{read,undo,precondition,runner,staging,discard,rebase}.rs`, `crates/app/src/session.rs` | `6f0774d` | `in sync` (`F5-1` closed in P22; `DiscardPatch` promoted into `collisionNeverClassedBug`) |
+| `specs/quint/fetch_vs_local.qnt` (Model 2) | `crates/core/src/{step,ops}.rs` (`request_push`, `Fetch`, `Lease`), `crates/shell/src/git.rs` (`--force-with-lease`), `crates/shell/src/runner.rs` | `6f0774d` | `in sync` |
+| `specs/quint/cancel.qnt` (Model 3) | `crates/core/src/{step,ops}.rs` (`cancel`, `may_kill`, `finish_undo`), `crates/shell/src/{runner,tree}.rs` (`Control::cancel`, `wait`, `landed`) | `6f0774d` | `in sync` (Unix; `F5-3` & `B-C5` code closed in P22; Windows native check on P12 checklist) |
+| `specs/quint/rebase_flow.qnt` (Model 4, CI) | `crates/core/src/{step,conflict,state}.rs` (`RebaseState`, `Operation::Rebase.origin`, `RebaseCancelRequested`), `crates/shell/src/{rebase,runner,read}.rs` | `6f0774d` | `in sync` (promoted to CI in P22 per `DECISIONS.md` 2026-12-08; `strict_law10NoPushWhileRebasing` kept) |
+| `specs/quint/notices_core.qnt` (Model 5 core) | `crates/core/src/{step,state}.rs` (`Notice`, `OpQueue::retry`, `lock_removal`, `ReadFailed` recovery) | `6f0774d` | `in sync` |
 | `specs/quint/notices.qnt` (Model 5 full) | `crates/core/src/{step,state}.rs` + `crates/app/src/{repo_view,sync}.rs` (P20 `C1`–`C4` banner & hover lifecycle) | unconfirmed (UI on Windows) | `blocked` (GPUI `crates/app` cannot build/run on headless Linux; 10k×30 sim passes) |
 
-All three Bend proof areas and the five core/shell Quint models (`refresh_vs_user`, `fetch_vs_local`, `cancel`, `notices_core`, `explore/rebase_flow`) were re-verified at `49f3492` in F6. `notices.qnt` stays `unconfirmed` (`blocked`) until its `crates/app` banner UI is verified on Windows.
+All three Bend proof areas and all five core/shell Quint models (`refresh_vs_user`, `fetch_vs_local`, `cancel`, `rebase_flow`, `notices_core`) are confirmed `in sync` at `6f0774d` in P22. `notices.qnt` stays `unconfirmed` (`blocked`) until its `crates/app` banner UI is verified on Windows.
 
 ## Quint models
 
@@ -160,24 +160,20 @@ Quint models the concurrent policies and interleavings (`specs/CLASSIFICATION.md
 - Invariants (`allInvariants`, Unix `init`): Law 13 (`law13NeverHalfWritten`), Law 8 (`law8ChangedKeepsUndo`), `nonKillableNotKilled`, `noLeftoverLock`, `nothingRunsAfterOutcome`
 - Verified: `quint run` 10,000 × 30, `quint verify` 10 steps, TLC trace validation (`trace-check`)
 
-**Model 4 — rebase & conflict flow** (`specs/quint/explore/rebase_flow.qnt`, wrapper `RebaseFlowTrace.tla`)
+**Model 4 — rebase & conflict flow** (`specs/quint/rebase_flow.qnt`, wrapper `RebaseFlowTrace.tla`)
 
 - Actors: user (plan edit, start rebase, continue/skip/abort/cancel, resolve, cherry-pick/revert, force push), watcher, core (`RebaseState`, P17 `Operation::Rebase.origin`, `RebaseCancelRequested`, `RebasePause::NoCommit`), shell (`shellCheck` + sequencer `shellRecheck` + `gitRun`), outside git
-- Kept in `specs/quint/explore/` (not in CI `quint run` / `quint verify`) because `B-R3` (`law10NoPushWhileRebasing`) remains open (`specs/FINDINGS.md`); trace-validated by `cargo xtask trace-check`
+- Promoted to CI (`specs/quint/rebase_flow.qnt`) in P22 per `docs/DECISIONS.md` 2026-12-08 (`B-R3` non-IndexLock `Push` window accepted as trade-off, stricter invariant kept as `strict_law10NoPushWhileRebasing`); verified via `quint run`, `quint verify` (4 steps), TLC trace validation (`trace-check`), and F6 replay (`model_replay`)
 
 **Model 5 — notices & queue lifecycle** (`specs/quint/notices_core.qnt` + `specs/quint/notices.qnt`, wrapper `NoticesCoreTrace.tla`)
 
 - Actors: user requests, collisions & single retry (`R14`), stale-lock removal, read failures & recovery (P20 `C1`–`C4`), plus UI banners & hover in `notices.qnt`
 - Verified: `quint run` 10,000 × 30 and `quint verify` 6 steps on both; TLC trace validation on `notices_core`
 
-**Known gaps** (see also "Open gaps after F6" below for the full consolidated list including `F5-2` `read.rs` `intent-to-add` `' A'` vs `'DA'` and `F5-3` `Job::landed` on non-undo ops)
+**Known gaps** (all five F1/F5 product findings — `F5-1`, `F5-2`, `F5-3`, `B-R3`, `B-C5` code — closed in P22; see "Open gaps after P22" below)
 
-- **F5-1 (open, `specs/FINDINGS.md`):** `DiscardPatch` (`crates/shell/src/discard.rs:355`) holds no worktree lock; a concurrent editor edit between `CheckValues` and `git apply` is classified as `ErrorClass::Bug` rather than `PreconditionChanged` (`strict_discardCollisionNeverClassedBug` in Model 1).
-- **F5-2 & F5-3 (open, `specs/FINDINGS.md`):** `crates/shell/src/read.rs` `intent-to-add` status mismatch (`' A'` vs `'DA'`, Law 11) and `Job::landed` returning `false` for killable non-undo ops (`runner.rs:808-809`).
-- **B-R3 (open, `specs/FINDINGS.md`):** Check-then-spawn window on `Push` allows an outside rebase to start between `shellCheck` and `gitRun` (`law10NoPushWhileRebasing` in `explore/rebase_flow.qnt`).
-- **B-C5 (open, Windows only):** Windows hard-kill (`ProcessTree::terminate`) leftover locks (`initWindows` in `cancel.qnt`) cannot be tested on headless Linux; tracked on the Windows verification checklist.
-- **Model 5 UI (`notices.qnt`):** `crates/app` banner & hover states (`RepoView`) are not trace-validated on headless Linux (`sync: unconfirmed`); `notices_core.qnt` validates the core half.
-- **Model 1 `quint verify` bound:** Exhaustive Apalache verification on `refresh_vs_user.qnt` (82 symbolic transitions) runs at `--max-steps 2` (~4 min) in `cargo xtask quint-verify`, complemented by 10,000 × 30 `quint run` simulation and multi-hundred-step TLC trace validation.
+- **Windows native verification (`B-C5` & `notices.qnt`):** Hard-kill lock cleanup (`B-C5`, `crates/shell/src/runner.rs`) is tested on Linux `SIGKILL` escalation and awaits Windows `TerminateJobObject` check; `notices.qnt` (`crates/app` banner & hover states) remains `sync: unconfirmed` until verified on Windows.
+- **Model 1 `quint verify` bound:** Exhaustive Apalache verification on `refresh_vs_user.qnt` (82 symbolic transitions) runs at `--max-steps 2` (~4 min) in `cargo xtask quint-verify`, complemented by 10,000 × 30 `quint run` simulation, multi-hundred-step TLC trace validation, and F6 replay.
 - **Model 1 multi-file staging:** `Event::FilesRequested` (`WriteRequest::Files`) maps to `FileStage` rather than a separate kind.
 
 ## Sequence-level conformance test
@@ -212,15 +208,10 @@ The sequence-level conformance test (`crates/harness`) generates random sequence
 
 **Now (after F6).** The twin is the oracle for repo contents (index tree + flags, worktree, refs, remote refs, objects). The Bend reference (`specs/bend/decisions/RUN.bend`) is the source of truth for one-step decisions (`R01`–`R06`, `R10`) and Law 15 partial staging; the hand-written undo decision model and its "the model cannot see" tolerances in `crates/harness/src/world.rs` were removed in F4. In F5, `crates/harness` records abstract NDJSON traces (via the opt-in `crates/shell` `trace-probe` feature, verified absent from `crates/app` by `cargo xtask check`) and validates them against Quint Models 1–5 with `quint compile --target tlaplus` + TLC `v1.8.0` (`cargo xtask trace-check`, using 1:1 `OTHER -> FALSE` wrappers, bisimulation-preserving `VIEW TraceView` in `RefreshTrace.tla`, and a bounded unobserved-git closure `gitStep`/`gitFails`/`gitDies` in `CancelTrace.tla`). In F6, the reverse direction landed: 20 rare-interleaving ITF traces extracted from Quint Models 1–5 (`specs/quint/replay/traces/`, via `cargo xtask replay-extract` and parity-checked witness modules) are replayed back onto real `core` + `shell` on every push (`cargo test -p harness --test model_replay`) using a pure-Rust ITF parser (`crates/harness/src/itf.rs`, `proptest`-tested), a 1:1 action translator + explicit command scheduler (`ReplayDriver`), and the opt-in `StepHook` extension on `crates/shell/src/probe.rs` (unit-returning, re-entrancy-guarded, never blocking on `CancelFlagSet`, absent from `crates/app`). Every replayed trace is judged simultaneously by the twin git oracle, the Bend decision reference (Linux), and per-step ITF state comparison. Fresh random model traces can be sampled and replayed on demand on Linux via `cargo xtask replay-fresh`. Laws 4, 5, 6, 8, 9, 10, 11, 12, 13, and 15 are guarded by sequence-level conformance and/or model-to-code replay and registered in `crates/harness/src/laws.rs`.
 
-**Open gaps after F6** (`tasks/024.DONE.md`, updated in F4–F6)
+**Open gaps after P22** (`tasks/024.DONE.md`, updated in F4–F6 & P22)
 
-- **Open product findings (`specs/FINDINGS.md`, intentionally not weakened in models):**
-  - `F5-1`: `DiscardPatch` (`crates/shell/src/discard.rs:355`) classifies a concurrent worktree edit as `ErrorClass::Bug` rather than `PreconditionChanged` (`strict_discardCollisionNeverClassedBug`).
-  - `F5-2`: `crates/shell/src/read.rs` misclassifies an `intent-to-add` index entry as `' A'` instead of `'DA'` when `HEAD` already contains the path (Law 11, surfaced by `model_based`).
-  - `F5-3`: `Job::landed` (`crates/shell/src/runner.rs:808-809`) returns `false` for killable non-undo ops (`Fetch`, `SetUpstream`, `Worktree*`, `Submodule`, `LfsPull`, `CheckoutPr`).
-  - `B-R3`: check-then-spawn window on `Push` allows an outside rebase to start between `shellCheck` and `gitRun` (`explore/rebase_flow.qnt`, `law10NoPushWhileRebasing`).
-  - `B-C5`: Windows hard-kill (`ProcessTree::terminate`) leftover locks (`initWindows` in `cancel.qnt`) cannot be tested on headless Linux; Model 3 replay is `#[cfg(unix)]` and tracked on the Windows verification checklist.
-- **UI & `crates/app` boundary (headless Linux):** `notices.qnt` (`RepoView::stuck` vs `success` banner lifecycle, P20 `C1`–`C4`) and `crates/app/src/session.rs` (`exec_all` skip-after-failed-snapshot, mirrored in `crates/harness/src/app.rs:358-361`) cannot be built or replayed on headless Linux (`sync: unconfirmed`, status `blocked`).
+- **Closed in P22 (`specs/FINDINGS.md`):** `F5-1` (`DiscardPatch` concurrent worktree edit → `PreconditionChanged`), `F5-2` (`status.rs` `intent-to-add` over `HEAD` → `'DA'`), `F5-3` (`Job::landed` for killable non-undo ops), `B-R3` (accepted trade-off in `DECISIONS.md` 2026-12-08; `rebase_flow.qnt` promoted to CI), and `B-C5` (hard-kill leftover lock cleanup in `runner.rs`, tested on Unix `SIGKILL`, pending Windows native check).
+- **UI & Windows boundary (headless Linux):** `notices.qnt` (`RepoView::stuck` vs `success` banner lifecycle, P20 `C1`–`C4`), `crates/app/src/session.rs` (`exec_all` skip-after-failed-snapshot), Model 3 `#[cfg(unix)]` cancel replay, and Windows `TerminateJobObject` (`B-C5`) cannot run on headless Linux and remain on the Windows verification checklist (`P12`).
 - **Model ↔ replay fidelity limits:**
   - Model 3 internal git sub-steps (`gitStep`, `pc`, `refLock`) cannot be observed or forced step-by-step inside a real `git` process; replay pins cancel points via `pre-commit`/`post-commit`/`reference-transaction` hooks and skips `pc`/`refLock` during state comparison.
   - `A7` shell-half lock-clobber (foreign process replacing our held `index.lock`) is outside `refresh_vs_user.qnt` (`outsideLock` requires `Free`) and stays covered by `crates/shell` integration tests rather than a model witness.
