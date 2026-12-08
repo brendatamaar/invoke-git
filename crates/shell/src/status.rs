@@ -33,6 +33,7 @@ pub(crate) fn read_status(repo: &gix::Repository) -> Result<StatusSnapshot, Stri
 
     let mut staged: BTreeMap<RepoPath, FileChange> = BTreeMap::new();
     let mut unstaged: BTreeMap<RepoPath, FileChange> = BTreeMap::new();
+    let mut intent_to_add: Vec<gix::bstr::BString> = Vec::new();
     for item in items {
         match item.map_err(|e| fail("read status", &e))? {
             Item::TreeIndex(change) => {
@@ -41,9 +42,37 @@ pub(crate) fn read_status(repo: &gix::Repository) -> Result<StatusSnapshot, Stri
                 }
             }
             Item::IndexWorktree(item) => {
+                if let WorktreeItem::Modification {
+                    rela_path,
+                    status: EntryStatus::IntentToAdd,
+                    ..
+                } = &item
+                {
+                    intent_to_add.push(rela_path.to_owned());
+                }
                 if let Some((path, change)) = worktree_change(&item) {
                     unstaged.insert(path, change);
                 }
+            }
+        }
+    }
+
+    // F5-2 (Law 11): an `intent-to-add` index entry is absent from the index
+    // semantically. When `HEAD` already contains that path (e.g. after undo
+    // restores an earlier index holding an ITA entry), `git status` reports
+    // `DA` (deleted HEAD->index, added index->worktree), whereas gix's
+    // tree-index diff treats the ITA entry as still present.
+    if !intent_to_add.is_empty()
+        && let Ok(head_tree) = repo.head_tree()
+    {
+        for rela_path in intent_to_add {
+            if head_tree
+                .lookup_entry_by_path(rela_path.to_str_lossy().as_ref())
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                staged.insert(path_of(rela_path.as_ref()), FileChange::Deleted);
             }
         }
     }

@@ -918,3 +918,36 @@ fn read_state_command_becomes_state_read_or_read_failed() {
     };
     assert!(execute_read(&repo.paths(), &write).is_none());
 }
+
+#[test]
+fn f5_2_intent_to_add_over_head_path_reports_deleted_and_added() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("ita-over-head");
+    repo.commit_file("a.txt", "base\n", "base");
+    // Create an index containing `ita.txt` as intent-to-add, save its bytes,
+    // then commit `ita.txt` into HEAD and restore the saved index (reproducing
+    // the exact F5-2 sequence from `specs/FINDINGS.md`).
+    repo.write("ita.txt", "intent\n");
+    repo.git(&["add", "-N", "--", "ita.txt"]);
+    let saved_index = fs::read(repo.paths().git_dir.join("index")).unwrap();
+    repo.git(&["add", "--", "ita.txt"]);
+    repo.git(&["commit", "-q", "-m", "commit ita"]);
+    fs::write(repo.paths().git_dir.join("index"), &saved_index).unwrap();
+
+    // Verify git CLI oracle agrees: `DA ita.txt`.
+    let porcelain = repo.git(&["status", "--porcelain=v1"]);
+    assert!(
+        porcelain.lines().any(|l| l == "DA ita.txt"),
+        "expected git oracle to report `DA ita.txt`, got:\n{porcelain}"
+    );
+
+    let disk = repo.read();
+    let entry = disk
+        .status
+        .entries
+        .iter()
+        .find(|e| e.path.0 == "ita.txt")
+        .expect("ita.txt in status");
+    assert_eq!(entry.staged, Some(invoke_core::FileChange::Deleted));
+    assert_eq!(entry.unstaged, Some(invoke_core::FileChange::Added));
+}
