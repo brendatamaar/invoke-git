@@ -45,6 +45,6 @@ cargo xtask replay-fresh --samples 10
 cargo test -p harness --test model_replay
 ```
 
-Calibrated `cargo xtask quint-verify` bounds (`xtask/src/quint.rs`): `refresh_vs_user` 2 steps, `fetch_vs_local` 10 steps, `cancel` 10 steps, `rebase_flow` 4 steps, `notices_core` 6 steps, `notices` 6 steps.
+Calibrated `cargo xtask quint-verify` bounds (`xtask/src/quint.rs`): `refresh_vs_user` 2 steps, `fetch_vs_local` 10 steps, `cancel` 10 steps, `rebase_flow` 3 steps, `notices_core` 6 steps, `notices` 6 steps.
 
 `quint compile --target tlaplus` and `quint verify` share Apalache's server on port `8822`, so `cargo xtask` acquires an exclusive lock file and runs them sequentially. On non-Linux hosts, `cargo xtask quint-check` prints `SKIPPED` unless `INVOKE_TRACE=required`.
