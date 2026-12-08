@@ -26,7 +26,7 @@ use crate::editor_model::Editor;
 use crate::focus;
 use crate::text::TextStyleExt;
 use crate::theme::ThemeExt;
-use tokens::{RADIUS_MD, SPACE_1, SPACE_2, TEXT_BODY};
+use tokens::{RADIUS_MD, SPACE_1, SPACE_2, TEXT_BODY, TextStyle};
 
 actions!(
     text_editor,
@@ -184,6 +184,11 @@ pub struct TextEditor {
     leading_icon: Option<IconName>,
     /// Uses a quiet `line` hairline border at rest instead of `line-control`.
     subtle: bool,
+    /// Renders without its own frame, border, background, or padding (for
+    /// composite inputs whose parent draws the shared container).
+    borderless: bool,
+    /// Optional text style override (defaults to `TEXT_BODY`).
+    text_style: Option<&'static TextStyle>,
 }
 
 impl EventEmitter<EditorEvent> for TextEditor {}
@@ -212,6 +217,8 @@ impl TextEditor {
             masked: false,
             leading_icon: None,
             subtle: false,
+            borderless: false,
+            text_style: None,
         }
     }
 
@@ -232,6 +239,23 @@ impl TextEditor {
     pub fn subtle(mut self) -> Self {
         self.subtle = true;
         self
+    }
+
+    /// Removes the input's own border, background, and outer padding so it can
+    /// sit cleanly inside a composite card.
+    pub fn borderless(mut self) -> Self {
+        self.borderless = true;
+        self
+    }
+
+    /// Overrides the editor's text style (defaults to `TEXT_BODY`).
+    pub fn with_text_style(mut self, style: &'static TextStyle) -> Self {
+        self.text_style = Some(style);
+        self
+    }
+
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
     }
 
     /// Makes this a secret field (a password): one line, shown as stars,
@@ -841,6 +865,7 @@ impl Render for TextEditor {
         let rest_border = if self.subtle { p.line } else { p.line_control };
         let ring = focus::ring_color(cx);
         let editor_id = ElementId::from(("text-editor", cx.entity_id().as_u64() as usize));
+        let text_style = self.text_style.unwrap_or(&TEXT_BODY);
         let mut root = div()
             .id(editor_id)
             .role(if self.masked {
@@ -858,23 +883,26 @@ impl Render for TextEditor {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .overflow_hidden()
-            .px(px(SPACE_2))
-            .py(px(if self.single_line { SPACE_1 } else { SPACE_2 }))
-            .rounded(px(RADIUS_MD))
-            .border_1()
-            .border_color(hsla(if focused { p.accent } else { rest_border }))
-            .bg(hsla(p.bg_app))
-            .text_style(&TEXT_BODY, cx)
-            .focus_visible(move |style| focus::ring(style, ring))
+            .text_style(text_style, cx)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up));
+        if !self.borderless {
+            root = root
+                .px(px(SPACE_2))
+                .py(px(if self.single_line { SPACE_1 } else { SPACE_2 }))
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(hsla(if focused { p.accent } else { rest_border }))
+                .bg(hsla(p.bg_app))
+                .focus_visible(move |style| focus::ring(style, ring));
+            if !focused {
+                root = root.hover(move |style| style.border_color(hover_border));
+            }
+        }
         if !self.masked && window.is_a11y_active() {
             root = root.aria_value(self.text().to_owned());
-        }
-        if !focused {
-            root = root.hover(move |style| style.border_color(hover_border));
         }
         let root = on!(root, Backspace, |this, window, cx| {
             this.editor.backspace();

@@ -2,7 +2,7 @@ use gpui::{
     App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, PathBuilder,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
 };
-use tokens::{RADIUS_SM, SPACE_1, SPACE_2, SPACE_4, TEXT_SMALL};
+use tokens::{RADIUS_SM, SPACE_2, SPACE_4, TEXT_SMALL};
 
 use crate::convert::hsla;
 use crate::focus;
@@ -77,19 +77,19 @@ impl RenderOnce for Checkbox {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
-                        let mut path = PathBuilder::stroke(px(1.5));
+                        let mut path = PathBuilder::stroke(px(1.75));
                         let (x, y) = (bounds.origin.x, bounds.origin.y);
-                        let inset = px(SPACE_1);
+                        let (w, h) = (bounds.size.width, bounds.size.height);
                         match state {
                             CheckState::Unchecked => return,
                             CheckState::Checked => {
-                                path.move_to(point(x + px(3.5), y + px(8.)));
-                                path.line_to(point(x + px(6.5), y + px(11.)));
-                                path.line_to(point(x + px(12.), y + px(5.)));
+                                path.move_to(point(x + w * 0.18, y + h * 0.52));
+                                path.line_to(point(x + w * 0.42, y + h * 0.74));
+                                path.line_to(point(x + w * 0.82, y + h * 0.28));
                             }
                             CheckState::Mixed => {
-                                path.move_to(point(x + inset, y + px(SPACE_4 / 2.0)));
-                                path.line_to(point(x + px(SPACE_4) - inset, y + px(SPACE_4 / 2.0)));
+                                path.move_to(point(x + w * 0.22, y + h * 0.50));
+                                path.line_to(point(x + w * 0.78, y + h * 0.50));
                             }
                         }
                         if let Ok(path) = path.build() {

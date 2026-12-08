@@ -9,7 +9,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, DispatchPhase, ElementId, InteractiveElement, IntoElement, MouseButton,
+    App, Bounds, DispatchPhase, ElementId, InteractiveElement, IntoElement, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Styled,
     UniformListScrollHandle, Window, canvas, div, point, px,
 };
@@ -79,12 +79,37 @@ struct State {
     drag: Option<f32>,
 }
 
+#[derive(Clone)]
+enum ScrollTarget {
+    Uniform(UniformListScrollHandle),
+    Variable(ListState),
+}
+
+impl ScrollTarget {
+    fn scroll_top(&self) -> f32 {
+        match self {
+            Self::Uniform(handle) => -f32::from(handle.0.borrow().base_handle.offset().y),
+            Self::Variable(state) => -f32::from(state.scroll_px_offset_for_scrollbar().y),
+        }
+    }
+
+    fn scroll_to(&self, top: f32) {
+        match self {
+            Self::Uniform(handle) => handle
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(point(px(0.), px(-top))),
+            Self::Variable(state) => state.set_offset_from_scrollbar(point(px(0.), px(-top))),
+        }
+    }
+}
+
 #[derive(IntoElement)]
 pub struct Scrollbar {
     id: ElementId,
-    handle: UniformListScrollHandle,
-    items: usize,
-    row_height: f32,
+    target: ScrollTarget,
+    content_height: f32,
 }
 
 impl Scrollbar {
@@ -98,23 +123,20 @@ impl Scrollbar {
     ) -> Self {
         Self {
             id: id.into(),
-            handle,
-            items,
-            row_height,
+            target: ScrollTarget::Uniform(handle),
+            content_height: items as f32 * row_height,
         }
     }
-}
 
-fn scroll_top(handle: &UniformListScrollHandle) -> f32 {
-    -f32::from(handle.0.borrow().base_handle.offset().y)
-}
-
-fn scroll_to(handle: &UniformListScrollHandle, top: f32) {
-    handle
-        .0
-        .borrow()
-        .base_handle
-        .set_offset(point(px(0.), px(-top)));
+    /// For a variable-height `gpui::list` tracked by `state`, with known
+    /// `content_height` in logical pixels.
+    pub fn for_list(id: impl Into<ElementId>, state: ListState, content_height: f32) -> Self {
+        Self {
+            id: id.into(),
+            target: ScrollTarget::Variable(state),
+            content_height,
+        }
+    }
 }
 
 impl RenderOnce for Scrollbar {
@@ -123,8 +145,8 @@ impl RenderOnce for Scrollbar {
         let state =
             window.use_keyed_state((self.id.clone(), "scrollbar"), cx, |_, _| State::default());
         let track_height = f32::from(state.read(cx).track.size.height);
-        let content = self.items as f32 * self.row_height;
-        let current = thumb(track_height, content, scroll_top(&self.handle));
+        let content = self.content_height;
+        let current = thumb(track_height, content, self.target.scroll_top());
         let dragging = state.read(cx).drag.is_some();
         let thumb_color = if dragging {
             p.ink_faint
@@ -133,10 +155,9 @@ impl RenderOnce for Scrollbar {
         };
 
         let measure = state.clone();
-        let (down_state, down_handle) = (state.clone(), self.handle.clone());
-        let (move_state, move_handle) = (state.clone(), self.handle.clone());
+        let (down_state, down_target) = (state.clone(), self.target.clone());
+        let (move_state, move_target) = (state.clone(), self.target.clone());
         let up_state = state.clone();
-        let (items, row_height) = (self.items, self.row_height);
 
         let thumb_hover = hsla(p.ink_faint);
         let scrollable = current.is_some();
@@ -157,7 +178,7 @@ impl RenderOnce for Scrollbar {
                         measure.update(cx, |state, _| state.track = bounds);
                     },
                     move |_, _, window, _| {
-                        let (state, handle) = (move_state.clone(), move_handle.clone());
+                        let (state, target) = (move_state.clone(), move_target.clone());
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                             if phase != DispatchPhase::Bubble {
                                 return;
@@ -171,11 +192,11 @@ impl RenderOnce for Scrollbar {
                                     return;
                                 }
                                 let track = f32::from(state.track.size.height);
-                                let Some(t) = thumb(track, items as f32 * row_height, 0.0) else {
+                                let Some(t) = thumb(track, content, 0.0) else {
                                     return;
                                 };
                                 let local = f32::from(event.position.y - state.track.origin.y);
-                                scroll_to(&handle, scroll_for_thumb_top(&t, local - grab));
+                                target.scroll_to(scroll_for_thumb_top(&t, local - grab));
                                 cx.notify();
                             });
                         });
@@ -209,14 +230,13 @@ impl RenderOnce for Scrollbar {
             .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
                 down_state.update(cx, |state, cx| {
                     let track = f32::from(state.track.size.height);
-                    let Some(t) = thumb(track, items as f32 * row_height, scroll_top(&down_handle))
-                    else {
+                    let Some(t) = thumb(track, content, down_target.scroll_top()) else {
                         return;
                     };
                     let local = f32::from(event.position.y - state.track.origin.y);
                     let grab = grab_offset(&t, local);
                     state.drag = Some(grab);
-                    scroll_to(&down_handle, scroll_for_thumb_top(&t, local - grab));
+                    down_target.scroll_to(scroll_for_thumb_top(&t, local - grab));
                     cx.notify();
                 });
             })

@@ -36,6 +36,7 @@ pub enum IconName {
     PullRequest,
     Close,
     ChevronDown,
+    ChevronUp,
     ChevronRight,
     Worktree,
     Command,
@@ -65,7 +66,7 @@ pub enum IconName {
 
 impl IconName {
     #[cfg(test)]
-    pub const ALL: [IconName; 42] = [
+    pub const ALL: [IconName; 43] = [
         IconName::Branch,
         IconName::Tag,
         IconName::Stash,
@@ -84,6 +85,7 @@ impl IconName {
         IconName::PullRequest,
         IconName::Close,
         IconName::ChevronDown,
+        IconName::ChevronUp,
         IconName::ChevronRight,
         IconName::Worktree,
         IconName::Command,
@@ -309,6 +311,7 @@ pub fn icon_polylines(name: IconName) -> &'static [&'static [(f32, f32)]] {
         ],
         IconName::Close => &[&[(0.24, 0.24), (0.76, 0.76)], &[(0.76, 0.24), (0.24, 0.76)]],
         IconName::ChevronDown => &[&[(0.24, 0.38), (0.50, 0.64), (0.76, 0.38)]],
+        IconName::ChevronUp => &[&[(0.24, 0.64), (0.50, 0.38), (0.76, 0.64)]],
         IconName::ChevronRight => &[&[(0.38, 0.24), (0.64, 0.50), (0.38, 0.76)]],
         IconName::Worktree => &[&[
             (0.16, 0.28),

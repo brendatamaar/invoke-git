@@ -62,6 +62,7 @@ pub struct Button {
     disabled: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuSegment>,
+    menu_open: bool,
     loading: bool,
     progress: Option<f32>,
     on_cancel: Option<ClickHandler>,
@@ -85,6 +86,7 @@ impl Button {
             disabled: false,
             on_click: None,
             menu: None,
+            menu_open: false,
             loading: false,
             progress: None,
             on_cancel: None,
@@ -133,6 +135,12 @@ impl Button {
             disabled,
             on_click: Box::new(handler),
         });
+        self
+    }
+
+    /// Flips the split-button chevron to point up while its dropdown is open.
+    pub fn menu_open(mut self, open: bool) -> Self {
+        self.menu_open = open;
         self
     }
 
@@ -405,9 +413,14 @@ impl RenderOnce for Button {
             return main_part(button, cx);
         };
 
-        // Split: the main part loses its right corners, and the chevron
-        // carries them, so the two read as one button with a hairline seam.
-        button = button.rounded_tr(px(0.)).rounded_br(px(0.));
+        // Split: a shared outer wrapper carries the unified border/outline so
+        // hovering either half lights up the full button outline cleanly.
+        let is_secondary = kind == ButtonKind::Secondary;
+        if is_secondary {
+            button = button.border_0().h_full().rounded_none();
+        } else {
+            button = button.rounded_tr(px(0.)).rounded_br(px(0.));
+        }
         let main = main_part(button, cx);
         let menu_focus = focus::handle_with_tab_stop(&menu.id, !menu.disabled, window, cx);
         let tooltip = menu.tooltip.clone();
@@ -421,38 +434,65 @@ impl RenderOnce for Button {
             .flex_none()
             .items_center()
             .justify_center()
-            .h(px(height))
             .px(px(SPACE_1))
-            .rounded_tr(px(radius))
-            .rounded_br(px(radius))
-            .child(Icon::new(IconName::ChevronDown).small().color(icon_color))
+            .child(
+                Icon::new(if self.menu_open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                })
+                .small()
+                .color(icon_color),
+            )
             .tooltip(move |_, cx| text_tooltip(tooltip.clone(), cx));
-        chevron = match kind {
-            ButtonKind::Primary => chevron
-                .bg(hsla(p.accent))
-                .border_l_1()
-                .border_color(hsla(seam(p.on_accent))),
-            ButtonKind::Danger => chevron
-                .bg(hsla(p.danger))
-                .border_l_1()
-                .border_color(hsla(seam(p.on_danger))),
-            // The main part's right border is the seam.
-            ButtonKind::Secondary => chevron
-                .bg(hsla(p.bg_raised))
-                .border_t_1()
-                .border_r_1()
-                .border_b_1()
-                .border_color(hsla(p.line)),
-            ButtonKind::Ghost | ButtonKind::DangerGhost => chevron,
+        chevron = if is_secondary {
+            chevron.h_full().bg(hsla(p.bg_raised))
+        } else {
+            let chevron = chevron
+                .h(px(height))
+                .rounded_tr(px(radius))
+                .rounded_br(px(radius));
+            match kind {
+                ButtonKind::Primary => chevron
+                    .bg(hsla(p.accent))
+                    .border_l_1()
+                    .border_color(hsla(seam(p.on_accent))),
+                ButtonKind::Danger => chevron
+                    .bg(hsla(p.danger))
+                    .border_l_1()
+                    .border_color(hsla(seam(p.on_danger))),
+                ButtonKind::Secondary | ButtonKind::Ghost | ButtonKind::DangerGhost => chevron,
+            }
         };
+        let chevron_disabled = menu.disabled;
         let chevron = interactive(
             chevron,
             kind,
             compact,
-            menu.disabled,
+            chevron_disabled,
             Some(menu.on_click),
             cx,
         );
+        if is_secondary {
+            let hover_border = hsla(p.line_control);
+            let mut wrapper = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(height))
+                .rounded(px(radius))
+                .border_1()
+                .border_color(hsla(p.line))
+                .bg(hsla(p.bg_raised))
+                .overflow_hidden()
+                .child(main)
+                .child(div().flex_none().w(px(1.)).h_full().bg(hsla(p.line)))
+                .child(chevron);
+            if !(disabled && chevron_disabled) {
+                wrapper = wrapper.hover(move |style| style.border_color(hover_border));
+            }
+            return wrapper.into_any_element();
+        }
         div()
             .flex()
             .flex_none()
