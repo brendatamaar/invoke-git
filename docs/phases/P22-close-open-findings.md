@@ -1,5 +1,5 @@
 # P22 - Close remaining open findings (F5-1, F5-2, F5-3, B-R3, B-C5)
-Status: review
+Status: done
 Depends on: F6
 Parallel-safe with: -
 

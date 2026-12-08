@@ -47,7 +47,7 @@
 | P19 | Diff & patch data fixes (bug) | done | F2 | P13, P14, P15a, P15b, P16, P17, P18, P20 |
 | P20 | Notice & banner lifecycle fixes (bug) | done | F2 | P13, P14, P15a, P15b, P16, P17, P18, P19, F3 |
 | P21 | F4 product findings (patch skip, stash ITA, undo prune) (bug) | done | F4 | - |
-| P22 | Close remaining open findings (F5-1, F5-2, F5-3, B-R3, B-C5) (bug) | review | F6 | - |
+| P22 | Close remaining open findings (F5-1, F5-2, F5-3, B-R3, B-C5) (bug) | done | F6 | - |
 
 ## Review Windows
 
