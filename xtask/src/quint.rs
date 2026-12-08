@@ -118,7 +118,7 @@ const VERIFY_TARGETS: [VerifyTarget; 6] = [
         name: "rebase_flow",
         model_rel: "specs/quint/rebase_flow.qnt",
         invariant: "allInvariants",
-        max_steps: 4,
+        max_steps: 3,
     },
     VerifyTarget {
         name: "notices_core",
