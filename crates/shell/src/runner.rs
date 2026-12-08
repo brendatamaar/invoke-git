@@ -87,9 +87,6 @@ pub(crate) struct Finished {
     pub success: bool,
     /// A cancel was sent (it may have lost the race to a normal exit).
     pub killed: bool,
-    /// The child was forcibly terminated without running git's signal handler
-    /// (Windows `TerminateJobObject`, or Unix `SIGKILL` after the grace period).
-    pub hard_killed: bool,
     /// stdout then stderr, the last 64 KiB of each.
     pub output: String,
 }
@@ -735,8 +732,7 @@ impl Job {
         }
         // A push that has nothing to move cannot be told apart from one
         // that never ran, so remember how the tracking ref (or remote refs /
-        // upstream / worktree for F5-3 killable non-undo ops, plus pre-existing
-        // lock files for B-C5 hard-kill cleanup) stood before.
+        // upstream / worktree for F5-3 killable non-undo ops) stood before.
         let pre_run = self.capture_pre_run();
         let outcome = match run_child(
             command,
@@ -752,9 +748,6 @@ impl Job {
                 if !done.success
                     && (done.killed || self.control.declined.load(Ordering::SeqCst)) =>
             {
-                if done.hard_killed {
-                    cleanup_hard_kill_locks(&self.paths, &pre_run, std::time::SystemTime::now());
-                }
                 if self.landed(&pre_run) {
                     OpOutcome::Succeeded
                 } else {
@@ -795,28 +788,17 @@ impl Job {
         precondition::check_refs_silent(&self.paths, &[tracking]).is_ok()
     }
 
-    /// Snapshot of local observables before `run_child` for `landed()` (R11, F5-3)
-    /// and safe hard-kill lock cleanup (B-C5).
+    /// Snapshot of local observables before `run_child` for `landed()` (R11, F5-3).
     fn capture_pre_run(&self) -> PreRunSnap {
-        let candidate_locks = candidate_lock_paths(&self.paths, &self.expect.head, &self.args);
-        let pre_existing_locks: std::collections::BTreeSet<PathBuf> = candidate_locks
-            .iter()
-            .filter(|p| p.exists())
-            .cloned()
-            .collect();
-        let mut snap = PreRunSnap {
-            candidate_locks,
-            pre_existing_locks,
-            ..PreRunSnap::default()
-        };
+        let mut snap = PreRunSnap::default();
         match &self.args {
             GitArgs::Push { .. } => snap.was_pushed = self.pushed(),
             GitArgs::Fetch { remote } => snap.remote_refs = read_remote_refs(&self.paths, remote),
             GitArgs::SetUpstream { local, .. } => {
-                snap.upstream = Some(crate::read::read_branch_upstream(&self.paths, &local.0));
+                snap.upstream = read_branch_upstream_checked(&self.paths, &local.0);
             }
             GitArgs::WorktreeAdd { path, .. } | GitArgs::WorktreeRemove { path, .. } => {
-                snap.worktree_existed = Some(std::path::Path::new(path).exists());
+                snap.worktree_existed = Some(worktree_dot_git_exists(&self.paths.workdir, path));
             }
             _ => {}
         }
@@ -838,21 +820,29 @@ impl Job {
             }
             GitArgs::Push { .. } => !pre.was_pushed && self.pushed(),
             // F5-3: killable non-undo ops that publish local refs/config/worktrees.
+            // Unreadable disk falls back to `true` (R04 conservative rule).
             GitArgs::Fetch { remote } => {
                 match (&pre.remote_refs, read_remote_refs(&self.paths, remote)) {
                     (Some(before), Some(after)) => before != &after,
-                    _ => false,
+                    _ => true,
                 }
             }
-            GitArgs::SetUpstream { local, .. } => match &pre.upstream {
-                Some(before) => &crate::read::read_branch_upstream(&self.paths, &local.0) != before,
-                None => false,
-            },
+            GitArgs::SetUpstream { local, .. } => {
+                match (
+                    &pre.upstream,
+                    read_branch_upstream_checked(&self.paths, &local.0),
+                ) {
+                    (Some(before), Some(after)) => before != &after,
+                    _ => true,
+                }
+            }
             GitArgs::WorktreeAdd { path, .. } => {
-                pre.worktree_existed == Some(false) && std::path::Path::new(path).exists()
+                pre.worktree_existed == Some(false)
+                    && worktree_dot_git_exists(&self.paths.workdir, path)
             }
             GitArgs::WorktreeRemove { path, .. } => {
-                pre.worktree_existed == Some(true) && !std::path::Path::new(path).exists()
+                pre.worktree_existed == Some(true)
+                    && !worktree_dot_git_exists(&self.paths.workdir, path)
             }
             // One ref each: it landed when the ref no longer is as expected.
             GitArgs::CreateBranch { .. }
@@ -873,54 +863,23 @@ struct PreRunSnap {
     remote_refs: Option<std::collections::BTreeMap<String, String>>,
     upstream: Option<Option<invoke_core::forge::BranchUpstream>>,
     worktree_existed: Option<bool>,
-    /// Lock paths that our spawned git child could create (B-C5).
-    candidate_locks: Vec<PathBuf>,
-    /// Subset of `candidate_locks` that already existed before spawn and must
-    /// never be deleted (Law 12).
-    pre_existing_locks: std::collections::BTreeSet<PathBuf>,
 }
 
-/// Lock files a killable `RunGit` child could leave behind if hard-killed
-/// (Windows `TerminateJobObject` or Unix `SIGKILL`, B-C5).
-fn candidate_lock_paths(paths: &RepoPaths, expect_head: &Head, args: &GitArgs) -> Vec<PathBuf> {
-    let mut locks = Vec::new();
-    // `Commit` holds our own `IndexLock` (cleaned up on Drop); other ops may
-    // let git create `index.lock` directly.
-    if !matches!(args, GitArgs::Commit { .. }) {
-        locks.push(paths.git_dir.join("index.lock"));
-    }
-    locks.push(paths.git_dir.join("HEAD.lock"));
-    locks.push(paths.git_dir.join("packed-refs.lock"));
-    if let Head::Branch { name, .. } | Head::Unborn(name) = expect_head {
-        locks.push(paths.git_dir.join(format!("refs/heads/{}.lock", name.0)));
-    }
-    for expected in args.expected_refs() {
-        locks.push(paths.git_dir.join(format!("{}.lock", expected.name.0)));
-    }
-    if let GitArgs::Push { to, .. } = args {
-        locks.push(paths.git_dir.join(format!("{}.lock", to.tracking_ref().0)));
-    }
-    locks
+/// Resolves `path` against `workdir` (matching `git`'s `current_dir`) and
+/// checks whether a linked worktree's `.git` gitdir pointer file exists.
+fn worktree_dot_git_exists(workdir: &std::path::Path, path: &str) -> bool {
+    workdir.join(path).join(".git").is_file()
 }
 
-/// Removes only lock files that (1) are candidates for this op, (2) did NOT
-/// exist before spawn (Law 12), and (3) have `mtime <= kill_time` (not created
-/// by a new process after our child was reaped).
-fn cleanup_hard_kill_locks(_paths: &RepoPaths, pre: &PreRunSnap, kill_time: std::time::SystemTime) {
-    for path in &pre.candidate_locks {
-        if pre.pre_existing_locks.contains(path) {
-            continue;
-        }
-        let Ok(meta) = std::fs::metadata(path) else {
-            continue;
-        };
-        if let Ok(modified) = meta.modified()
-            && modified > kill_time
-        {
-            continue;
-        }
-        let _ = std::fs::remove_file(path);
-    }
+/// Distinguishes an unreadable repository (`None`) from a branch with no
+/// upstream configured (`Some(None)`) so `landed()` can apply the R04
+/// unreadable-disk fallback.
+fn read_branch_upstream_checked(
+    paths: &RepoPaths,
+    branch: &str,
+) -> Option<Option<invoke_core::forge::BranchUpstream>> {
+    precondition::open(paths).ok()?;
+    Some(crate::read::read_branch_upstream(paths, branch))
 }
 
 /// Reads `refs/remotes/<remote>/*` through `gix` (no IO writes, no `index.lock`).
@@ -1050,7 +1009,7 @@ pub(crate) fn run_child(
     let stdout = drain(child.stdout.take(), None);
     let stderr = drain(child.stderr.take(), progress);
 
-    let (success, killed, hard_killed) = wait(control, &mut child, &tree);
+    let (success, killed) = wait(control, &mut child, &tree);
     probe_emit!(crate::probe::ShellStep::GitExited {
         tag,
         success,
@@ -1061,25 +1020,23 @@ pub(crate) fn run_child(
     Ok(Finished {
         success,
         killed,
-        hard_killed,
         output,
     })
 }
 
 /// Waits for git, terminating the tree on cancel and killing it if it
-/// outlives the grace period. Returns (exit success, cancel was sent, hard-killed).
-fn wait(control: &Control, child: &mut Child, tree: &ProcessTree) -> (bool, bool, bool) {
+/// outlives the grace period. Returns (exit success, cancel was sent).
+fn wait(control: &Control, child: &mut Child, tree: &ProcessTree) -> (bool, bool) {
     let mut terminated_at: Option<Instant> = None;
-    let mut hard_killed = false;
     #[cfg(feature = "trace-probe")]
     let (mut polled_unflagged, mut polled_flagged) = (false, false);
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return (status.success(), terminated_at.is_some(), hard_killed),
+            Ok(Some(status)) => return (status.success(), terminated_at.is_some()),
             Ok(None) => {}
             Err(_) => {
                 tree.kill(child);
-                return (false, terminated_at.is_some(), true);
+                return (false, terminated_at.is_some());
             }
         }
         let cancelled = control.is_cancelled();
@@ -1096,16 +1053,10 @@ fn wait(control: &Control, child: &mut Child, tree: &ProcessTree) -> (bool, bool
         match terminated_at {
             None if cancelled => {
                 tree.terminate(child);
-                if cfg!(windows) {
-                    hard_killed = true;
-                }
                 probe_emit!(crate::probe::ShellStep::CancelSignalled);
                 terminated_at = Some(Instant::now());
             }
-            Some(at) if at.elapsed() >= GRACE => {
-                tree.kill(child);
-                hard_killed = true;
-            }
+            Some(at) if at.elapsed() >= GRACE => tree.kill(child),
             _ => {}
         }
         thread::sleep(POLL);

@@ -428,7 +428,7 @@ fn f5_3_fetch_cancelled_after_updating_tracking_ref_reports_succeeded() {
 
 #[cfg(unix)]
 #[test]
-fn b_c5_hard_kill_cleans_child_lock_and_preserves_preexisting_foreign_lock() {
+fn f5_3_set_upstream_and_worktree_add_cancelled_after_landing_report_succeeded() {
     use std::os::unix::fs::PermissionsExt;
 
     let repo = TempRepo::new();
@@ -436,56 +436,101 @@ fn b_c5_hard_kill_cleans_child_lock_and_preserves_preexisting_foreign_lock() {
     repo.git(&["add", "a.txt"]);
     repo.git(&["commit", "-q", "-m", "base"]);
 
-    // Pre-existing foreign lock on `packed-refs.lock` must never be touched (Law 12).
-    let foreign_lock = repo.paths.git_dir.join("packed-refs.lock");
-    fs::write(&foreign_lock, b"foreign").unwrap();
+    let remote_dir = repo.root.join("origin.git");
+    repo.git(&[
+        "init",
+        "-q",
+        "--bare",
+        "-b",
+        "main",
+        remote_dir.to_str().unwrap(),
+    ]);
+    repo.git(&["remote", "add", "origin", remote_dir.to_str().unwrap()]);
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["fetch", "-q", "origin"]);
 
-    // A git wrapper that ignores SIGTERM (forcing SIGKILL escalation = hard_killed),
-    // creates `HEAD.lock` as its own lock, touches sentinel, and sleeps.
-    let sentinel = repo.root.join("hard-kill-ready");
-    let head_lock = repo.paths.git_dir.join("HEAD.lock");
-    let wrapper = repo.root.join("git-sigterm-ignore.sh");
+    // 1. SetUpstream: git sets upstream, touches sentinel, then sleeps until killed.
+    let sentinel_up = repo.root.join("upstream-landed");
+    let wrapper_up = repo.root.join("git-slow-upstream.sh");
     fs::write(
-        &wrapper,
+        &wrapper_up,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then exec git \"$@\"; fi\ntrap '' TERM\ntouch '{}'\ntouch '{}'\nsleep 20\n",
-            head_lock.to_string_lossy(),
-            sentinel.to_string_lossy()
+            "#!/bin/sh\ngit \"$@\" || exit $?\nfor a in \"$@\"; do\n  if [ \"$a\" = \"branch\" ]; then\n    touch '{}'\n    sleep 20\n  fi\ndone\n",
+            sentinel_up.to_string_lossy()
         ),
     )
     .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&wrapper_up, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let runner = GitRunner::new(Git::detect(&wrapper).unwrap(), repo.paths.clone())
+    let runner_up = GitRunner::new(Git::detect(&wrapper_up).unwrap(), repo.paths.clone())
         .with_env(repo.env.clone());
     let (sender, events) = mpsc::channel();
-    runner.run(
-        OpId(77),
-        GitArgs::Fetch {
-            remote: "origin".into(),
+    runner_up.run(
+        OpId(51),
+        GitArgs::SetUpstream {
+            local: invoke_core::BranchName("main".into()),
+            upstream: invoke_core::RemoteBranch {
+                remote: "origin".into(),
+                branch: invoke_core::BranchName("main".into()),
+            },
         },
         repo.expect(),
         sender,
     );
     let started = Instant::now();
-    while !sentinel.exists() {
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "wrapper never created HEAD.lock"
-        );
+    while !sentinel_up.exists() {
+        assert!(started.elapsed() < Duration::from_secs(20));
         thread::sleep(Duration::from_millis(20));
     }
-    assert!(head_lock.exists(), "child should have created HEAD.lock");
-    runner.cancel(OpId(77));
-    let (_, outcome) = finish(&events, OpId(77));
-    assert_eq!(outcome, OpOutcome::Cancelled);
-    assert!(
-        !head_lock.exists(),
-        "hard-kill cleanup should remove leftover HEAD.lock (B-C5)"
-    );
+    runner_up.cancel(OpId(51));
+    let (_, outcome) = finish(&events, OpId(51));
     assert_eq!(
-        fs::read(&foreign_lock).unwrap(),
-        b"foreign",
-        "pre-existing foreign lock must never be deleted (Law 12)"
+        outcome,
+        OpOutcome::Succeeded,
+        "SetUpstream already wrote config before kill (F5-3)"
+    );
+
+    // 2. WorktreeAdd with relative path into an existing empty directory:
+    //    git finishes adding worktree (`../wt-rel/.git` exists), sleeps until killed.
+    let wt_dir = repo.paths.workdir.join("../wt-rel");
+    fs::create_dir_all(&wt_dir).unwrap();
+    let sentinel_wt = repo.root.join("wt-landed");
+    let wrapper_wt = repo.root.join("git-slow-wt.sh");
+    fs::write(
+        &wrapper_wt,
+        format!(
+            "#!/bin/sh\ngit \"$@\" || exit $?\nfor a in \"$@\"; do\n  if [ \"$a\" = \"worktree\" ]; then\n    touch '{}'\n    sleep 20\n  fi\ndone\n",
+            sentinel_wt.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper_wt, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runner_wt = GitRunner::new(Git::detect(&wrapper_wt).unwrap(), repo.paths.clone())
+        .with_env(repo.env.clone());
+    let (sender, events) = mpsc::channel();
+    runner_wt.run(
+        OpId(52),
+        GitArgs::WorktreeAdd {
+            path: "../wt-rel".into(),
+            checkout: invoke_core::WorktreeCheckout::NewBranch {
+                name: invoke_core::BranchName("wt-branch".into()),
+                at: invoke_core::Oid::from_hex(&repo.head().unwrap()).unwrap(),
+            },
+        },
+        repo.expect(),
+        sender,
+    );
+    let started = Instant::now();
+    while !sentinel_wt.exists() {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        thread::sleep(Duration::from_millis(20));
+    }
+    runner_wt.cancel(OpId(52));
+    let (_, outcome) = finish(&events, OpId(52));
+    assert_eq!(
+        outcome,
+        OpOutcome::Succeeded,
+        "WorktreeAdd already created .git pointer before kill (F5-3)"
     );
 }

@@ -66,11 +66,9 @@ pub(crate) fn read_status(repo: &gix::Repository) -> Result<StatusSnapshot, Stri
         && let Ok(head_tree) = repo.head_tree()
     {
         for rela_path in intent_to_add {
-            if head_tree
-                .lookup_entry_by_path(rela_path.to_str_lossy().as_ref())
-                .ok()
-                .flatten()
-                .is_some()
+            if let Ok(Some(entry)) =
+                head_tree.lookup_entry_by_path(rela_path.to_str_lossy().as_ref())
+                && entry.mode().is_blob_or_symlink()
             {
                 staged.insert(path_of(rela_path.as_ref()), FileChange::Deleted);
             }
