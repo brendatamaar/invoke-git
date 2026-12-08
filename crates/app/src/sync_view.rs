@@ -223,7 +223,8 @@ impl Render for SyncButtons {
                         cx.notify();
                     })
                 },
-            );
+            )
+            .menu_open(self.pull_menu_open && ready);
         if pull_is_primary {
             pull_btn = pull_btn.primary();
         }

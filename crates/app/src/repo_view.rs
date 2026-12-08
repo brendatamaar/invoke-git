@@ -512,7 +512,12 @@ impl RepoView {
     }
 
     pub fn new(session: Entity<RepoSession>, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|_| DiffView::new().with_file_insights());
+        let diff = cx.new(|_| {
+            DiffView::new()
+                .with_file_insights()
+                .with_layout(ui::diff_rows::Layout::Unified)
+                .with_around(ui::Around::WholeFile)
+        });
         let history = cx.new(|cx| HistoryPane::new(session.clone(), cx));
         let workdir = &session.read(cx).discovered.paths.workdir;
         let saved_ui = crate::persist::load_worktree_ui(workdir);

@@ -4,8 +4,8 @@
 //! why not in a notice (shown by the repo view).
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Styled,
-    Subscription, Task, Window, div, px,
+    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Task, Window, div, px,
 };
 use invoke_core::message::{SubjectLevel, subject_hint};
 use invoke_core::{
@@ -13,12 +13,27 @@ use invoke_core::{
     Notice, Oid, OpId, OpOutcome, Phase, Refusal, Snapshot, commit,
 };
 use shell::{head_message, merge_message};
-use tokens::{SPACE_2, TEXT_CODE_SMALL, TEXT_SMALL};
+use tokens::{RADIUS_MD, SPACE_2, SPACE_3, TEXT_BODY, TEXT_CODE_SMALL, TEXT_SMALL, TEXT_TITLE};
 use ui::convert::hsla;
-use ui::{Button, CheckState, Checkbox, EditorEvent, TextEditor, TextStyleExt, ThemeExt};
+use ui::{
+    Button, CheckState, Checkbox, EditorEvent, TextEditor, TextStyleExt, ThemeExt, split_message,
+};
 
 use crate::linger::Linger;
 use crate::session::RepoSession;
+
+/// Combines the summary line and optional description body into a git commit message.
+pub fn compose_message(summary: &str, description: &str) -> String {
+    let summary = summary.trim_end();
+    let description = description.trim_end();
+    if description.is_empty() {
+        summary.to_owned()
+    } else if summary.is_empty() {
+        description.to_owned()
+    } else {
+        format!("{summary}\n\n{description}")
+    }
+}
 
 /// The Commit button's words and whether it can be pressed.
 ///
@@ -39,7 +54,8 @@ pub fn commit_button(staged: usize, amend: bool, message_empty: bool) -> (String
 
 pub struct CommitBox {
     session: Entity<RepoSession>,
-    editor: Entity<TextEditor>,
+    summary: Entity<TextEditor>,
+    description: Entity<TextEditor>,
     amend_target: Option<Oid>,
     amend_load: Option<Task<()>>,
     /// What was typed before Amend filled the box with the last message.
@@ -60,18 +76,35 @@ impl EventEmitter<CommitSucceeded> for CommitBox {}
 
 impl CommitBox {
     pub fn new(session: Entity<RepoSession>, cx: &mut Context<Self>) -> Self {
-        let editor =
-            cx.new(|cx| TextEditor::new("Commit summary (then optional details)", 3, cx).subtle());
+        let summary = cx.new(|cx| {
+            TextEditor::new("Commit summary", 1, cx)
+                .single_line()
+                .borderless()
+                .with_text_style(&TEXT_TITLE)
+        });
+        let description = cx.new(|cx| {
+            TextEditor::new("Description", 3, cx)
+                .borderless()
+                .with_text_style(&TEXT_BODY)
+        });
         let subscriptions = vec![
-            cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
+            cx.subscribe(&summary, |this, _, event: &EditorEvent, cx| match event {
                 EditorEvent::Changed => cx.notify(),
                 EditorEvent::Submit => this.commit(cx),
             }),
+            cx.subscribe(
+                &description,
+                |this, _, event: &EditorEvent, cx| match event {
+                    EditorEvent::Changed => cx.notify(),
+                    EditorEvent::Submit => this.commit(cx),
+                },
+            ),
             cx.observe(&session, |this, _, cx| this.session_changed(cx)),
         ];
         Self {
             session,
-            editor,
+            summary,
+            description,
             amend_target: None,
             amend_load: None,
             draft: None,
@@ -82,11 +115,28 @@ impl CommitBox {
         }
     }
 
+    fn message_app(&self, cx: &gpui::App) -> String {
+        compose_message(
+            self.summary.read(cx).text(),
+            self.description.read(cx).text(),
+        )
+    }
+
+    fn is_editors_empty(&self, cx: &gpui::App) -> bool {
+        self.summary.read(cx).is_empty() && self.description.read(cx).is_empty()
+    }
+
+    fn set_editors(&mut self, text: &str, cx: &mut Context<Self>) {
+        let (subject, body) = split_message(text);
+        self.summary
+            .update(cx, |editor, cx| editor.set_text(&subject, cx));
+        self.description
+            .update(cx, |editor, cx| editor.set_text(&body, cx));
+    }
+
     /// The regular draft, including while the amend message is in the editor.
     pub fn draft(&self, cx: &gpui::App) -> String {
-        self.draft
-            .clone()
-            .unwrap_or_else(|| self.editor.read(cx).text().to_owned())
+        self.draft.clone().unwrap_or_else(|| self.message_app(cx))
     }
 
     pub fn set_draft(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -97,8 +147,7 @@ impl CommitBox {
             *draft = text.to_owned();
             cx.notify();
         } else {
-            self.editor
-                .update(cx, |editor, cx| editor.set_text(text, cx));
+            self.set_editors(text, cx);
         }
     }
 
@@ -153,8 +202,8 @@ impl CommitBox {
 
     /// True when the Commit button is enabled (used to keep at most one primary CTA per view).
     pub fn is_ready(&self, cx: &gpui::App) -> bool {
-        let text = self.editor.read(cx).text();
-        self.readiness_app(text, cx).is_ok()
+        let text = self.message_app(cx);
+        self.readiness_app(&text, cx).is_ok()
     }
 
     fn staged_count(&self, cx: &Context<Self>) -> usize {
@@ -192,7 +241,7 @@ impl CommitBox {
         if let Some((id, submitted)) = &self.pending {
             match notice {
                 Some(Notice::OpEnded { op, outcome }) if op == *id => {
-                    let unchanged = self.editor.read(cx).text() == submitted.as_str();
+                    let unchanged = self.message_app(cx) == *submitted;
                     self.pending = None;
                     if outcome == OpOutcome::Succeeded {
                         cx.emit(CommitSucceeded);
@@ -214,20 +263,20 @@ impl CommitBox {
             self.merge_offered = false;
         } else if !self.merge_offered {
             self.merge_offered = true;
-            if self.editor.read(cx).is_empty() {
+            if self.is_editors_empty(cx) {
                 let paths = self.session.read(cx).discovered.paths.clone();
-                let editor = self.editor.clone();
-                cx.spawn(async move |_, cx| {
+                cx.spawn(async move |this, cx| {
                     let message = cx
                         .background_executor()
                         .spawn(async move { merge_message(&paths) })
                         .await;
                     if let Ok(Some(text)) = message {
-                        editor.update(cx, |editor, cx| {
-                            if editor.is_empty() {
-                                editor.set_text(&text, cx);
+                        this.update(cx, |this, cx| {
+                            if this.is_editors_empty(cx) {
+                                this.set_editors(&text, cx);
                             }
-                        });
+                        })
+                        .ok();
                     }
                 })
                 .detach();
@@ -237,7 +286,7 @@ impl CommitBox {
     }
 
     fn commit(&mut self, cx: &mut Context<Self>) {
-        let message = self.editor.read(cx).text().to_owned();
+        let message = self.message_app(cx);
         if self.readiness(&message, cx).is_err() {
             return;
         }
@@ -269,7 +318,7 @@ impl CommitBox {
             };
             self.amend_target = Some(target.clone());
             self.draft = Some(self.draft(cx));
-            self.editor.update(cx, |editor, cx| editor.set_text("", cx));
+            self.set_editors("", cx);
             let paths = self.session.read(cx).discovered.paths.clone();
             self.amend_load = Some(cx.spawn(async move |this, cx| {
                 let message = cx
@@ -279,11 +328,10 @@ impl CommitBox {
                 if let Ok(Some(text)) = message {
                     this.update(cx, |this, cx| {
                         if this.head_oid(cx).as_ref() == Some(&target)
-                            && this.editor.read(cx).is_empty()
+                            && this.is_editors_empty(cx)
                             && this.pending.is_none()
                         {
-                            this.editor
-                                .update(cx, |editor, cx| editor.set_text(&text, cx));
+                            this.set_editors(&text, cx);
                         }
                     })
                     .ok();
@@ -301,10 +349,12 @@ impl CommitBox {
 }
 
 impl Render for CommitBox {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
-        let text = self.editor.read(cx).text().to_owned();
-        let hint = subject_hint(&text);
+        let text = self.message_app(cx);
+        let summary_text = self.summary.read(cx).text().to_owned();
+        let hint = subject_hint(&summary_text);
+        let remaining = 72isize - hint.chars as isize;
         let disk = self.session.read(cx).state.snapshot.disk();
         let staged = self.staged_count(cx);
         let amend = self.amend_target.is_some();
@@ -336,7 +386,46 @@ impl Render for CommitBox {
                 "Stage changes to commit." | "Enter a commit message."
             )
         });
+        let focused = self.summary.read(cx).is_focused(window)
+            || self.description.read(cx).is_focused(window);
+        let hover_border = hsla(p.line_control);
         let (check, commit) = (cx.entity(), cx.entity());
+
+        let mut composer = div()
+            .flex()
+            .flex_col()
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(hsla(if focused { p.accent } else { p.line }))
+            .bg(hsla(p.bg_app))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
+                    .child(div().flex_1().min_w(px(0.)).child(self.summary.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_style(&TEXT_CODE_SMALL, cx)
+                            .text_color(hsla(counter_ink))
+                            .child(remaining.to_string()),
+                    ),
+            )
+            .child(div().h(px(1.)).w_full().bg(hsla(p.line)))
+            .child(
+                div()
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
+                    .child(self.description.clone()),
+            );
+        if !focused {
+            composer = composer.hover(move |style| style.border_color(hover_border));
+        }
+
         div()
             .flex()
             .flex_col()
@@ -345,38 +434,24 @@ impl Render for CommitBox {
             .p(px(SPACE_2))
             .border_t_1()
             .border_color(hsla(p.line))
-            .child(self.editor.clone())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(SPACE_2))
-                    .children(can_toggle_amend.then(|| {
-                        Checkbox::new(
-                            "amend",
-                            if amend {
-                                CheckState::Checked
-                            } else {
-                                CheckState::Unchecked
-                            },
-                        )
-                        .label(amend_label.unwrap_or_else(|| "Amend last commit".into()))
-                        .on_click(move |_, _, cx| {
-                            check.update(cx, |this, cx| {
-                                let next = this.amend_target.is_none();
-                                this.set_amend(next, cx)
-                            })
-                        })
-                    }))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_style(&TEXT_CODE_SMALL, cx)
-                            .text_color(hsla(counter_ink))
-                            .child(format!("{}/72", hint.chars)),
-                    ),
-            )
+            .children(can_toggle_amend.then(|| {
+                Checkbox::new(
+                    "amend",
+                    if amend {
+                        CheckState::Checked
+                    } else {
+                        CheckState::Unchecked
+                    },
+                )
+                .label(amend_label.unwrap_or_else(|| "Amend previous commit".into()))
+                .on_click(move |_, _, cx| {
+                    check.update(cx, |this, cx| {
+                        let next = this.amend_target.is_none();
+                        this.set_amend(next, cx)
+                    })
+                })
+            }))
+            .child(composer)
             .children(show_reason.map(|reason| {
                 div()
                     .text_style(&TEXT_SMALL, cx)
@@ -422,5 +497,19 @@ mod tests {
             ("Amend commit".to_owned(), true)
         );
         assert!(!commit_button(0, true, true).1);
+    }
+
+    #[test]
+    fn compose_and_split_round_trip_summary_and_description() {
+        assert_eq!(compose_message("Fix bug", ""), "Fix bug");
+        assert_eq!(
+            compose_message("Fix bug  ", "More details\nline two  "),
+            "Fix bug\n\nMore details\nline two"
+        );
+        let combined = compose_message("Subject", "Body line 1\nBody line 2");
+        assert_eq!(
+            split_message(&combined),
+            ("Subject".to_owned(), "Body line 1\nBody line 2".to_owned())
+        );
     }
 }

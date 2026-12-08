@@ -20,9 +20,8 @@ use ui::diff_rows::Layout as DiffLayout;
 use ui::ref_labels::ref_labels;
 use ui::time::{format_date_time, relative};
 use ui::{
-    CommitDetail, CommitFile, CommitInfo, DiffContent, DiffEvent, DiffView, EXPANDED_META_MAX,
-    EXPANDED_META_MIN, EXPANDED_META_W, StageMode, TextStyleExt, ThemeExt, diff_view,
-    split_message,
+    Around, CommitDetail, CommitFile, CommitInfo, DiffContent, DiffEvent, DiffView, StageMode,
+    TextStyleExt, ThemeExt, diff_view, short_hash, split_message,
 };
 
 use crate::file_insights::{FileMode, FileVersion};
@@ -35,8 +34,8 @@ impl EventEmitter<InspectFile> for CommitPane {}
 pub struct StartRebase(pub Oid);
 impl EventEmitter<StartRebase> for CommitPane {}
 
-pub struct ToggleExpand;
-impl EventEmitter<ToggleExpand> for CommitPane {}
+pub struct CloseCommit;
+impl EventEmitter<CloseCommit> for CommitPane {}
 
 pub struct OpenCommit(pub CommitId);
 impl EventEmitter<OpenCommit> for CommitPane {}
@@ -123,8 +122,6 @@ pub struct CommitPane {
     wanted: Option<CommitId>,
     /// Numbers each file load.
     request: u64,
-    expanded: bool,
-    expanded_meta_w: f32,
     actions_menu_open: bool,
     files_collapsed: bool,
     copied_hash: bool,
@@ -177,7 +174,13 @@ fn info_of_at(detail: &Detail, now: i64) -> CommitInfo {
 
 impl CommitPane {
     pub fn new(session: Entity<RepoSession>, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|_| DiffView::new().with_file_insights().with_allow_split(false));
+        let diff = cx.new(|_| {
+            DiffView::new()
+                .with_file_insights()
+                .with_allow_split(true)
+                .with_layout(DiffLayout::Unified)
+                .with_around(Around::WholeFile)
+        });
         let diff_sub = cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
             DiffEvent::Blame => this.inspect_selected_file(FileMode::Blame, cx),
             DiffEvent::FileHistory => this.inspect_selected_file(FileMode::History, cx),
@@ -189,8 +192,6 @@ impl CommitPane {
             phase: Phase::Nothing,
             wanted: None,
             request: 0,
-            expanded: false,
-            expanded_meta_w: EXPANDED_META_W,
             actions_menu_open: false,
             files_collapsed: false,
             copied_hash: false,
@@ -199,23 +200,38 @@ impl CommitPane {
         }
     }
 
-    pub fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
-        if self.expanded != expanded {
-            self.expanded = expanded;
-            self.actions_menu_open = false;
-            self.diff.update(cx, |diff, cx| {
-                diff.set_allow_split(expanded, cx);
-                if expanded {
-                    diff.set_layout(DiffLayout::Split, cx);
-                }
-            });
-            cx.notify();
-        }
+    pub fn has_commit(&self) -> bool {
+        self.wanted.is_some()
     }
 
-    pub fn reset_expanded_width(&mut self, cx: &mut Context<Self>) {
-        self.expanded_meta_w = EXPANDED_META_W;
-        cx.notify();
+    pub fn has_open_file(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Ready {
+                selected: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub fn open_commit_summary(&self) -> Option<(String, String)> {
+        let Phase::Ready { info, .. } = &self.phase else {
+            return None;
+        };
+        Some((short_hash(&info.hash).to_owned(), info.subject.to_string()))
+    }
+
+    pub fn diff_view(&self) -> Entity<DiffView> {
+        self.diff.clone()
+    }
+
+    pub fn close_file(&mut self, cx: &mut Context<Self>) {
+        if let Phase::Ready { selected, .. } = &mut self.phase
+            && selected.take().is_some()
+        {
+            self.request += 1;
+            cx.notify();
+        }
     }
 
     fn inspect_selected_file(&self, mode: FileMode, cx: &mut Context<Self>) {
@@ -289,20 +305,10 @@ impl CommitPane {
                 match read {
                     Ok(detail) => {
                         let info = info_of(&detail);
-                        let first = (!info.files.is_empty()).then_some(0);
                         this.phase = Phase::Ready {
                             info: Box::new(info),
-                            selected: first,
+                            selected: None,
                         };
-                        match first {
-                            Some(index) => this.load_file(index, cx),
-                            None => this.diff.update(cx, |diff, cx| {
-                                diff.set_content(
-                                    DiffContent::Message("No file to show.".into()),
-                                    cx,
-                                )
-                            }),
-                        }
                     }
                     Err(error) => {
                         this.phase = Phase::Failed(format!("Could not read the commit: {error}"))
@@ -318,6 +324,12 @@ impl CommitPane {
     fn select_file(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Phase::Ready { selected, info } = &mut self.phase {
             if index >= info.files.len() {
+                return;
+            }
+            if *selected == Some(index) {
+                *selected = None;
+                self.request += 1;
+                cx.notify();
                 return;
             }
             *selected = Some(index);
@@ -445,8 +457,7 @@ impl Render for CommitPane {
 
                 let this = cx.entity();
                 let copy_ent = cx.entity();
-                let expand_ent = cx.entity();
-                let resize_meta_ent = cx.entity();
+                let close_ent = cx.entity();
                 let toggle_menu_ent = cx.entity();
                 let close_menu_ent = cx.entity();
                 let files_ent = cx.entity();
@@ -485,14 +496,8 @@ impl Render for CommitPane {
                     },
                 )
                 .copied_hash(self.copied_hash)
-                .expanded(self.expanded, move |_, cx| {
-                    expand_ent.update(cx, |_, cx| cx.emit(ToggleExpand));
-                })
-                .expanded_meta_width(self.expanded_meta_w, move |w, _, cx| {
-                    resize_meta_ent.update(cx, |pane, cx| {
-                        pane.expanded_meta_w = w.clamp(EXPANDED_META_MIN, EXPANDED_META_MAX);
-                        cx.notify();
-                    });
+                .on_close(move |_, cx| {
+                    close_ent.update(cx, |_, cx| cx.emit(CloseCommit));
                 })
                 .actions_menu(
                     self.actions_menu_open,
@@ -521,7 +526,6 @@ impl Render for CommitPane {
                         parent_ent.update(cx, |_, cx| cx.emit(OpenCommit(id)));
                     }
                 })
-                .diff(self.diff.clone())
                 .into_any_element()
             }
         }

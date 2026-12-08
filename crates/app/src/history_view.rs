@@ -16,12 +16,13 @@ use gpui::{
 };
 use invoke_core::{BranchName, Event, Head, Oid, RefName, RefsSnapshot, Snapshot};
 use shell::history::{CommitId, CommitMeta, HistoryEvent, HistoryScope, read_meta, walk_scoped};
-use tokens::{SPACE_1, SPACE_2, SPACE_3};
+use tokens::{RADIUS_SM, ROW_DIFF, SPACE_1, SPACE_2, SPACE_3, TEXT_CODE_SMALL, TEXT_SMALL};
 use ui::convert::hsla;
 use ui::time::relative;
 use ui::{
     Button, Divider, GraphEvent, GraphView, IconName, MenuItem, PANE_BAR_H, ResizeEdge,
-    ResizeHandle, RowMeta, Segmented, ThemeExt, menu_label, menu_surface, ref_labels::ref_labels,
+    ResizeHandle, RowMeta, Segmented, TextStyleExt, ThemeExt, menu_label, menu_surface,
+    ref_labels::ref_labels,
 };
 
 use ui::graph_view::RowLabel;
@@ -29,7 +30,7 @@ use ui::ref_labels::LabelKind;
 
 use crate::branch_panel::{checkout_remote, local_name_of};
 use crate::commit_pane::{
-    CommitPane, InspectFile, OpenCommit, StartRebase, ToggleExpand, rebase_menu_item,
+    CloseCommit, CommitPane, InspectFile, OpenCommit, StartRebase, rebase_menu_item,
     replay_menu_items,
 };
 use crate::commit_search::{CommitSearch, CommitSelected};
@@ -42,9 +43,9 @@ pub enum HistoryUiEvent {
 }
 
 /// The width of the commit detail beside the graph.
-const DETAIL_W: f32 = tokens::DIALOG;
-const DETAIL_MIN: f32 = tokens::SIDEBAR + tokens::SPACE_8 * 2.0 + tokens::SPACE_4;
-const DETAIL_MAX: f32 = tokens::DIALOG + tokens::SIDEBAR + tokens::SPACE_8 * 2.0;
+const DETAIL_W: f32 = tokens::SIDEBAR + tokens::SPACE_8 * 3.0;
+const DETAIL_MIN: f32 = tokens::SIDEBAR + tokens::SPACE_4;
+const DETAIL_MAX: f32 = tokens::DIALOG;
 
 pub struct HistoryPane {
     session: Entity<RepoSession>,
@@ -57,7 +58,6 @@ pub struct HistoryPane {
     row_menu: Option<(Oid, Point<Pixels>)>,
     detail_w: f32,
     scope: HistoryScope,
-    expanded: bool,
     more_menu_open: bool,
     _walk: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -101,12 +101,13 @@ impl HistoryPane {
             cx.subscribe(&detail, |_, _, event: &StartRebase, cx| {
                 cx.emit(StartRebase(event.0.clone()));
             }),
-            cx.subscribe(&detail, |this, _, _: &ToggleExpand, cx| {
-                this.set_expanded(!this.expanded, cx);
+            cx.subscribe(&detail, |this, _, _: &CloseCommit, cx| {
+                this.close_detail(cx);
             }),
             cx.subscribe(&detail, |this, _, event: &OpenCommit, cx| {
                 this.open_commit(event.0, cx);
             }),
+            cx.observe(&detail, |_, _, cx| cx.notify()),
             cx.subscribe(&graph, |this, graph, event: &GraphEvent, cx| match event {
                 GraphEvent::NeedMeta(range) => this.load_meta(range.clone(), cx),
                 GraphEvent::Selected(row) => {
@@ -155,7 +156,6 @@ impl HistoryPane {
             row_menu: None,
             detail_w: DETAIL_W,
             scope: HistoryScope::AllRefs,
-            expanded: false,
             more_menu_open: false,
             _walk: None,
             _subscriptions: subscriptions,
@@ -171,17 +171,13 @@ impl HistoryPane {
         cx.notify();
     }
 
-    fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
-        self.expanded = expanded;
-        self.detail
-            .update(cx, |detail, cx| detail.set_expanded(expanded, cx));
+    fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.graph.update(cx, |graph, cx| graph.clear_selection(cx));
+        self.detail.update(cx, |detail, cx| detail.show(None, cx));
         cx.notify();
     }
 
     pub fn reset_layout(&mut self, cx: &mut Context<Self>) {
-        self.set_expanded(false, cx);
-        self.detail
-            .update(cx, |detail, cx| detail.reset_expanded_width(cx));
         self.set_detail_width(DETAIL_W, cx);
     }
 
@@ -205,18 +201,13 @@ impl HistoryPane {
 
     /// Ctrl+F: puts the cursor in the Find field in the header.
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.expanded {
-            self.set_expanded(false, cx);
-        }
+        self.detail.update(cx, |detail, cx| detail.close_file(cx));
         self.search.update(cx, |search, cx| search.open(window, cx));
         cx.notify();
     }
 
     /// Scrolls to the commit `HEAD` is on and opens it in the inspector.
     pub fn jump_to_head(&mut self, cx: &mut Context<Self>) {
-        if self.expanded {
-            self.set_expanded(false, cx);
-        }
         if let Some(id) = self.head_id(cx) {
             self.open_commit(id, cx);
         }
@@ -317,15 +308,8 @@ impl HistoryPane {
             }
         });
         let graph = self.graph.clone();
-        let head_hint = self.refs(cx).and_then(|(head, _)| match head {
-            Head::Branch { oid, .. } | Head::Detached(oid) => {
-                CommitId::from_hex(oid.as_hex().as_bytes()).ok()
-            }
-            Head::Unborn(_) => None,
-        });
         self._walk = Some(cx.spawn(async move |_, cx| {
             let mut inbox = inbox;
-            let mut selected_initial = false;
             loop {
                 let (back, batch) = cx
                     .background_executor()
@@ -351,17 +335,7 @@ impl HistoryPane {
                     for event in batch {
                         match event {
                             HistoryEvent::Started { .. } => {}
-                            HistoryEvent::Page(page) => {
-                                graph.push_page(&page, cx);
-                                if !selected_initial
-                                    && graph.selected().is_none()
-                                    && let Some(target) =
-                                        head_hint.or_else(|| graph.id_at(0).copied())
-                                {
-                                    graph.reveal(target, cx);
-                                    selected_initial = true;
-                                }
-                            }
+                            HistoryEvent::Page(page) => graph.push_page(&page, cx),
                             HistoryEvent::Done { commits } => graph.finish(commits, cx),
                             HistoryEvent::Failed(error) => graph.fail(error, cx),
                         }
@@ -439,54 +413,55 @@ impl Drop for HistoryPane {
 
 impl Render for HistoryPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.expanded {
-            return div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .min_h(px(0.))
-                .child(self.detail.clone())
-                .into_any_element();
-        }
-
         let p = cx.palette();
-        let menu = self.row_menu.clone().map(|(oid, position)| {
-            let pane = cx.entity().downgrade();
-            let rebase_pane = cx.entity().downgrade();
-            let copy_pane = cx.entity().downgrade();
-            let full_hash = oid.as_hex().to_owned();
-            let short = ui::short_hash(&full_hash).to_owned();
-            let rebase = rebase_menu_item(oid.clone(), self.session.read(cx), move |target, cx| {
-                rebase_pane
-                    .update(cx, |pane, cx| {
+        let detail_open = self.detail.read(cx).has_commit();
+        let file_open = self.detail.read(cx).has_open_file();
+
+        let menu = (!file_open)
+            .then(|| self.row_menu.clone())
+            .flatten()
+            .map(|(oid, position)| {
+                let pane = cx.entity().downgrade();
+                let rebase_pane = cx.entity().downgrade();
+                let copy_pane = cx.entity().downgrade();
+                let full_hash = oid.as_hex().to_owned();
+                let short = ui::short_hash(&full_hash).to_owned();
+                let rebase =
+                    rebase_menu_item(oid.clone(), self.session.read(cx), move |target, cx| {
+                        rebase_pane
+                            .update(cx, |pane, cx| {
+                                pane.row_menu = None;
+                                cx.emit(StartRebase(target));
+                                cx.notify();
+                            })
+                            .ok();
+                    });
+                let items = replay_menu_items(oid, self.session.read(cx), move |event, cx| {
+                    pane.update(cx, |pane, cx| {
                         pane.row_menu = None;
-                        cx.emit(StartRebase(target));
+                        pane.session
+                            .update(cx, |session, cx| session.deliver(event, cx));
                         cx.notify();
                     })
                     .ok();
-            });
-            let items = replay_menu_items(oid, self.session.read(cx), move |event, cx| {
-                pane.update(cx, |pane, cx| {
-                    pane.row_menu = None;
-                    pane.session
-                        .update(cx, |session, cx| session.deliver(event, cx));
-                    cx.notify();
-                })
-                .ok();
-            });
-            deferred(
-                anchored().position(position).snap_to_window().child(
-                    menu_surface("commit-row-menu", tokens::SIDEBAR + tokens::SPACE_4, cx)
-                        .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
-                            pane.row_menu = None;
-                            cx.notify();
-                        }))
-                        .child(menu_label("COMMIT ACTIONS", cx))
-                        .children(items)
-                        .child(rebase)
-                        .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
-                        .child(
-                            MenuItem::new("row-menu-copy-hash", IconName::Copy, "Copy full hash")
+                });
+                deferred(
+                    anchored().position(position).snap_to_window().child(
+                        menu_surface("commit-row-menu", tokens::SIDEBAR + tokens::SPACE_4, cx)
+                            .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
+                                pane.row_menu = None;
+                                cx.notify();
+                            }))
+                            .child(menu_label("COMMIT ACTIONS", cx))
+                            .children(items)
+                            .child(rebase)
+                            .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
+                            .child(
+                                MenuItem::new(
+                                    "row-menu-copy-hash",
+                                    IconName::Copy,
+                                    "Copy full hash",
+                                )
                                 .description(format!("Copy {short} to clipboard"))
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
@@ -499,10 +474,10 @@ impl Render for HistoryPane {
                                         })
                                         .ok();
                                 }),
-                        ),
-                ),
-            )
-        });
+                            ),
+                    ),
+                )
+            });
 
         let find = self.search.update(cx, |search, cx| search.input(cx));
         let has_head = self.head_id(cx).is_some();
@@ -590,45 +565,125 @@ impl Render for HistoryPane {
             )
             .children(more_menu);
 
-        let graph_col = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.))
-            .min_h(px(0.))
-            .child(graph_bar)
-            .child(self.search.clone())
-            .child(div().flex_1().min_h(px(0.)).child(self.graph.clone()));
+        let center_col = if file_open {
+            let back_detail = self.detail.clone();
+            let close_detail = self.detail.clone();
+            let summary = self.detail.read(cx).open_commit_summary();
+            let mut file_bar = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(PANE_BAR_H))
+                .pl(px(SPACE_2))
+                .pr(px(SPACE_2))
+                .gap(px(SPACE_2))
+                .bg(hsla(p.bg_panel))
+                .border_b_1()
+                .border_color(hsla(p.line))
+                .child(
+                    Button::new("history-file-back", "← Back to graph")
+                        .ghost()
+                        .compact()
+                        .tooltip("Close file diff and return to commit graph")
+                        .on_click(move |_, _, cx| {
+                            back_detail.update(cx, |detail, cx| detail.close_file(cx));
+                        }),
+                );
+            if let Some((short, subject)) = summary {
+                file_bar = file_bar
+                    .child(div().h(px(14.)).w(px(1.)).bg(hsla(p.line)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .h(px(ROW_DIFF))
+                            .px(px(SPACE_1 + 2.0))
+                            .rounded(px(RADIUS_SM))
+                            .bg(hsla(p.bg_raised))
+                            .border_1()
+                            .border_color(hsla(p.line))
+                            .text_style(&TEXT_CODE_SMALL, cx)
+                            .text_color(hsla(p.ink_muted))
+                            .child(short),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_style(&TEXT_SMALL, cx)
+                            .text_color(hsla(p.ink_muted))
+                            .child(subject),
+                    );
+            } else {
+                file_bar = file_bar.child(div().flex_1().min_w(px(0.)));
+            }
+            file_bar = file_bar.child(
+                Button::new("history-file-close", "")
+                    .icon(IconName::Close)
+                    .ghost()
+                    .compact()
+                    .square()
+                    .tooltip("Close file viewer")
+                    .on_click(move |_, _, cx| {
+                        close_detail.update(cx, |detail, cx| detail.close_file(cx));
+                    }),
+            );
 
-        let resize_detail = cx.entity();
-        div()
-            .flex()
-            .size_full()
-            .min_h(px(0.))
-            .child(graph_col)
-            .child(ResizeHandle::new(
-                "history-detail-resize",
-                self.detail_w,
-                DETAIL_W,
-                DETAIL_MIN,
-                DETAIL_MAX,
-                ResizeEdge::Left,
-                move |width, _, cx| {
-                    resize_detail.update(cx, |pane, cx| {
-                        pane.set_detail_width(width, cx);
-                        cx.emit(HistoryUiEvent::LayoutChanged);
-                    });
-                },
-            ))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(self.detail_w))
-                    .max_w(gpui::relative(0.55))
-                    .child(self.detail.clone()),
-            )
-            .children(menu)
-            .into_any_element()
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .child(file_bar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .child(self.detail.read(cx).diff_view()),
+                )
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .child(graph_bar)
+                .child(self.search.clone())
+                .child(div().flex_1().min_h(px(0.)).child(self.graph.clone()))
+        };
+
+        let mut root = div().flex().size_full().min_h(px(0.)).child(center_col);
+        if detail_open {
+            let resize_detail = cx.entity();
+            root = root
+                .child(ResizeHandle::new(
+                    "history-detail-resize",
+                    self.detail_w,
+                    DETAIL_W,
+                    DETAIL_MIN,
+                    DETAIL_MAX,
+                    ResizeEdge::Left,
+                    move |width, _, cx| {
+                        resize_detail.update(cx, |pane, cx| {
+                            pane.set_detail_width(width, cx);
+                            cx.emit(HistoryUiEvent::LayoutChanged);
+                        });
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(self.detail_w))
+                        .max_w(gpui::relative(0.45))
+                        .child(self.detail.clone()),
+                );
+        }
+
+        root.children(menu).into_any_element()
     }
 }
 
