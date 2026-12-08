@@ -1,7 +1,8 @@
 //! The commit inspector beside the graph (task 19): compact Notion/Linear
 //! header with inline ref pills, click-to-copy hash, consolidated Actions menu,
-//! Expand toggle, single-line metadata strip (clickable parent pills),
-//! collapsible flat changed-files list, and a flush edge-to-edge diff viewer.
+//! close button, single-line metadata strip (clickable parent pills), and a
+//! collapsible flat changed-files list. Selecting a file opens its diff in the
+//! center pane of the History view.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -14,7 +15,7 @@ use gpui::{
 use invoke_core::FileChange;
 use tokens::{
     LANE, RADIUS_MD, RADIUS_SM, ROW_DIFF, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
-    SPACE_8, TEXT_BODY, TEXT_CODE_SMALL, TEXT_LABEL, TEXT_SMALL, TEXT_TITLE,
+    TEXT_BODY, TEXT_CODE_SMALL, TEXT_LABEL, TEXT_SMALL, TEXT_TITLE,
 };
 
 use crate::changes::letter;
@@ -23,22 +24,13 @@ use crate::convert::hsla;
 use crate::focus;
 use crate::graph_view::{compact_row_labels, ref_label_pill};
 use crate::ref_labels::RefLabel;
-use crate::resize::{ResizeEdge, ResizeHandle};
 use crate::scrollbar::Scrollbar;
 use crate::status_tree::split_repo_path;
 use crate::text::TextStyleExt;
 use crate::theme::ThemeExt;
 
-/// How many file rows show before the list scrolls in stacked side-inspector mode.
-const VISIBLE_FILES: usize = 5;
 /// Aligned 36px top bar height matching the graph pane's sub-header.
 pub const PANE_BAR_H: f32 = 36.0;
-/// Default left column width when the inspector is expanded into 2-column review mode.
-pub const EXPANDED_META_W: f32 = SIDEBAR + SPACE_8 * 2.0 + SPACE_4;
-/// Minimum left column width in expanded 2-column review mode.
-pub const EXPANDED_META_MIN: f32 = SIDEBAR - SPACE_4;
-/// Maximum left column width in expanded 2-column review mode.
-pub const EXPANDED_META_MAX: f32 = SIDEBAR + SPACE_8 * 8.0;
 
 /// The subject (first line) and the body of a commit message: the body
 /// starts after the blank lines that follow the subject and loses trailing
@@ -134,7 +126,6 @@ impl CommitInfo {
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type OnAction = Rc<dyn Fn(&mut Window, &mut App)>;
 type OnSelectParent = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
-type OnResizeMeta = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct CommitDetail {
@@ -143,10 +134,7 @@ pub struct CommitDetail {
     on_select: OnSelect,
     on_copy: OnAction,
     copied_hash: bool,
-    expanded: bool,
-    expanded_meta_w: f32,
-    on_resize_meta: Option<OnResizeMeta>,
-    on_toggle_expand: Option<OnAction>,
+    on_close: Option<OnAction>,
     actions_menu_open: bool,
     on_toggle_actions: Option<OnAction>,
     on_close_actions: Option<OnAction>,
@@ -154,7 +142,6 @@ pub struct CommitDetail {
     files_collapsed: bool,
     on_toggle_files: Option<OnAction>,
     on_select_parent: Option<OnSelectParent>,
-    diff: Option<AnyElement>,
 }
 
 impl CommitDetail {
@@ -170,10 +157,7 @@ impl CommitDetail {
             on_select: Rc::new(on_select),
             on_copy: Rc::new(on_copy),
             copied_hash: false,
-            expanded: false,
-            expanded_meta_w: EXPANDED_META_W,
-            on_resize_meta: None,
-            on_toggle_expand: None,
+            on_close: None,
             actions_menu_open: false,
             on_toggle_actions: None,
             on_close_actions: None,
@@ -181,7 +165,6 @@ impl CommitDetail {
             files_collapsed: false,
             on_toggle_files: None,
             on_select_parent: None,
-            diff: None,
         }
     }
 
@@ -190,23 +173,8 @@ impl CommitDetail {
         self
     }
 
-    pub fn expanded(
-        mut self,
-        expanded: bool,
-        on_toggle: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.expanded = expanded;
-        self.on_toggle_expand = Some(Rc::new(on_toggle));
-        self
-    }
-
-    pub fn expanded_meta_width(
-        mut self,
-        width: f32,
-        on_resize: impl Fn(f32, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.expanded_meta_w = width;
-        self.on_resize_meta = Some(Rc::new(on_resize));
+    pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(handler));
         self
     }
 
@@ -240,12 +208,6 @@ impl CommitDetail {
         handler: impl Fn(SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_select_parent = Some(Rc::new(handler));
-        self
-    }
-
-    /// The diff of the chosen file, shown flush below (or beside when expanded).
-    pub fn diff(mut self, diff: impl IntoElement) -> Self {
-        self.diff = Some(diff.into_any_element());
         self
     }
 }
@@ -353,24 +315,14 @@ impl RenderOnce for CommitDetail {
                 .children(popover)
         });
 
-        let expand_btn = self.on_toggle_expand.map(|on_toggle| {
-            Button::new(
-                "commit-expand-toggle",
-                if self.expanded { "Minimize" } else { "Expand" },
-            )
-            .icon(if self.expanded {
-                IconName::Collapse
-            } else {
-                IconName::Expand
-            })
-            .ghost()
-            .compact()
-            .tooltip(if self.expanded {
-                "Minimize commit inspector"
-            } else {
-                "Expand commit inspector"
-            })
-            .on_click(move |_, window, cx| on_toggle(window, cx))
+        let close_btn = self.on_close.map(|on_close| {
+            Button::new("commit-close-inspector", "")
+                .icon(IconName::Close)
+                .ghost()
+                .compact()
+                .square()
+                .tooltip("Close commit details")
+                .on_click(move |_, window, cx| on_close(window, cx))
         });
 
         let top_bar = div()
@@ -388,7 +340,7 @@ impl RenderOnce for CommitDetail {
             .child(hash_pill)
             .child(div().flex_1().min_w(px(0.)))
             .children(actions_trigger)
-            .children(expand_btn);
+            .children(close_btn);
 
         // 2. Notion-style Commit Identity Header + Single-Line Facts
         let mut identity = div()
@@ -546,7 +498,7 @@ impl RenderOnce for CommitDetail {
                         .flex()
                         .flex_1()
                         .min_w(px(0.))
-                        .items_baseline()
+                        .items_center()
                         .gap(px(SPACE_1 + 1.0))
                         .overflow_hidden()
                         .child({
@@ -684,8 +636,10 @@ impl RenderOnce for CommitDetail {
                     .child("This commit changes no file.")
                     .into_any_element()
             } else {
-                let mut container = div()
+                div()
                     .flex()
+                    .flex_1()
+                    .min_h(px(0.))
                     .px(px(SPACE_1 + 2.0))
                     .pb(px(SPACE_2))
                     .child(list)
@@ -694,14 +648,8 @@ impl RenderOnce for CommitDetail {
                         scroll,
                         count,
                         ROW_LIST,
-                    ));
-                container = if self.expanded {
-                    container.flex_1().min_h(px(0.))
-                } else {
-                    let list_height = count.clamp(1, VISIBLE_FILES) as f32 * ROW_LIST;
-                    container.h(px(list_height + SPACE_2))
-                };
-                container.into_any_element()
+                    ))
+                    .into_any_element()
             }
         });
 
@@ -712,68 +660,19 @@ impl RenderOnce for CommitDetail {
             .border_color(hsla(p.line))
             .child(files_header)
             .children(files_body);
-        files_block = if self.expanded {
-            files_block.flex_1().min_h(px(0.))
-        } else {
+        files_block = if self.files_collapsed {
             files_block.flex_none()
+        } else {
+            files_block.flex_1().min_h(px(0.))
         };
 
-        let mut meta_col = div()
+        let body = div()
             .flex()
             .flex_col()
+            .flex_1()
             .min_h(px(0.))
             .child(identity)
             .child(files_block);
-        let expanded_resize = if self.expanded {
-            meta_col = meta_col.flex_none().w(px(self.expanded_meta_w)).h_full();
-            match self.on_resize_meta {
-                Some(on_resize) => Some(
-                    ResizeHandle::new(
-                        "commit-expanded-meta-resize",
-                        self.expanded_meta_w,
-                        EXPANDED_META_W,
-                        EXPANDED_META_MIN,
-                        EXPANDED_META_MAX,
-                        ResizeEdge::Right,
-                        move |w, window, cx| on_resize(w, window, cx),
-                    )
-                    .into_any_element(),
-                ),
-                None => {
-                    meta_col = meta_col.border_r_1().border_color(hsla(p.line));
-                    None
-                }
-            }
-        } else {
-            meta_col = meta_col.flex_none();
-            None
-        };
-
-        // 4. Flush Edge-to-Edge Diff Pane (zero outer padding, zero box-in-box!)
-        let mut diff_pane = div().flex().flex_1().min_h(px(0.)).min_w(px(0.));
-        if !self.expanded {
-            diff_pane = diff_pane.border_t_1().border_color(hsla(p.line));
-        }
-        diff_pane = diff_pane.children(self.diff);
-
-        let body = if self.expanded {
-            div()
-                .flex()
-                .flex_row()
-                .flex_1()
-                .min_h(px(0.))
-                .child(meta_col)
-                .children(expanded_resize)
-                .child(diff_pane)
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.))
-                .child(meta_col)
-                .child(diff_pane)
-        };
 
         div()
             .flex()

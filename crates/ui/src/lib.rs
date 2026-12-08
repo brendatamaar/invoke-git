@@ -37,8 +37,7 @@ pub mod welcome;
 
 pub use changes::{ChangeList, ListRow, Section, list_rows};
 pub use commit_detail::{
-    CommitDetail, CommitFile, CommitInfo, EXPANDED_META_MAX, EXPANDED_META_MIN, EXPANDED_META_W,
-    PANE_BAR_H, author_initials, short_hash, split_message,
+    CommitDetail, CommitFile, CommitInfo, PANE_BAR_H, author_initials, short_hash, split_message,
 };
 pub use components::{
     Banner, BannerKind, Button, ButtonKind, ButtonSize, CheckState, Checkbox, Divider, Icon,
