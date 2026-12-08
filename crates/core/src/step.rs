@@ -22,8 +22,9 @@ use crate::rebase::{
 use crate::reflog;
 use crate::stash;
 use crate::state::{
-    Action, BranchRefusal, CommitRefusal, DiskState, Freshness, Head, LockRemoval, LockState,
-    Notice, OpPhase, Phase, QueuedOp, Refusal, RepoState, RunningOp, Snapshot, TagRefusal,
+    Action, AutoStashPull, BranchRefusal, CommitRefusal, DiskState, Freshness, Head, LockRemoval,
+    LockState, Notice, OpPhase, Phase, QueuedOp, Refusal, RepoState, RunningOp, Snapshot,
+    TagRefusal,
 };
 use crate::tag;
 use crate::undo::{self, Irreversible, Reversal, UndoEntry, UndoPending};
@@ -420,6 +421,7 @@ pub fn step(mut state: RepoState, event: Event) -> (RepoState, Vec<Command>) {
                 } else {
                     finish_undo(&mut state, op, &running.request, succeeded, &mut commands);
                 }
+                finish_auto_stash_pull(&mut state, op, succeeded);
                 let was_retry = state.ops.retry.take_if(|retry| *retry == op).is_some();
                 // Whole-file staging means "make the index entry match the
                 // worktree (or HEAD)", whatever the index held: when another
@@ -610,6 +612,70 @@ fn apply_read(state: &mut RepoState, read: ReadId, disk: DiskState, commands: &m
         }
         settle_rebase(state, commands);
         settle_undo(state, commands);
+        settle_auto_stash_pull(state);
+    }
+}
+
+fn finish_auto_stash_pull(state: &mut RepoState, op: OpId, succeeded: bool) {
+    state.auto_stash_pull = match mem::take(&mut state.auto_stash_pull) {
+        AutoStashPull::Stashing {
+            op: stash_op,
+            local,
+            from,
+            mode,
+            prev_top,
+        } if stash_op == op => {
+            if succeeded {
+                AutoStashPull::AwaitingStashRead {
+                    local,
+                    from,
+                    mode,
+                    prev_top,
+                }
+            } else {
+                AutoStashPull::Idle
+            }
+        }
+        AutoStashPull::Pulling { op: pull_op, stash } if pull_op == op => {
+            if succeeded {
+                AutoStashPull::AwaitingPullRead { stash }
+            } else {
+                // Pull failed, conflicted, or was cancelled: keep the stash intact.
+                AutoStashPull::Idle
+            }
+        }
+        other => other,
+    };
+}
+
+fn settle_auto_stash_pull(state: &mut RepoState) {
+    let Some(disk) = state.snapshot.disk().cloned() else {
+        return;
+    };
+    match mem::take(&mut state.auto_stash_pull) {
+        AutoStashPull::AwaitingStashRead {
+            local,
+            from,
+            mode,
+            prev_top,
+        } => {
+            let new_top = disk.stashes.first().map(|entry| entry.id.clone());
+            let pull_op = enqueue_front(state, WriteRequest::Pull { local, from, mode });
+            state.auto_stash_pull = match new_top {
+                Some(stash) if Some(&stash) != prev_top.as_ref() => {
+                    AutoStashPull::Pulling { op: pull_op, stash }
+                }
+                // Nothing new was stashed: run Pull normally without a later pop.
+                _ => AutoStashPull::Idle,
+            };
+        }
+        AutoStashPull::AwaitingPullRead { stash } => {
+            state.auto_stash_pull = AutoStashPull::Idle;
+            if disk.phase == Phase::Clean && disk.stashes.iter().any(|entry| entry.id == stash) {
+                enqueue_front(state, WriteRequest::StashPop { stash });
+            }
+        }
+        other => state.auto_stash_pull = other,
     }
 }
 
@@ -834,9 +900,10 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
             index: disk.index.clone(),
         };
         let disk = disk.clone();
-        let Some(QueuedOp { id, request }) = state.ops.queued.pop_front() else {
+        let Some(QueuedOp { id, mut request }) = state.ops.queued.pop_front() else {
             return;
         };
+        let mut auto_stash_req = None;
         match &request {
             WriteRequest::Commit { message, amend } => {
                 let kind = match commit::plan(&disk, *amend) {
@@ -1083,28 +1150,68 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                 expect,
             }),
             WriteRequest::Pull { local, from, mode } => {
+                let clear_if_ours = |state: &mut RepoState| {
+                    if matches!(state.auto_stash_pull, AutoStashPull::Pulling { op, .. } if op == id)
+                    {
+                        state.auto_stash_pull = AutoStashPull::Idle;
+                    }
+                };
                 if let Err(reason) = still_on(&disk, local) {
+                    clear_if_ours(state);
                     refuse_because(state, Action::Pull, reason);
                     continue;
                 }
                 if disk.phase != Phase::Clean {
+                    clear_if_ours(state);
                     refuse_because(state, Action::Pull, Refusal::RepoBusy);
                     continue;
                 }
-                let label = format!("Pull '{}' from {}/{}", local.0, from.remote, from.branch.0);
-                let args = GitArgs::Pull {
-                    from: from.clone(),
-                    mode: *mode,
-                };
-                let rewrites = IndexEffect::Rewrites;
-                run_with_point(
-                    state,
-                    commands,
-                    (id, label),
-                    (&disk, expect),
-                    args,
-                    (rewrites, Irreversible::Pull),
-                );
+                if state.auto_stash_pull == AutoStashPull::Idle && !disk.status.entries.is_empty() {
+                    let stash_req = WriteRequest::StashSave {
+                        message: "Auto-stash before pull".into(),
+                        include_untracked: true,
+                    };
+                    match plan_stash(&stash_req, &disk, id) {
+                        Ok((point, args)) => {
+                            let prev_top = disk.stashes.first().map(|entry| entry.id.clone());
+                            commands.push(Command::SnapshotForUndo(point.clone()));
+                            commands.push(Command::RunGit {
+                                op: id,
+                                args,
+                                expect,
+                            });
+                            state.undo.pending = UndoPending::Recording { point };
+                            state.auto_stash_pull = AutoStashPull::Stashing {
+                                op: id,
+                                local: local.clone(),
+                                from: from.clone(),
+                                mode: *mode,
+                                prev_top,
+                            };
+                            auto_stash_req = Some(stash_req);
+                        }
+                        Err((action, reason)) => {
+                            refuse_because(state, action, reason);
+                            continue;
+                        }
+                    }
+                } else {
+                    let label =
+                        format!("Pull '{}' from {}/{}", local.0, from.remote, from.branch.0);
+                    let args = GitArgs::Pull {
+                        from: from.clone(),
+                        mode: *mode,
+                    };
+                    let rewrites = IndexEffect::Rewrites;
+                    run_with_point(
+                        state,
+                        commands,
+                        (id, label),
+                        (&disk, expect),
+                        args,
+                        (rewrites, Irreversible::Pull),
+                    );
+                }
             }
             WriteRequest::Push {
                 local,
@@ -1476,6 +1583,9 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                 }
                 None => continue,
             },
+        }
+        if let Some(req) = auto_stash_req {
+            request = req;
         }
         state.ops.running = Some(RunningOp {
             id,

@@ -1391,6 +1391,175 @@ fn read_failed_notice_clears_on_recovery_and_survives_pending_retry() {
     assert!(matches!(state.notice, Some(Notice::Refused { .. })));
 }
 
+#[test]
+fn pull_with_local_changes_stashes_pulls_and_pops() {
+    let mut dirty_disk = read_disk(&[], Phase::Clean, 'a');
+    dirty_disk.status = StatusSnapshot::from_entries([StatusEntry {
+        path: RepoPath("src/lib.rs".into()),
+        staged: None,
+        unstaged: Some(FileChange::Modified),
+    }]);
+    let state = opened(dirty_disk);
+
+    // 1. Requesting Pull with local changes dispatches StashSave first.
+    let (state, commands) = step(
+        state,
+        Event::PullRequested {
+            from: origin_main(),
+            mode: PullMode::FastForwardOnly,
+        },
+    );
+    let stash_op = state.ops.running.as_ref().unwrap().id;
+    assert!(commands.iter().any(|cmd| matches!(
+        cmd,
+        Command::RunGit {
+            op,
+            args: GitArgs::StashSave {
+                include_untracked: true,
+                ..
+            },
+            ..
+        } if *op == stash_op
+    )));
+
+    // 2. StashSave finishes and the fresh read reports the new stash entry.
+    let (state, commands) = step(state, Event::OpFinished(stash_op, OpOutcome::Succeeded));
+    let read = commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            Command::ReadState { read, .. } => Some(*read),
+            _ => None,
+        })
+        .expect("expected ReadState");
+    let stash_oid = oid_of('e');
+    let mut after_stash = read_disk(&[], Phase::Clean, 'b');
+    after_stash.stashes.push(StashEntry {
+        id: stash_oid.clone(),
+        message: "Auto-stash before pull".into(),
+    });
+    let (state, commands) = step(
+        state,
+        Event::StateRead {
+            read,
+            disk: after_stash.clone(),
+        },
+    );
+
+    // 3. Core automatically dispatches Pull next.
+    let pull_op = state.ops.running.as_ref().unwrap().id;
+    assert!(commands.iter().any(|cmd| matches!(
+        cmd,
+        Command::RunGit {
+            op,
+            args: GitArgs::Pull {
+                mode: PullMode::FastForwardOnly,
+                ..
+            },
+            ..
+        } if *op == pull_op
+    )));
+
+    // 4. Pull finishes cleanly; fresh read triggers StashPop for our exact stash OID.
+    let (state, commands) = step(state, Event::OpFinished(pull_op, OpOutcome::Succeeded));
+    let read = commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            Command::ReadState { read, .. } => Some(*read),
+            _ => None,
+        })
+        .expect("expected ReadState");
+    let mut after_pull = read_disk(&[], Phase::Clean, 'c');
+    after_pull.stashes.push(StashEntry {
+        id: stash_oid.clone(),
+        message: "Auto-stash before pull".into(),
+    });
+    let (state, commands) = step(
+        state,
+        Event::StateRead {
+            read,
+            disk: after_pull,
+        },
+    );
+    assert_eq!(state.auto_stash_pull, AutoStashPull::Idle);
+    assert!(commands.iter().any(|cmd| matches!(
+        cmd,
+        Command::RunGit {
+            args: GitArgs::StashPop { stash, .. },
+            ..
+        } if *stash == stash_oid
+    )));
+}
+
+#[test]
+fn pull_failure_keeps_auto_stash_intact() {
+    let mut dirty_disk = read_disk(&[], Phase::Clean, 'a');
+    dirty_disk.status = StatusSnapshot::from_entries([StatusEntry {
+        path: RepoPath("src/lib.rs".into()),
+        staged: None,
+        unstaged: Some(FileChange::Modified),
+    }]);
+    let state = opened(dirty_disk);
+    let (state, _) = step(
+        state,
+        Event::PullRequested {
+            from: origin_main(),
+            mode: PullMode::Rebase,
+        },
+    );
+    let stash_op = state.ops.running.as_ref().unwrap().id;
+    let (state, commands) = step(state, Event::OpFinished(stash_op, OpOutcome::Succeeded));
+    let read = commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            Command::ReadState { read, .. } => Some(*read),
+            _ => None,
+        })
+        .expect("expected ReadState");
+    let stash_oid = oid_of('e');
+    let mut after_stash = read_disk(&[], Phase::Clean, 'b');
+    after_stash.stashes.push(StashEntry {
+        id: stash_oid.clone(),
+        message: "Auto-stash before pull".into(),
+    });
+    let (state, _) = step(
+        state,
+        Event::StateRead {
+            read,
+            disk: after_stash.clone(),
+        },
+    );
+    let pull_op = state.ops.running.as_ref().unwrap().id;
+
+    // Pull fails: AutoStashPull resets to Idle and does NOT pop the stash.
+    let (state, commands) = step(
+        state,
+        Event::OpFinished(
+            pull_op,
+            OpOutcome::Failed(Failure {
+                class: ErrorClass::Expected,
+                details: "conflict".into(),
+            }),
+        ),
+    );
+    assert_eq!(state.auto_stash_pull, AutoStashPull::Idle);
+    let read = commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            Command::ReadState { read, .. } => Some(*read),
+            _ => None,
+        })
+        .expect("expected ReadState");
+    let (state, commands) = step(
+        state,
+        Event::StateRead {
+            read,
+            disk: after_stash,
+        },
+    );
+    assert!(state.ops.running.is_none());
+    assert!(commands.is_empty());
+}
+
 proptest! {
     /// P20 (F1 C1, R23): whenever reads are fresh, `Notice::ReadFailed` is
     /// never left behind in `state.notice`.

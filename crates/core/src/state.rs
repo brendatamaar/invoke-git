@@ -10,9 +10,41 @@ use crate::ids::{
     BranchName, IndexId, NameProblem, Oid, OpId, ReadId, RefName, RepoId, RepoPath, TagName,
 };
 use crate::message::MessageProblem;
-use crate::ops::{AuthPrompt, Failure, OpOutcome, Progress, WriteRequest};
+use crate::ops::{AuthPrompt, Failure, OpOutcome, Progress, PullMode, RemoteBranch, WriteRequest};
 use crate::stash::StashEntry;
 use crate::undo::{Irreversible, UndoStack};
+
+/// Multi-step auto-stash pull flow (`StashSave -> Pull -> StashPop`).
+///
+/// Only runs when Pull is requested on a clean repo with local changes. Each
+/// step runs as a normal guarded `WriteRequest` on a fresh disk snapshot. If
+/// Pull fails, conflicts, or is cancelled, the stash is left intact in the
+/// stash list and never popped.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum AutoStashPull {
+    #[default]
+    Idle,
+    /// Waiting for our auto-stash save op to finish.
+    Stashing {
+        op: OpId,
+        local: BranchName,
+        from: RemoteBranch,
+        mode: PullMode,
+        prev_top: Option<Oid>,
+    },
+    /// Waiting for the fresh disk read after `StashSave` succeeded so we can
+    /// identify the new stash OID and enqueue `Pull`.
+    AwaitingStashRead {
+        local: BranchName,
+        from: RemoteBranch,
+        mode: PullMode,
+        prev_top: Option<Oid>,
+    },
+    /// Waiting for `Pull` to finish while holding the exact `stash` OID we created.
+    Pulling { op: OpId, stash: Oid },
+    /// Waiting for the fresh disk read after `Pull` succeeded before popping `stash`.
+    AwaitingPullRead { stash: Oid },
+}
 
 /// The state of one open repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +56,7 @@ pub struct RepoState {
     pub ops: OpQueue,
     pub undo: UndoStack,
     pub rebase: crate::RebaseState,
+    pub auto_stash_pull: AutoStashPull,
     /// The newest thing the user should be told; replaced by the next one.
     pub notice: Option<Notice>,
 }
@@ -607,6 +640,7 @@ impl RepoState {
             },
             undo: UndoStack::default(),
             rebase: crate::RebaseState::Idle,
+            auto_stash_pull: AutoStashPull::Idle,
             notice: None,
         }
     }
