@@ -83,7 +83,7 @@ const TRACE_TARGETS: [TraceTarget; 5] = [
     },
     TraceTarget {
         name: "rebase_flow",
-        model_rel: "specs/quint/explore/rebase_flow.qnt",
+        model_rel: "specs/quint/rebase_flow.qnt",
         tla_module: "rebase_flow",
         wrapper: "RebaseFlowTrace",
     },
@@ -95,7 +95,7 @@ const TRACE_TARGETS: [TraceTarget; 5] = [
     },
 ];
 
-const VERIFY_TARGETS: [VerifyTarget; 5] = [
+const VERIFY_TARGETS: [VerifyTarget; 6] = [
     VerifyTarget {
         name: "refresh_vs_user",
         model_rel: "specs/quint/refresh_vs_user.qnt",
@@ -113,6 +113,12 @@ const VERIFY_TARGETS: [VerifyTarget; 5] = [
         model_rel: "specs/quint/cancel.qnt",
         invariant: "allInvariants",
         max_steps: 10,
+    },
+    VerifyTarget {
+        name: "rebase_flow",
+        model_rel: "specs/quint/rebase_flow.qnt",
+        invariant: "allInvariants",
+        max_steps: 4,
     },
     VerifyTarget {
         name: "notices_core",

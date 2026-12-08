@@ -92,7 +92,7 @@ const MODELS: [Model; 5] = [
     },
     Model {
         name: "rebase_flow",
-        model_rel: "specs/quint/explore/rebase_flow.qnt",
+        model_rel: "specs/quint/rebase_flow.qnt",
         // The worktree is clean when the rebase starts.
         picks: &[Pick::Is("*", "dirtyRefused", "false")],
     },
