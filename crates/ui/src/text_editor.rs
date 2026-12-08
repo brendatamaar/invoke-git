@@ -187,6 +187,8 @@ pub struct TextEditor {
     /// Renders without its own frame, border, background, or padding (for
     /// composite inputs whose parent draws the shared container).
     borderless: bool,
+    /// A multi-line field with the vertical padding of a one-line field.
+    dense: bool,
     /// Optional text style override (defaults to `TEXT_BODY`).
     text_style: Option<&'static TextStyle>,
 }
@@ -218,8 +220,26 @@ impl TextEditor {
             leading_icon: None,
             subtle: false,
             borderless: false,
+            dense: false,
             text_style: None,
         }
+    }
+
+    /// Gives a multi-line field the vertical padding of a one-line field, so
+    /// it lines up with the controls beside it while it holds one line.
+    pub fn dense(mut self) -> Self {
+        self.dense = true;
+        self
+    }
+
+    /// Replaces the hint shown while the field is empty.
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder.into();
+        cx.notify();
     }
 
     /// Makes this a one-line field: Enter submits, pasted line breaks become
@@ -891,7 +911,11 @@ impl Render for TextEditor {
         if !self.borderless {
             root = root
                 .px(px(SPACE_2))
-                .py(px(if self.single_line { SPACE_1 } else { SPACE_2 }))
+                .py(px(if self.single_line || self.dense {
+                    SPACE_1
+                } else {
+                    SPACE_2
+                }))
                 .rounded(px(RADIUS_MD))
                 .border_1()
                 .border_color(hsla(if focused { p.accent } else { rest_border }))

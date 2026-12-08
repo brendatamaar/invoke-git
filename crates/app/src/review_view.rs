@@ -21,8 +21,8 @@ use shell::history::CommitId;
 use shell::outgoing::{Outgoing, read_outgoing, read_range_sides};
 use shell::precondition::RepoPaths;
 use tokens::{
-    DIALOG, LANE, RADIUS_MD, RADIUS_SM, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
-    TEXT_BODY, TEXT_CODE_SMALL, TEXT_LABEL, TEXT_SMALL, TEXT_TITLE,
+    DIALOG, LANE, RADIUS_MD, RADIUS_SM, ROW_DIFF, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3,
+    SPACE_4, TEXT_BODY, TEXT_CODE_SMALL, TEXT_LABEL, TEXT_SMALL, TEXT_TITLE,
 };
 use ui::convert::hsla;
 use ui::focus;
@@ -186,7 +186,7 @@ impl ReviewPane {
             notes_loading: false,
             notes_error: None,
             note_line: cx.new(|cx| TextEditor::new("Line", 1, cx).single_line()),
-            note_text: cx.new(|cx| TextEditor::new("Write a note on this line", 2, cx)),
+            note_text: cx.new(|cx| TextEditor::new("Add a note…", 1, cx).dense()),
             note_todo: false,
             note_problem: None,
             shown: None,
@@ -632,7 +632,11 @@ impl ReviewPane {
                     match loaded {
                         Ok(data) => {
                             let texts = (data.diff.old.clone(), data.diff.new.clone());
-                            this.shown = Some((data.path.to_string(), data.diff.new.clone()));
+                            let path = data.path.to_string();
+                            let hint = review::note_hint(&path);
+                            this.note_text
+                                .update(cx, |field, cx| field.set_placeholder(hint, cx));
+                            this.shown = Some((path, data.diff.new.clone()));
                             this.diff.update(cx, |diff, cx| {
                                 diff.set_content(DiffContent::Text(Box::new(data)), cx)
                             });
@@ -1374,38 +1378,39 @@ impl Render for ReviewPane {
             .child(commits);
 
         // The form for a new note, on the file on show.
-        let form = self.shown.as_ref().map(|(path, _)| {
+        let form = self.shown.as_ref().map(|_| {
             let (add, todo) = (cx.entity(), cx.entity());
             let mut form = div()
                 .flex()
                 .flex_col()
                 .flex_none()
-                .gap(px(SPACE_2))
-                .p(px(SPACE_3))
+                .gap(px(SPACE_1))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
                 .border_t_1()
                 .border_color(hsla(p.line))
                 .bg(hsla(p.bg_panel))
                 .child(
                     div()
-                        .text_style(&TEXT_SMALL, cx)
-                        .text_color(hsla(p.ink_muted))
-                        .child(format!(
-                            "Add a note on {path}. The line is counted on the new side of this diff."
-                        )),
-                )
-                .child(
-                    div()
                         .flex()
                         .items_start()
                         .gap(px(SPACE_2))
-                        .child(div().flex_none().w(px(96.)).child(self.note_line.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(ROW_LIST * 3.0))
+                                .child(self.note_line.clone()),
+                        )
                         .child(div().flex_1().min_w(px(0.)).child(self.note_text.clone()))
+                        // As tall as a one-line field, so these stay level
+                        // with the first line while the note grows.
                         .child(
                             div()
                                 .flex()
                                 .flex_none()
-                                .flex_col()
-                                .gap(px(SPACE_2))
+                                .items_center()
+                                .h(px(ROW_DIFF + SPACE_1 * 2.0 + 2.0))
+                                .gap(px(SPACE_3))
                                 .child(
                                     Checkbox::new(
                                         "review-note-todo",
@@ -1416,12 +1421,14 @@ impl Render for ReviewPane {
                                         },
                                     )
                                     .label("To-do")
-                                    .on_click(move |_, _, cx| {
-                                        todo.update(cx, |pane, cx| {
-                                            pane.note_todo = !pane.note_todo;
-                                            cx.notify();
-                                        })
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            todo.update(cx, |pane, cx| {
+                                                pane.note_todo = !pane.note_todo;
+                                                cx.notify();
+                                            })
+                                        },
+                                    ),
                                 )
                                 .child(Button::new("review-note-add", "Add note").on_click(
                                     move |_, _, cx| add.update(cx, |pane, cx| pane.add_note(cx)),

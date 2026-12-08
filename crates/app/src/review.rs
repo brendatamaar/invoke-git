@@ -111,6 +111,13 @@ pub fn place(note: &Note) -> String {
     format!("{}:{}", note.anchor.path, note.anchor.line)
 }
 
+/// The hint in the empty note field: the file by its name, and that the line
+/// number is counted on the new side.
+pub fn note_hint(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    format!("Add a note on {name} (line on the new side)…")
+}
+
 /// The anchor for a note on `line_input` of the new side `new_text` of
 /// `path`, written while `commit` was on screen.
 pub fn new_anchor(
