@@ -690,7 +690,7 @@ impl RenderOnce for StatusTree {
                                             .flex()
                                             .flex_1()
                                             .min_w(px(0.))
-                                            .items_baseline()
+                                            .items_center()
                                             .gap(px(SPACE_2))
                                             .overflow_hidden()
                                             .child(

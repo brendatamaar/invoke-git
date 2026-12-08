@@ -1371,12 +1371,14 @@ fn more_row(
         .track_focus(&handle)
         .tab_stop(true)
         .flex()
+        .w_full()
         .items_center()
         .h(px(ROW_LIST))
         .pl(px(ROW_PAD
             + indent
             + crate::components::ICON_SIZE_SM
             + SPACE_2))
+        .pr(px(ROW_PAD))
         .rounded(px(RADIUS_MD))
         .text_style(&TEXT_SMALL, cx)
         .text_color(hsla(p.ink_faint))

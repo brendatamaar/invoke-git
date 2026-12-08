@@ -15,15 +15,16 @@ use std::sync::Arc;
 use diff::{DiffLine, DiffNote, Eol, LineKind, TextDiff};
 use gpui::{
     AnyElement, App, Context, DispatchPhase, Div, ElementId, EventEmitter, FontWeight,
-    HighlightStyle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, PathBuilder, Render, Role, ScrollDelta, ScrollEvent,
-    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledText, Toggled,
-    UniformListScrollHandle, Window, canvas, deferred, div, point, px, uniform_list,
+    HighlightStyle, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Render,
+    Role, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    Toggled, Window, canvas, deferred, div, list, point, px,
 };
 use highlight::{Capture, Span};
 use tokens::{
-    RADIUS_LG, RADIUS_MD, RADIUS_SM, ROW_DIFF, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
-    SPACE_8, TEXT_BODY, TEXT_BODY_MEDIUM, TEXT_CODE, TEXT_CODE_SMALL, TEXT_SMALL, TOOLBAR, Theme,
+    RADIUS_LG, RADIUS_MD, RADIUS_SM, ROW_DIFF, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3,
+    SPACE_4, SPACE_6, SPACE_8, TEXT_BODY, TEXT_BODY_MEDIUM, TEXT_CODE, TEXT_CODE_SMALL, TEXT_SMALL,
+    TOOLBAR, Theme,
 };
 
 use crate::code_text::{expand_tabs, expanded_offset, merge_styles};
@@ -52,6 +53,8 @@ const SIGN_W: f32 = 14.0;
 const NO_NEWLINE: &str = "  \\ No newline at end of file";
 const SPLIT_RATIO_MIN: f32 = 0.25;
 const SPLIT_RATIO_MAX: f32 = 0.75;
+/// Height of a hunk header row (generous enough for 24px action buttons).
+const HUNK_HEADER_H: f32 = ROW_LIST + SPACE_1 + 2.0;
 
 /// Clamps horizontal scroll offset to `[0, max(0, content_w - viewport_w)]`.
 pub fn clamp_scroll_x(scroll_x: f32, content_w: f32, viewport_w: f32) -> f32 {
@@ -204,7 +207,7 @@ pub struct DiffView {
     number_w: f32,
     /// Selected changed lines as (hunk, line), for line staging.
     selection: BTreeSet<(usize, usize)>,
-    scroll: UniformListScrollHandle,
+    scroll: ListState,
     hunk_rows: Vec<usize>,
     navigated_hunk: usize,
     /// Horizontal pan offset in logical pixels (Unified view, or left side of Split).
@@ -249,7 +252,7 @@ impl DiffView {
             rows: Vec::new(),
             number_w: NUMBER_W,
             selection: BTreeSet::new(),
-            scroll: UniformListScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Top, px(200.)),
             hunk_rows: Vec::new(),
             navigated_hunk: 0,
             scroll_x: 0.0,
@@ -280,6 +283,12 @@ impl DiffView {
         } else {
             Layout::Unified
         };
+        self
+    }
+
+    /// Sets the initial surrounding context (`Around::Three`, `Around::Ten`, or `Around::WholeFile`).
+    pub fn with_around(mut self, around: Around) -> Self {
+        self.around = around;
         self
     }
 
@@ -444,11 +453,10 @@ impl DiffView {
     }
 
     fn scroll_to_top(&self) {
-        self.scroll
-            .0
-            .borrow()
-            .base_handle
-            .set_offset(point(px(0.), px(0.)));
+        self.scroll.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
     }
 
     /// Recomputes the hunks for the chosen context and the rows for the layout.
@@ -457,6 +465,7 @@ impl DiffView {
         self.hunk_rows.clear();
         let Content::Text(data) = &mut self.content else {
             self.rows.clear();
+            self.scroll.reset(0);
             self.max_line_px = 0.0;
             self.max_left_px = 0.0;
             self.max_right_px = 0.0;
@@ -466,6 +475,7 @@ impl DiffView {
             data.diff.hunks = data.diff.hunks_with_context(self.around.lines());
         }
         self.rows = rows(&data.diff, self.layout);
+        self.scroll.reset(self.rows.len());
         self.number_w = number_width(&data.diff);
         let (mut max_all, mut max_left, mut max_right) = (0usize, 0usize, 0usize);
         for l in data.diff.hunks.iter().flat_map(|h| h.lines.iter()) {
@@ -506,7 +516,10 @@ impl DiffView {
     fn show_hunk(&mut self, hunk: usize, cx: &mut Context<Self>) {
         if let Some(&row) = self.hunk_rows.get(hunk) {
             self.navigated_hunk = hunk;
-            self.scroll.scroll_to_item_strict(row, ScrollStrategy::Top);
+            self.scroll.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
             cx.notify();
         }
     }
@@ -608,10 +621,10 @@ impl DiffView {
             .tab_stop(true)
             .flex()
             .items_center()
-            .gap(px(SPACE_1))
-            .h(px(ROW_DIFF))
-            .px(px(SPACE_2))
-            .rounded(px(RADIUS_SM))
+            .gap(px(SPACE_1 + 2.0))
+            .h(px(ROW_LIST))
+            .px(px(SPACE_3 - 2.0))
+            .rounded(px(RADIUS_MD))
             .border_1()
             .border_color(hsla(if self.context_menu_open {
                 p.line_control
@@ -623,8 +636,7 @@ impl DiffView {
             } else {
                 p.bg_raised
             }))
-            .text_style(&TEXT_SMALL, cx)
-            .font_weight(FontWeight(500.0))
+            .text_style(&TEXT_BODY_MEDIUM, cx)
             .text_color(hsla(p.ink))
             .cursor_pointer()
             .focus_visible(move |style| focus::inset_ring(style, ring))
@@ -634,7 +646,15 @@ impl DiffView {
             })
             .child(Icon::new(IconName::Lines).small().color(p.ink_muted))
             .child(self.around.label())
-            .child(Icon::new(IconName::ChevronDown).small().color(p.ink_muted));
+            .child(
+                Icon::new(if self.context_menu_open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                })
+                .small()
+                .color(p.ink_muted),
+            );
         if !self.context_menu_open {
             ctx_trigger = ctx_trigger.hover(move |s| s.bg(hover_bg).text_color(hover_ink));
         }
@@ -642,7 +662,7 @@ impl DiffView {
         let ctx_popover = self.context_menu_open.then(|| {
             let mut menu = menu_surface("diff-context-popover", SIDEBAR - SPACE_4, cx)
                 .absolute()
-                .top(px(ROW_DIFF + SPACE_1))
+                .top(px(ROW_LIST + SPACE_1))
                 .right(px(0.))
                 .on_mouse_down_out(move |_, _, cx| {
                     cx.stop_propagation();
@@ -677,7 +697,7 @@ impl DiffView {
             let popover = self.actions_menu_open.then(|| {
                 let mut menu = menu_surface("diff-actions-popover", SIDEBAR, cx)
                     .absolute()
-                    .top(px(ROW_DIFF + SPACE_1))
+                    .top(px(ROW_LIST + SPACE_1))
                     .right(px(0.))
                     .on_mouse_down_out(move |_, _, cx| {
                         cx.stop_propagation();
@@ -740,7 +760,7 @@ impl DiffView {
                         .icon(IconName::More)
                         .tooltip("File actions")
                         .ghost()
-                        .compact()
+                        .square()
                         .on_click(move |_, _, cx| {
                             toggle_actions.update(cx, |view, cx| view.toggle_actions_menu(cx));
                         }),
@@ -755,11 +775,9 @@ impl DiffView {
                 StageMode::Unstage => "Unstage",
                 StageMode::ReadOnly => "",
             };
-            Button::new("diff-toggle-file", label)
-                .compact()
-                .on_click(move |_, _, cx| {
-                    toggle_view.update(cx, |_, cx| cx.emit(DiffEvent::ToggleFile));
-                })
+            Button::new("diff-toggle-file", label).on_click(move |_, _, cx| {
+                toggle_view.update(cx, |_, cx| cx.emit(DiffEvent::ToggleFile));
+            })
         });
         let is_text = matches!(self.content, Content::Text(_));
 
@@ -814,7 +832,6 @@ impl DiffView {
                     .child(
                         Button::new("previous-hunk", "Previous change")
                             .ghost()
-                            .compact()
                             .disabled(hunk == 0)
                             .on_click(move |_, _, cx| {
                                 previous.update(cx, |view, cx| {
@@ -831,7 +848,6 @@ impl DiffView {
                     .child(
                         Button::new("next-hunk", "Next change")
                             .ghost()
-                            .compact()
                             .disabled(hunk + 1 >= count)
                             .on_click(move |_, _, cx| {
                                 next.update(cx, |view, cx| {
@@ -854,24 +870,17 @@ impl DiffView {
             .into_any_element()
     }
 
-    /// The rows `range` of the list. Word-level marks are computed here, for
-    /// the hunks that scroll into view only.
-    fn render_rows(
-        &mut self,
-        range: std::ops::Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Div> {
+    /// One row of the list. Word-level marks are computed on demand for hunks
+    /// that scroll into view.
+    fn render_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Content::Text(data) = &mut self.content else {
-            return range.map(|_| div().h(px(ROW_DIFF))).collect();
+            return div().h(px(ROW_DIFF));
         };
-        for index in range.clone() {
-            match self.rows.get(index) {
-                Some(Row::Unified { hunk, .. }) | Some(Row::Split { hunk, .. }) => {
-                    data.diff.fill_inline(*hunk);
-                }
-                _ => {}
+        match self.rows.get(index) {
+            Some(Row::Unified { hunk, .. }) | Some(Row::Split { hunk, .. }) => {
+                data.diff.fill_inline(*hunk);
             }
+            _ => {}
         }
         let theme = cx.ui_theme().theme();
         let p = cx.palette();
@@ -887,54 +896,54 @@ impl DiffView {
         let active_hunk = (total_hunks > 1).then_some(self.navigated_hunk);
         let split_left = (self.layout == Layout::Split && self.list_w > 1.0)
             .then(|| split_left_width(self.list_w, self.split_ratio));
-        range
-            .map(|index| match rows.get(index) {
-                Some(Row::HunkHeader { hunk }) => hunk_row(
-                    data,
-                    &view,
-                    selection,
-                    p,
-                    *hunk,
-                    total_hunks,
-                    active_hunk == Some(*hunk),
-                    cx,
-                ),
-                Some(Row::Unified { hunk, line }) => unified_row(
-                    data,
-                    &view,
-                    selection,
-                    number_w,
-                    scroll_x,
-                    active_hunk == Some(*hunk),
-                    theme,
-                    p,
-                    ring,
-                    *hunk,
-                    *line,
-                    window,
-                    cx,
-                ),
-                Some(Row::Split { hunk, left, right }) => split_row(
-                    data,
-                    &view,
-                    selection,
-                    number_w,
-                    scroll_x,
-                    scroll_x_right,
-                    split_left,
-                    active_hunk == Some(*hunk),
-                    theme,
-                    p,
-                    ring,
-                    *hunk,
-                    *left,
-                    *right,
-                    window,
-                    cx,
-                ),
-                None => div().h(px(ROW_DIFF)),
-            })
-            .collect()
+        match rows.get(index) {
+            Some(Row::HunkHeader { hunk }) => hunk_row(
+                data,
+                &view,
+                selection,
+                p,
+                ring,
+                *hunk,
+                total_hunks,
+                active_hunk == Some(*hunk),
+                window,
+                cx,
+            ),
+            Some(Row::Unified { hunk, line }) => unified_row(
+                data,
+                &view,
+                selection,
+                number_w,
+                scroll_x,
+                active_hunk == Some(*hunk),
+                theme,
+                p,
+                ring,
+                *hunk,
+                *line,
+                window,
+                cx,
+            ),
+            Some(Row::Split { hunk, left, right }) => split_row(
+                data,
+                &view,
+                selection,
+                number_w,
+                scroll_x,
+                scroll_x_right,
+                split_left,
+                active_hunk == Some(*hunk),
+                theme,
+                p,
+                ring,
+                *hunk,
+                *left,
+                *right,
+                window,
+                cx,
+            ),
+            None => div().h(px(ROW_DIFF)),
+        }
     }
 }
 
@@ -1100,14 +1109,17 @@ impl Render for DiffView {
                         .children(lfs_banner)
                         .children(note)
                 });
-                let list = uniform_list(
-                    "diff-rows",
-                    self.rows.len(),
-                    cx.processor(|this, range, window, cx| this.render_rows(range, window, cx)),
+                let list = list(
+                    self.scroll.clone(),
+                    cx.processor(|this, index, window, cx| {
+                        this.render_row(index, window, cx).into_any_element()
+                    }),
                 )
-                .track_scroll(&self.scroll)
                 .flex_1()
                 .h_full();
+                let hunks = self.hunk_rows.len();
+                let code_rows = self.rows.len().saturating_sub(hunks);
+                let content_height = hunks as f32 * HUNK_HEADER_H + code_rows as f32 * ROW_DIFF;
                 let measure_view = cx.entity();
                 let drag_move_view = cx.entity();
                 let drag_up_view = cx.entity();
@@ -1398,11 +1410,10 @@ impl Render for DiffView {
                                     )
                                     .children(split_divider),
                             )
-                            .child(Scrollbar::new(
+                            .child(Scrollbar::for_list(
                                 "diff-scrollbar",
                                 self.scroll.clone(),
-                                self.rows.len(),
-                                ROW_DIFF,
+                                content_height,
                             )),
                     )
                     .children(hscroll_row)
@@ -1419,15 +1430,89 @@ impl Render for DiffView {
     }
 }
 
+#[derive(Clone, Copy)]
+enum HunkBtnKind {
+    Secondary,
+    Primary,
+    Danger,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hunk_action_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    tooltip: Option<String>,
+    kind: HunkBtnKind,
+    p: &tokens::Palette,
+    ring: gpui::Hsla,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Stateful<Div> {
+    let id = id.into();
+    let label = label.into();
+    let handle = focus::handle(&id, window, cx);
+    let hover_bg = hsla(p.bg_hover);
+    let hover_border = hsla(p.line_control);
+    let remove_bg = hsla(p.remove_bg);
+    let danger_border = hsla(p.danger);
+    let mut btn = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .track_focus(&handle)
+        .tab_stop(true)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(SPACE_6))
+        .px(px(SPACE_2 + 2.0))
+        .rounded(px(RADIUS_MD))
+        .text_style(&TEXT_SMALL, cx)
+        .font_weight(FontWeight(500.0))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .focus_visible(move |style| focus::inset_ring(style, ring))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(label);
+    btn = match kind {
+        HunkBtnKind::Secondary => btn
+            .bg(hsla(p.bg_panel))
+            .border_1()
+            .border_color(hsla(p.line))
+            .text_color(hsla(p.ink))
+            .hover(move |s| s.bg(hover_bg).border_color(hover_border)),
+        HunkBtnKind::Primary => btn
+            .bg(hsla(p.accent))
+            .text_color(hsla(p.on_accent))
+            .hover(|s| s.opacity(0.9)),
+        HunkBtnKind::Danger => btn
+            .bg(hsla(p.bg_panel))
+            .border_1()
+            .border_color(hsla(p.line))
+            .text_color(hsla(p.danger))
+            .hover(move |s| s.bg(remove_bg).border_color(danger_border)),
+    };
+    if let Some(tip) = tooltip {
+        let tip: SharedString = tip.into();
+        btn = btn.tooltip(move |_, cx| text_tooltip(tip.clone(), cx));
+    }
+    btn
+}
+
 #[allow(clippy::too_many_arguments)]
 fn hunk_row(
     data: &DiffData,
     view: &gpui::Entity<DiffView>,
     selection: &BTreeSet<(usize, usize)>,
     p: &tokens::Palette,
+    ring: gpui::Hsla,
     hunk: usize,
     total_hunks: usize,
     active: bool,
+    window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let h = &data.diff.hunks[hunk];
@@ -1440,10 +1525,13 @@ fn hunk_row(
         .flex()
         .items_center()
         .gap(px(SPACE_2))
-        .h(px(ROW_DIFF))
+        .h(px(HUNK_HEADER_H))
         .w_full()
         .px(px(SPACE_3))
         .bg(hsla(p.bg_raised))
+        .border_t_1()
+        .border_b_1()
+        .border_color(hsla(p.line))
         .text_style(&TEXT_SMALL, cx)
         .text_color(hsla(if active { p.ink } else { p.ink_muted }));
     if active {
@@ -1512,54 +1600,79 @@ fn hunk_row(
     };
     let selected = selection.range((hunk, 0)..(hunk + 1, 0)).count();
     let all_view = view.clone();
-    row = row.child(
-        Button::new(("hunk-all", hunk), format!("{verb} hunk"))
-            .ghost()
-            .compact()
-            .tooltip(format!("{verb} all changes in this hunk"))
-            .on_click(move |_, _, cx| all_view.update(cx, |view, cx| view.request_hunk(hunk, cx))),
-    );
+    row = row.child(hunk_action_button(
+        ("hunk-all", hunk),
+        format!("{verb} hunk"),
+        Some(format!("{verb} all changes in this hunk")),
+        HunkBtnKind::Secondary,
+        p,
+        ring,
+        move |_, cx| all_view.update(cx, |view, cx| view.request_hunk(hunk, cx)),
+        window,
+        cx,
+    ));
     if selected > 0 {
         let lines_view = view.clone();
-        row = row.child(
-            Button::new(
-                ("hunk-lines", hunk),
-                format!("{verb} selected ({selected})"),
-            )
-            .compact()
-            .tooltip(format!("{verb} only the selected lines in this hunk"))
-            .on_click(move |_, _, cx| {
-                lines_view.update(cx, |view, cx| view.request_lines(hunk, cx))
-            }),
-        );
+        let tip = match data.mode {
+            StageMode::Stage => "Stage only the selected lines in this hunk".into(),
+            StageMode::Unstage => "Unstage the unchecked lines in this hunk".into(),
+            StageMode::ReadOnly => String::new(),
+        };
+        row = row.child(hunk_action_button(
+            ("hunk-lines", hunk),
+            format!("{verb} selected ({selected})"),
+            Some(tip),
+            HunkBtnKind::Primary,
+            p,
+            ring,
+            move |_, cx| lines_view.update(cx, |view, cx| view.request_lines(hunk, cx)),
+            window,
+            cx,
+        ));
     }
     if data.mode == StageMode::Stage {
         if selected > 0 {
             let discard_view = view.clone();
-            row = row.child(
-                Button::new(
-                    ("hunk-discard-lines", hunk),
-                    format!("Discard selected ({selected})"),
-                )
-                .danger_ghost()
-                .compact()
-                .tooltip("Discard only the selected lines in this hunk")
-                .on_click(move |_, _, cx| {
+            row = row.child(hunk_action_button(
+                ("hunk-discard-lines", hunk),
+                format!("Discard selected ({selected})"),
+                Some("Discard only the selected lines in this hunk".into()),
+                HunkBtnKind::Danger,
+                p,
+                ring,
+                move |_, cx| {
                     discard_view.update(cx, |view, cx| view.request_discard_lines(hunk, cx))
-                }),
-            );
+                },
+                window,
+                cx,
+            ));
         }
         let discard_view = view.clone();
-        row = row.child(
-            Button::new(("hunk-discard", hunk), "Discard hunk")
-                .danger_ghost()
-                .compact()
-                .on_click(move |_, _, cx| {
-                    discard_view.update(cx, |view, cx| view.request_discard_hunk(hunk, cx))
-                }),
-        );
+        row = row.child(hunk_action_button(
+            ("hunk-discard", hunk),
+            "Discard hunk",
+            Some("Discard all unstaged changes in this hunk".into()),
+            HunkBtnKind::Danger,
+            p,
+            ring,
+            move |_, cx| discard_view.update(cx, |view, cx| view.request_discard_hunk(hunk, cx)),
+            window,
+            cx,
+        ));
     }
     row
+}
+
+/// Whether a changed line's gutter checkbox appears checked:
+/// - In `StageMode::Stage` (unstaged), lines start unchecked and checking marks them to stage.
+/// - In `StageMode::Unstage` (staged), lines start checked (already staged) and unchecking marks
+///   them to unstage.
+pub fn line_checkbox_checked(mode: StageMode, selected: bool) -> bool {
+    match mode {
+        StageMode::Stage => selected,
+        StageMode::Unstage => !selected,
+        StageMode::ReadOnly => false,
+    }
 }
 
 /// The checkbox slot of a changed line; context lines and read-only diffs
@@ -1586,12 +1699,21 @@ fn select_cell(
     if data.mode == StageMode::ReadOnly || kind == LineKind::Context {
         return slot;
     }
-    let on = selection.contains(&(hunk, line));
+    let selected = selection.contains(&(hunk, line));
+    let on = line_checkbox_checked(data.mode, selected);
     let change = &data.diff.hunks[hunk].lines[line];
+    let action = match data.mode {
+        StageMode::Stage => "Select",
+        StageMode::Unstage => "Unstage",
+        StageMode::ReadOnly => "",
+    };
     let label = if let Some(number) = change.new_no {
-        format!("Select added line {number}")
+        format!("{action} added line {number}")
     } else {
-        format!("Select removed line {}", change.old_no.unwrap_or_default())
+        format!(
+            "{action} removed line {}",
+            change.old_no.unwrap_or_default()
+        )
     };
     let view = view.clone();
     let id = ElementId::from((SharedString::from(format!("line-check-{hunk}")), line));
@@ -1609,8 +1731,8 @@ fn select_cell(
         .flex()
         .items_center()
         .justify_center()
-        .size(px(SPACE_3))
-        .rounded(px(SPACE_1 / 2.0))
+        .size(px(SPACE_3 + 2.0))
+        .rounded(px(RADIUS_SM - 1.0))
         .border_1()
         .border_color(hsla(if on { p.accent } else { p.line_control }))
         .bg(hsla(if on { p.accent } else { p.bg_panel }))
@@ -1624,11 +1746,12 @@ fn select_cell(
                     if !on {
                         return;
                     }
-                    let mut path = PathBuilder::stroke(px(1.5));
+                    let mut path = PathBuilder::stroke(px(1.75));
                     let (x, y) = (bounds.origin.x, bounds.origin.y);
-                    path.move_to(point(x + px(2.5), y + px(6.)));
-                    path.line_to(point(x + px(5.), y + px(8.5)));
-                    path.line_to(point(x + px(9.5), y + px(3.5)));
+                    let (w, h) = (bounds.size.width, bounds.size.height);
+                    path.move_to(point(x + w * 0.18, y + h * 0.52));
+                    path.line_to(point(x + w * 0.42, y + h * 0.74));
+                    path.line_to(point(x + w * 0.82, y + h * 0.28));
                     if let Ok(path) = path.build() {
                         window.paint_path(path, mark);
                     }
@@ -2085,6 +2208,16 @@ mod tests {
         assert_eq!(split_left_width(801.0, 0.5), 400.0);
         assert_eq!(split_left_width(801.0, 0.0), 200.0);
         assert_eq!(split_left_width(801.0, 1.0), 600.0);
+    }
+
+    #[test]
+    fn line_checkbox_reflects_staged_state_and_selection() {
+        assert!(!line_checkbox_checked(StageMode::Stage, false));
+        assert!(line_checkbox_checked(StageMode::Stage, true));
+        assert!(line_checkbox_checked(StageMode::Unstage, false));
+        assert!(!line_checkbox_checked(StageMode::Unstage, true));
+        assert!(!line_checkbox_checked(StageMode::ReadOnly, false));
+        assert!(!line_checkbox_checked(StageMode::ReadOnly, true));
     }
 
     proptest! {

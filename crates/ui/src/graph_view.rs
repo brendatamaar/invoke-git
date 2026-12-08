@@ -48,13 +48,13 @@ const DATE_W: f32 = 82.0;
 /// The narrowest the graph column gets, so its title fits.
 const GRAPH_MIN_W: f32 = LANE * 4.0;
 /// The Branch / Tag column on the left of the graph.
-const LABELS_W: f32 = tokens::SIDEBAR * 0.75;
+const LABELS_W: f32 = tokens::SIDEBAR * 0.5;
 /// A commit's avatar: the dot grown to hold the author's initials. It stays
 /// narrower than two lanes, so it never covers a neighbouring lane's line.
 const AVATAR: f32 = ROW_DIFF + 2.0;
 // The lines of the lanes either side run at lane_x(c ± 1): out of reach.
 const _: () = assert!(AVATAR / 2.0 < LANE);
-const REMOTE_PILL_MAX_W: f32 = 124.0;
+const REMOTE_PILL_MAX_W: f32 = 104.0;
 /// Rows whose metadata is requested together.
 const CHUNK: usize = 128;
 /// How far beyond the visible rows metadata is requested.
@@ -417,6 +417,13 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
             self.pending_selection = None;
             self.selected = Some((row, *id));
             cx.emit(GraphEvent::Selected(row));
+            cx.notify();
+        }
+    }
+
+    /// Clears the current commit selection (if any).
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selected.take().is_some() || self.pending_selection.take().is_some() {
             cx.notify();
         }
     }
