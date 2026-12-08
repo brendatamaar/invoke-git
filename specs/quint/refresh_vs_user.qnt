@@ -25,7 +25,7 @@
 //   crates/shell/src/rebase.rs: check (sequencer arm only), is_sequencer
 //   crates/app/src/session.rs: exec_all (the undo snapshot gates the write;
 //     a failed snapshot skips it and reports OpFinished(PreconditionChanged))
-// sync: 49f3492
+// sync: 6f0774d
 //
 // Model 1 of docs/spec/verification.md: refresh vs user action, written
 // from main e5a0795 (after P15a, P15b, P17, P21) for F5 Bagian 2
@@ -800,6 +800,10 @@ module refresh_vs_user {
         if (fits or success) {
           val rec = applied(r, disk, false, disk.wtOut and disk.wt != r.op.seenWt, false, r.op.seenWt)
           shellOnly(at(r1, Done(Succeeded)), { ...disk, wt: disk.wt + 1, wtOut: false }, true, log.append(rec), true)
+        } else if (disk.wt != r.op.seenWt) {
+          // P22 (F5-1): `discard.rs:356` re-checks `version_on_disk` on apply failure
+          // and reports PreconditionChanged when a concurrent editor edit changed the file.
+          shellOnly(at(r1, Done(pc)), disk, watch, log, false)
         } else shellOnly(at(r1, Done(Failed(Bug))), disk, watch, log, false)
       } else if (k == DiscardPath) {
         all {
@@ -1149,13 +1153,11 @@ module refresh_vs_user {
       (core.snap.ver == disk.idx.ver and core.snap.head == disk.head and
        core.snap.locked == (disk.lock != Free))
 
-  // A staging write (P15b / F1 A5) that collides with an outside change ends
-  // PreconditionChanged, never ErrorClass::Bug. (DiscardPatch worktree race
-  // at discard.rs:355 is tracked separately as F5-1 in specs/FINDINGS.md and
-  // checked by `strict_discardCollisionNeverClassedBug` below.)
+  // A staging or patch-discard write (P15b / F1 A5 + P22 / F5-1) that collides
+  // with an outside change ends PreconditionChanged, never ErrorClass::Bug.
   val collisionNeverClassedBug =
     core.ended.indices().forall(i =>
-      core.ended[i].op.kind.in(Set(FileStage, PatchStage)) implies
+      core.ended[i].op.kind.in(Set(FileStage, PatchStage, DiscardPatch)) implies
         core.ended[i].result != Ended(Failed(Bug)))
 
   // Rule 4 inside the P15b boundary: every write made under our IndexLock
@@ -1204,9 +1206,8 @@ module refresh_vs_user {
   // snapshot; a live process may still hold the lock by then.
   val strict_neverRemovesLiveLock = not(removedLive)
 
-  // F5-1 (open, specs/FINDINGS.md): DiscardPatch (`discard.rs:355`) holds no
-  // worktree lock, so an editor edit between CheckValues and `git apply`
-  // surfaces ErrorClass::Bug instead of PreconditionChanged.
+  // P22 (F5-1 fixed in discard.rs:356): DiscardPatch is now also included in
+  // `collisionNeverClassedBug` above; kept as an alias for compatibility.
   val strict_discardCollisionNeverClassedBug =
     core.ended.indices().forall(i =>
       core.ended[i].op.kind == DiscardPatch implies

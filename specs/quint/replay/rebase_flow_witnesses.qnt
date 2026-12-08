@@ -1,11 +1,11 @@
-// F6 replay witnesses for Model 4 (specs/quint/explore/rebase_flow.qnt).
+// F6 replay witnesses for Model 4 (specs/quint/rebase_flow.qnt).
 //
 // Layout and use: specs/quint/replay/README.md and the header of
 // refresh_vs_user_witnesses.qnt. `act(name)` is the model's `step` split by
 // action name, with `step`'s guards (`userCount`, queue and outside bounds,
 // `watcherPending`, `fresh` for a refresh); scripts never use `quiescent`.
 module rebase_flow_witnesses {
-  import rebase_flow.* from "../explore/rebase_flow"
+  import rebase_flow.* from "../rebase_flow"
 
   var replayAction: str
   var replayIdx: int

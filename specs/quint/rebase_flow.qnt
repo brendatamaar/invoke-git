@@ -17,8 +17,8 @@
 //     Job::run_one_on (sequencer-only second precondition::check, then run_child);
 //   crates/shell/src/rebase.rs: check, is_sequencer;
 //   crates/shell/src/read.rs: read_markers, rebase_origin.
-// sync: 49f3492 (trace-validated against code; kept in specs/quint/explore/ per Q3: B-R3 law10NoPushWhileRebasing
-//       remains an open check-then-spawn gap for non-IndexLock Push; never weakened)
+// sync: 6f0774d (promoted from explore/rebase_flow.qnt in P22 per DECISIONS.md 2026-12-08:
+//       B-R3 non-IndexLock Push window accepted as trade-off; kept as strict_law10NoPushWhileRebasing)
 //
 // Model 4 (F5, updated from explore/b-phases/rebase_flow.qnt against main e5a0795 / P17).
 //
@@ -855,15 +855,16 @@ module rebase_flow {
   // P17 R22: Continue never runs on a NoCommit pause with staged changes.
   val noContinueOnNoCommitStaged = not(continuedNoCommitWithStaged)
 
-  // Law 10 (B-R3 — open check-then-spawn gap for non-IndexLock Push; NEVER weakened!):
-  val law10NoPushWhileRebasing = not(pushedWhileRebasing)
+  // Law 10 (B-R3 — non-IndexLock Push check-then-spawn trade-off accepted in
+  // DECISIONS.md 2026-12-08; stricter property preserved as strict_* per Q3):
+  val strict_law10NoPushWhileRebasing = not(pushedWhileRebasing)
 
-  // All post-P17 invariants EXCEPT the known open B-R3 window:
+  // All CI invariants (DECISIONS.md 2026-12-08):
   val postP17Invariants = and {
     law11PhaseIsDisk, pausedOnlyIfDiskPaused, runningHasOp, readingHasRead,
     queuedHasRequest, abortNotLost, controlOnSeenStep, law9OnlyTargetMoves,
     noContinueOnNoCommitStaged,
   }
 
-  val allInvariants = postP17Invariants and law10NoPushWhileRebasing
+  val allInvariants = postP17Invariants
 }

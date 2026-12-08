@@ -27,7 +27,7 @@
 #         crates/core/src/ops.rs (WriteRequest::may_kill, GitArgs::may_kill),
 #         crates/core/src/state.rs (Phase::allows_local_writes),
 #         crates/core/src/event.rs (HeadTarget::of)
-# sync: 49f3492
+# sync: 6f0774d
 #
 # Abstractions (each one also named where it is used):
 # - every observed value is a Nat interned by the recorder: equal bytes,

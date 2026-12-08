@@ -5,15 +5,15 @@ Read `specs/BRIEF.md` first. A **model** is a Quint spec of policies and interle
 ## Layout
 
 - **CI models (`specs/quint/*.qnt`):**
-  - `refresh_vs_user.qnt` (Model 1) — refresh vs user writes, `IndexLock` boundary, retry ceiling, stale-lock removal.
+  - `refresh_vs_user.qnt` (Model 1) — refresh vs user writes, `IndexLock` boundary, retry ceiling, stale-lock removal, `DiscardPatch` worktree-edit collision (`P22`).
   - `fetch_vs_local.qnt` (Model 2) — fetch vs local writes, `--force-with-lease` on the last fetched snapshot (Law 10).
-  - `cancel.qnt` (Model 3) — 3-step cancel, `may_kill` (`R10`), lost-race completion (`R11`), undo retention (`R04`).
+  - `cancel.qnt` (Model 3) — 3-step cancel, `may_kill` (`R10`), lost-race completion (`R11`, `F5-3` fixed in `P22`), undo retention (`R04`), hard-kill lock cleanup (`B-C5` fixed in `P22`, pending Windows check).
+  - `rebase_flow.qnt` (Model 4, promoted from `explore/` in `P22` per `docs/DECISIONS.md` 2026-12-08) — interactive rebase, conflict flows, `B-R3` preserved as `strict_law10NoPushWhileRebasing`.
   - `notices_core.qnt` (Model 5 core) — notice & retry queue rules (`R14`, `R23`–`R26`) at the `core::step` boundary.
   - `notices.qnt` (Model 5 full) — core + `crates/app` banner & hover lifecycle (P20 `C1`–`C4`; UI trace validation on Windows).
 - **Trace validation wrappers (`specs/quint/trace/`):** 1:1 TLA+ wrappers (`RefreshTrace`, `FetchTrace`, `CancelTrace`, `RebaseFlowTrace`, `NoticesCoreTrace` `.tla` + `.cfg`) mapping each NDJSON trace label to exactly one model action (`OTHER -> FALSE`). `RefreshTrace.tla` uses a bisimulation-preserving `VIEW TraceView` (dropping ghost/invariant-only fields, derived `vers`/`heads`, `step`-only bounds, and `quiescent`-only `watch`) so multi-hundred-step traces finish in seconds; `CancelTrace.tla` allows a bounded unobserved-git closure (`gitStep`/`gitFails`/`gitDies`) between observed core/shell steps.
 - **Model-to-code replay (`specs/quint/replay/`):** 5 witness modules (`*_witnesses.qnt`, importing the models unchanged with parity-checked `act` tables) and 20 regression ITF traces (`traces/<model>/<case>.itf.json`) extracted by `cargo xtask replay-extract` and replayed on real `core` + `shell` by `cargo test -p harness --test model_replay` on every push.
 - **Exploratory models (`specs/quint/explore/`):**
-  - `explore/rebase_flow.qnt` (Model 4, post-P17) — trace-validated by `cargo xtask trace-check`, kept outside CI `quint run` / `quint verify` because `B-R3` (`law10NoPushWhileRebasing`) remains open (`specs/FINDINGS.md`, `docs/DECISIONS.md` 2026-12-07 Q3).
   - `explore/{a-queue,b-phases,c-notices,f5-trace-spike}/` — frozen historical archives from F1 exploratory formalization and the F5 Bagian 1 spike (not in CI, not maintained).
 
 ## Pinned versions

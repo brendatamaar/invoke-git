@@ -6,7 +6,7 @@
 #
 # covers: see ./REF.bend (every Rust function named there), and
 #         crates/harness/src/record.rs (wire encoder) through ./WIRE.bend
-# sync: 49f3492
+# sync: 6f0774d
 #
 # Checks are judged by separate statements where the reference's own
 # helpers would only restate themselves (refs by position, the undo

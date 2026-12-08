@@ -4,7 +4,7 @@
 #           Layout::push_page, Layout::set_lane, Layout::free_column,
 #           Layout::fresh_color, Layout::edges_in, Layout::edges_out,
 #           Layout::passing, Layout::lane_targets)
-# sync: 49f3492
+# sync: 6f0774d
 #
 # Two parts:
 # - `ref_case`: a reference multi-step lane placement (`Layout::place` applied

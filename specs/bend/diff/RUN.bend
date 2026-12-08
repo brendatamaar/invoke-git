@@ -6,7 +6,7 @@
 # covers: crates/diff/tests/conformance.rs (law_1_*, law_2_*, law_3_*,
 #           law_7_*, law_15_*, echo_round_trips_every_batch)
 #   through ./REF.bend and ./WIRE.bend (imported, never copied)
-# sync: 49f3492
+# sync: 6f0774d
 #
 # Only this file does IO. The verdict functions below glue the proven
 # reference functions together; they decide nothing on their own.

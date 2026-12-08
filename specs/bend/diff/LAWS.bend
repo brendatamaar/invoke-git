@@ -9,7 +9,7 @@
 #         crates/diff/src/patch.rs (build_patch, widen, rewrite table),
 #         crates/diff/tests/conformance.rs (wire encoder)
 #   through ./REF.bend and ./WIRE.bend
-# sync: 49f3492
+# sync: 6f0774d
 #
 # Checkers are judged by separate semantic statements (by line index, not
 # by walking), so a checker that accepted too much would fail its law.
