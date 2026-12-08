@@ -7,7 +7,7 @@ Read `specs/BRIEF.md` first. A **model** is a Quint spec of policies and interle
 - **CI models (`specs/quint/*.qnt`):**
   - `refresh_vs_user.qnt` (Model 1) — refresh vs user writes, `IndexLock` boundary, retry ceiling, stale-lock removal, `DiscardPatch` worktree-edit collision (`P22`).
   - `fetch_vs_local.qnt` (Model 2) — fetch vs local writes, `--force-with-lease` on the last fetched snapshot (Law 10).
-  - `cancel.qnt` (Model 3) — 3-step cancel, `may_kill` (`R10`), lost-race completion (`R11`, `F5-3` fixed in `P22`), undo retention (`R04`), hard-kill lock cleanup (`B-C5` fixed in `P22`, pending Windows check).
+  - `cancel.qnt` (Model 3) — 3-step cancel, `may_kill` (`R10`), lost-race completion (`R11`, `F5-3` fixed in `P22`), undo retention (`R04`), Windows `initWindows` leftover-lock gap (`B-C5`, Law 12 prevents auto-delete; user-confirmed `RemoveStaleLockRequested` recovers).
   - `rebase_flow.qnt` (Model 4, promoted from `explore/` in `P22` per `docs/DECISIONS.md` 2026-12-08) — interactive rebase, conflict flows, `B-R3` preserved as `strict_law10NoPushWhileRebasing`.
   - `notices_core.qnt` (Model 5 core) — notice & retry queue rules (`R14`, `R23`–`R26`) at the `core::step` boundary.
   - `notices.qnt` (Model 5 full) — core + `crates/app` banner & hover lifecycle (P20 `C1`–`C4`; UI trace validation on Windows).
@@ -26,7 +26,7 @@ Read `specs/BRIEF.md` first. A **model** is a Quint spec of policies and interle
 ## Running
 
 ```bash
-# Single manual Linux command: trace validation (all 5 models) + Apalache quint-verify (all 5 CI models)
+# Single manual Linux command: trace validation (all 5 models) + Apalache quint-verify (all 6 CI models)
 cargo xtask quint-check
 
 # Or run each half individually (optional --model <name>):
@@ -45,6 +45,6 @@ cargo xtask replay-fresh --samples 10
 cargo test -p harness --test model_replay
 ```
 
-Calibrated `cargo xtask quint-verify` bounds (`xtask/src/quint.rs`): `refresh_vs_user` 2 steps, `fetch_vs_local` 10 steps, `cancel` 10 steps, `notices_core` 6 steps, `notices` 6 steps.
+Calibrated `cargo xtask quint-verify` bounds (`xtask/src/quint.rs`): `refresh_vs_user` 2 steps, `fetch_vs_local` 10 steps, `cancel` 10 steps, `rebase_flow` 4 steps, `notices_core` 6 steps, `notices` 6 steps.
 
 `quint compile --target tlaplus` and `quint verify` share Apalache's server on port `8822`, so `cargo xtask` acquires an exclusive lock file and runs them sequentially. On non-Linux hosts, `cargo xtask quint-check` prints `SKIPPED` unless `INVOKE_TRACE=required`.

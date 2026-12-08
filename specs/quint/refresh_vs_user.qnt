@@ -25,7 +25,7 @@
 //   crates/shell/src/rebase.rs: check (sequencer arm only), is_sequencer
 //   crates/app/src/session.rs: exec_all (the undo snapshot gates the write;
 //     a failed snapshot skips it and reports OpFinished(PreconditionChanged))
-// sync: 6f0774d
+// sync: 815faa7
 //
 // Model 1 of docs/spec/verification.md: refresh vs user action, written
 // from main e5a0795 (after P15a, P15b, P17, P21) for F5 Bagian 2
@@ -803,6 +803,7 @@ module refresh_vs_user {
         } else if (disk.wt != r.op.seenWt) {
           // P22 (F5-1): `discard.rs:356` re-checks `version_on_disk` on apply failure
           // and reports PreconditionChanged when a concurrent editor edit changed the file.
+          // Folded into `shGitRun` because the post-failure re-check is unprobed.
           shellOnly(at(r1, Done(pc)), disk, watch, log, false)
         } else shellOnly(at(r1, Done(Failed(Bug))), disk, watch, log, false)
       } else if (k == DiscardPath) {

@@ -3,7 +3,7 @@
 #
 # covers: crates/diff/tests/conformance.rs (the encoder this decodes),
 #         crates/diff/tests/common/bend.rs (leb128)
-# sync: 6f0774d
+# sync: 815faa7
 #
 # Bytes are Nats (0..255). Every number is unsigned LEB128, low digit first.
 # A frame is the numbers `73 71 67 70` ("IGCF"), version `1`, mode, the case

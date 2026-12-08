@@ -2,7 +2,7 @@
 # name, plus the lemmas they use. Total, proven definitions only.
 #
 # covers: see ./LAWS.bend
-# sync: 6f0774d
+# sync: 815faa7
 import Base
 import ./LAWS.bend as Laws
 import ./REF.bend as R

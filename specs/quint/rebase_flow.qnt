@@ -17,7 +17,7 @@
 //     Job::run_one_on (sequencer-only second precondition::check, then run_child);
 //   crates/shell/src/rebase.rs: check, is_sequencer;
 //   crates/shell/src/read.rs: read_markers, rebase_origin.
-// sync: 6f0774d (promoted from explore/rebase_flow.qnt in P22 per DECISIONS.md 2026-12-08:
+// sync: 815faa7 (promoted from explore/rebase_flow.qnt in P22 per DECISIONS.md 2026-12-08:
 //       B-R3 non-IndexLock Push window accepted as trade-off; kept as strict_law10NoPushWhileRebasing)
 //
 // Model 4 (F5, updated from explore/b-phases/rebase_flow.qnt against main e5a0795 / P17).
