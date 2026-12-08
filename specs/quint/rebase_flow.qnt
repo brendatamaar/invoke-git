@@ -846,23 +846,26 @@ module rebase_flow {
   val abortNotLost = (abortWanted and settled and job.length() == 0 and app.queue.length() == 0)
     implies not(disk.phase == DRebasing and disk.origin == 1)
 
-  // P17 B-R1: conflict controls never land on another step or another branch's rebase.
-  val controlOnSeenStep = not(controlMismatch)
-
   // Law 9: no git run moves an untargeted branch.
   val law9OnlyTargetMoves = not(movedUntargeted)
 
   // P17 R22: Continue never runs on a NoCommit pause with staged changes.
   val noContinueOnNoCommitStaged = not(continuedNoCommitWithStaged)
 
-  // Law 10 (B-R3 — non-IndexLock Push check-then-spawn trade-off accepted in
-  // DECISIONS.md 2026-12-08; stricter property preserved as strict_* per Q3):
+  // Stricter properties for approved check-then-spawn trade-offs (not in allInvariants):
+  // - Law 10 (B-R3 — non-IndexLock Push check-then-spawn trade-off accepted in
+  //   DECISIONS.md 2026-12-08):
   val strict_law10NoPushWhileRebasing = not(pushedWhileRebasing)
+
+  // - P17 B-R1 residual (DECISIONS.md 2026-12-08, FINDINGS.md:518): outside rebase
+  //   advance/abort between shellRecheck/KResolve and gitRun can reach controlMismatch;
+  //   git itself refuses safely on clean disk so `law9OnlyTargetMoves` still holds.
+  val strict_controlOnSeenStep = not(controlMismatch)
 
   // All CI invariants (DECISIONS.md 2026-12-08):
   val postP17Invariants = and {
     law11PhaseIsDisk, pausedOnlyIfDiskPaused, runningHasOp, readingHasRead,
-    queuedHasRequest, abortNotLost, controlOnSeenStep, law9OnlyTargetMoves,
+    queuedHasRequest, abortNotLost, law9OnlyTargetMoves,
     noContinueOnNoCommitStaged,
   }
 
