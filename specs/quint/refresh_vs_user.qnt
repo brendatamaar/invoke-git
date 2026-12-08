@@ -750,7 +750,11 @@ module refresh_vs_user {
       else disk.lock == Ours and disk.idx.ver == r.curVer
     nondet applies = (if (fits) Set(true) else Bool).oneOf()
     if (applies) shellOnly(at(r, GitRun), disk, watch, log, true)
-    else if (r.op.kind == DiscardPatch) shellOnly(at(r, Done(Failed(Bug))), disk, watch, log, false)
+    else if (r.op.kind == DiscardPatch)
+      // P22 (F5-1): `discard.rs:356` re-checks `version_on_disk` on both `--check`
+      // and apply failure; folded here because the post-failure re-check is unprobed.
+      if (disk.wt != r.op.seenWt) shellOnly(at(r, Done(pc)), disk, watch, log, false)
+      else shellOnly(at(r, Done(Failed(Bug))), disk, watch, log, false)
     else shellOnly(at(r, Verify(true)), disk, watch, log, false),
   }
 
