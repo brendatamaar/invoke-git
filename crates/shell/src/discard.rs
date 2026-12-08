@@ -349,7 +349,20 @@ impl DiscardRunner {
                 }
             };
             if !done.success {
-                // The file's bytes matched, so a patch that does not apply
+                // F5-1: DiscardPatch holds no worktree lock, so an editor may
+                // modify the target file between `CheckValues` and `git apply`.
+                // Re-check the worktree file so a concurrent edit reports
+                // `PreconditionChanged` rather than `ErrorClass::Bug`.
+                if let Ok(now) = version_on_disk(&full, path, hash)
+                    && now != before
+                {
+                    return stale(format!(
+                        "{} changed while discarding: expected {expect_file:?}, found {:?}",
+                        path.0,
+                        now.as_ref().map(|file| &file.blob)
+                    ));
+                }
+                // The file's bytes still match, so a patch that does not apply
                 // is one we built wrong (or that git refuses, such as a
                 // binary file); nothing was changed.
                 return failed(ErrorClass::Bug, done.output);

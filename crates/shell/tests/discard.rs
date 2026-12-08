@@ -1906,3 +1906,49 @@ fn p19_e5_discarding_eof_removal_with_unselected_additions_leaves_worktree_uncha
     );
     assert_eq!(repo.worktree_bytes("f.txt").unwrap(), b"a\nc\nb\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn f5_1_concurrent_worktree_edit_during_patch_discard_is_precondition_changed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = TempRepo::new();
+    repo.write("a.txt", "line1\nline2\n");
+    repo.commit_all("base");
+    repo.write("a.txt", "line1\nedited\n");
+
+    // A git wrapper that simulates an editor saving `a.txt` right after
+    // `CheckValues` passed and right before `git apply --check` runs.
+    let wrapper = repo.root.join("git-race.sh");
+    let target = repo.paths.workdir.join("a.txt");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--check\" ]; then\n    printf 'completely\\ndifferent\\n' > '{}'\n  fi\ndone\nexec git \"$@\"\n",
+            target.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let git = Git::detect(&wrapper).unwrap();
+    let mut driver = Driver::open(&repo);
+    driver.discard = DiscardRunner::new(git, repo.paths.clone()).with_env(repo.env.clone());
+
+    assert!(driver.request("a.txt", &Choice::Hunk(0)).is_some());
+    let outcome = driver.last_outcome();
+    assert!(
+        matches!(
+            outcome,
+            Some(OpOutcome::Failed(Failure {
+                class: ErrorClass::PreconditionChanged,
+                ..
+            }))
+        ),
+        "expected PreconditionChanged on concurrent worktree edit, got {outcome:?}"
+    );
+    assert_eq!(
+        repo.worktree_bytes("a.txt").unwrap(),
+        b"completely\ndifferent\n"
+    );
+}
