@@ -65,6 +65,7 @@ mod status;
 pub mod store;
 mod tree;
 pub mod undo;
+pub mod update;
 pub mod watch;
 
 pub use blame::{BlameLine, BlameReader, FileCommit, ReadError};

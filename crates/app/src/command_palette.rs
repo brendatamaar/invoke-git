@@ -41,6 +41,8 @@ pub enum PaletteAction {
     Undo,
     ResetLayout,
     ToggleTheme,
+    About,
+    CheckForUpdates,
 }
 
 /// One searchable command entry shown in [`CommandPalette`].

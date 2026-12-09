@@ -21,8 +21,10 @@ use ui::{
     set_theme, time,
 };
 
+use crate::about_view;
 use crate::clone_view::{CloneView, CloneViewEvent};
 use crate::command_palette::{CommandPalette, PaletteAction, PaletteEvent, PaletteItem};
+use crate::diagnostics::{self, DiagInfo};
 use crate::paths;
 use crate::persist::{self, RecentEntry, Saved};
 use crate::repo_view::{RepoView, RepoViewEvent};
@@ -71,6 +73,13 @@ fn repo_probe_key(path: &Path) -> String {
     paths::comparable(path, cfg!(any(windows, target_os = "macos")))
 }
 
+/// The non-blocking strip under the tab bar about updates.
+enum UpdateStrip {
+    Available(shell::update::Release),
+    /// Result of a manual check that found nothing newer (or failed).
+    Note(String),
+}
+
 /// What the welcome screen says about the last attempt.
 enum Notice {
     /// The folder is not inside a repository: offer `git init` there.
@@ -92,6 +101,8 @@ pub struct Workspace {
     cloning: Option<(Entity<CloneView>, Subscription)>,
     palette: Entity<CommandPalette>,
     pending_search: bool,
+    update_strip: Option<UpdateStrip>,
+    about_open: bool,
     pub focus: FocusHandle,
     title: String,
     _palette_sub: Subscription,
@@ -138,6 +149,8 @@ impl Workspace {
             cloning: None,
             palette,
             pending_search: false,
+            update_strip: None,
+            about_open: false,
             focus: cx.focus_handle(),
             title: String::new(),
             _palette_sub: palette_sub,
@@ -145,6 +158,7 @@ impl Workspace {
         };
         workspace.probe_recent(cx);
         workspace.restore(restore, open, cx);
+        workspace.check_for_updates(false, cx);
         workspace
     }
 
@@ -186,6 +200,105 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// One background GET of the releases list. `manual` also reports "up to
+    /// date" or a failure and ignores an earlier dismissal; the startup check
+    /// stays silent on both.
+    fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async { shell::update::check(diagnostics::APP_VERSION) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let dismissed = persist::data_dir()
+                    .and_then(|dir| shell::update::read_dismissed(&dir))
+                    .filter(|_| !manual);
+                match &result {
+                    Ok(status) => match shell::update::visible(status, dismissed.as_deref()) {
+                        Some(release) => this.update_strip = Some(UpdateStrip::Available(release)),
+                        None if manual => {
+                            this.update_strip =
+                                Some(UpdateStrip::Note("Invoke Git is up to date.".into()));
+                        }
+                        None => {}
+                    },
+                    Err(_) if manual => {
+                        this.update_strip = Some(UpdateStrip::Note(
+                            "Could not check for updates right now.".into(),
+                        ));
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn dismiss_update(&mut self, cx: &mut Context<Self>) {
+        if let (Some(UpdateStrip::Available(release)), Some(dir)) =
+            (&self.update_strip, persist::data_dir())
+        {
+            shell::update::write_dismissed(&dir, &release.tag);
+        }
+        self.update_strip = None;
+        cx.notify();
+    }
+
+    fn render_update_strip(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let strip = self.update_strip.as_ref()?;
+        let banner = match strip {
+            UpdateStrip::Available(release) => {
+                let url = release.url.clone();
+                Banner::new(
+                    BannerKind::Info,
+                    format!("Invoke Git {} is available.", release.tag),
+                )
+                .action(
+                    Button::new("update-download", "Download")
+                        .primary()
+                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                )
+                .action(
+                    Button::new("update-dismiss", "Dismiss")
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_update(cx))),
+                )
+            }
+            UpdateStrip::Note(text) => Banner::new(BannerKind::Info, text.clone()).action(
+                Button::new("update-note-close", "Dismiss")
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.dismiss_update(cx))),
+            ),
+        };
+        Some(banner.into_any_element())
+    }
+
+    fn diag_info(&self) -> DiagInfo {
+        DiagInfo::collect(self.git.as_ref().ok())
+    }
+
+    pub(crate) fn close_about(&mut self, cx: &mut Context<Self>) {
+        self.about_open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let text = diagnostics::summary(&self.diag_info());
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+    }
+
+    pub(crate) fn open_logs_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(dir) = diagnostics::logs_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            cx.reveal_path(&dir);
+        }
+    }
+
+    pub(crate) fn report_bug(&mut self, cx: &mut Context<Self>) {
+        cx.open_url(diagnostics::ISSUES_URL);
     }
 
     fn retry_setup(&mut self, cx: &mut Context<Self>) {
@@ -862,6 +975,20 @@ impl Workspace {
                 },
                 action: PaletteAction::ToggleTheme,
             },
+            PaletteItem {
+                title: "About & Diagnostics".into(),
+                subtitle: Some("Help".into()),
+                shortcut: None,
+                icon: IconName::FileText,
+                action: PaletteAction::About,
+            },
+            PaletteItem {
+                title: "Check for Updates".into(),
+                subtitle: Some("Help".into()),
+                shortcut: None,
+                icon: IconName::Refresh,
+                action: PaletteAction::CheckForUpdates,
+            },
         ]);
         for entry in &self.recent {
             items.push(PaletteItem {
@@ -982,6 +1109,11 @@ impl Workspace {
                     repo.update(cx, |view, cx| view.reset_layout(cx));
                 }
             }
+            PaletteAction::About => {
+                self.about_open = true;
+                cx.notify();
+            }
+            PaletteAction::CheckForUpdates => self.check_for_updates(true, cx),
             PaletteAction::ToggleTheme => {
                 let next = match cx.ui_theme().theme() {
                     Theme::Dark => Theme::Light,
@@ -1080,15 +1212,21 @@ impl Render for Workspace {
             .text_color(hsla(p.ink))
             .text_style(&TEXT_BODY, cx);
 
+        let about = self
+            .about_open
+            .then(|| about_view::render(&self.diag_info(), cx));
         if let Err(error) = &self.git {
-            return root.child(self.render_setup(error, cx));
+            return root.child(self.render_setup(error, cx)).children(about);
         }
         let content = match self.tabs.active() {
             Active::Welcome => self.render_welcome(cx),
             Active::Repo(index) => self.tabs.items()[index].clone().into_any_element(),
         };
+        let strip = self.render_update_strip(cx);
         root.child(self.render_tab_bar(cx))
+            .children(strip)
             .child(div().flex().flex_1().min_h(px(0.)).child(content))
             .child(self.palette.clone())
+            .children(about)
     }
 }
