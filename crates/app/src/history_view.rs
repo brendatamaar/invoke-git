@@ -14,7 +14,7 @@ use gpui::{
     ParentElement, Pixels, Point, Render, Styled, Subscription, Task, Window, anchored, deferred,
     div, px,
 };
-use invoke_core::{BranchName, Event, Head, Oid, RefName, RefsSnapshot, Snapshot};
+use invoke_core::{BranchName, Event, Head, Oid, RefName, RefsSnapshot, ResetMode, Snapshot};
 use shell::history::{CommitId, CommitMeta, HistoryEvent, HistoryScope, read_meta, walk_scoped};
 use tokens::{RADIUS_SM, ROW_DIFF, SPACE_1, SPACE_2, SPACE_3, TEXT_CODE_SMALL, TEXT_SMALL};
 use ui::convert::hsla;
@@ -34,12 +34,17 @@ use crate::commit_pane::{
     replay_menu_items,
 };
 use crate::commit_search::{CommitSearch, CommitSelected};
+use crate::file_actions::commit_web_url;
 use crate::session::RepoSession;
 
 pub enum HistoryUiEvent {
     Changes,
     Recovery,
     LayoutChanged,
+    /// "Create Branch Here": the branch form, starting at this commit.
+    CreateBranchAt(Oid),
+    /// "Create Tag Here": the tag form, tagging this commit.
+    CreateTagAt(Oid),
 }
 
 /// The width of the commit detail beside the graph.
@@ -56,6 +61,8 @@ pub struct HistoryPane {
     started: bool,
     last_refs: Option<(Head, RefsSnapshot)>,
     row_menu: Option<(Oid, Point<Pixels>)>,
+    /// The remote URL read when the row menu opened, for "Open on forge".
+    row_remote: Option<String>,
     detail_w: f32,
     scope: HistoryScope,
     more_menu_open: bool,
@@ -133,6 +140,9 @@ impl HistoryPane {
                     cx.notify();
                 }
                 GraphEvent::RowMenu { row, position } => {
+                    let session = this.session.read(cx);
+                    this.row_remote =
+                        shell::file_ops::remote_url(&session.git, &session.discovered.paths);
                     this.row_menu = graph
                         .read(cx)
                         .id_at(*row)
@@ -154,6 +164,7 @@ impl HistoryPane {
             started: false,
             last_refs: None,
             row_menu: None,
+            row_remote: None,
             detail_w: DETAIL_W,
             scope: HistoryScope::AllRefs,
             more_menu_open: false,
@@ -436,6 +447,98 @@ impl Render for HistoryPane {
                             })
                             .ok();
                     });
+                let short_copy = short.clone();
+                let (short_pane, message_pane, forge_pane) =
+                    (copy_pane.clone(), copy_pane.clone(), copy_pane.clone());
+                let forge_url = self
+                    .row_remote
+                    .as_deref()
+                    .and_then(|remote| commit_web_url(remote, &full_hash));
+                let message_text = {
+                    let paths = self.session.read(cx).discovered.paths.clone();
+                    let hash = full_hash.clone();
+                    move || {
+                        let id = CommitId::from_hex(hash.as_bytes()).ok()?;
+                        shell::commit_detail::read_commit(&paths, &id)
+                            .ok()
+                            .map(|detail| detail.message.trim_end().to_owned())
+                    }
+                };
+                let clean = matches!(
+                    &self.session.read(cx).state.snapshot,
+                    Snapshot::Read { disk, .. } if disk.phase == invoke_core::Phase::Clean
+                        && !matches!(disk.head, Head::Unborn(_))
+                );
+                let reset_items: Vec<MenuItem> = [
+                    (
+                        "row-menu-reset-soft",
+                        "Soft",
+                        "Move the branch; keep index and files",
+                        ResetMode::Soft,
+                    ),
+                    (
+                        "row-menu-reset-mixed",
+                        "Mixed",
+                        "Move the branch; reset the index, keep files",
+                        ResetMode::Mixed,
+                    ),
+                ]
+                .into_iter()
+                .map(|(id, label, description, mode)| {
+                    let (target, pane) = (oid.clone(), copy_pane.clone());
+                    MenuItem::new(id, IconName::Undo, label)
+                        .description(description)
+                        .disabled(!clean)
+                        .on_click(move |_, _, cx| {
+                            pane.update(cx, |pane, cx| {
+                                pane.row_menu = None;
+                                let event = Event::ResetRequested {
+                                    target: target.clone(),
+                                    mode,
+                                };
+                                pane.session
+                                    .update(cx, |session, cx| session.deliver(event, cx));
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                })
+                .chain(
+                    [MenuItem::new("row-menu-reset-hard", IconName::Undo, "Hard")
+                        .description("Not available: it cannot be undone")
+                        .disabled(true)],
+                )
+                .collect();
+                let here_items: Vec<MenuItem> = {
+                    let (branch_oid, branch_pane) = (oid.clone(), copy_pane.clone());
+                    let (tag_oid, tag_pane) = (oid.clone(), copy_pane.clone());
+                    vec![
+                        MenuItem::new(
+                            "row-menu-branch-here",
+                            IconName::Branch,
+                            "Create branch here…",
+                        )
+                        .on_click(move |_, _, cx| {
+                            branch_pane
+                                .update(cx, |pane, cx| {
+                                    pane.row_menu = None;
+                                    cx.emit(HistoryUiEvent::CreateBranchAt(branch_oid.clone()));
+                                    cx.notify();
+                                })
+                                .ok();
+                        }),
+                        MenuItem::new("row-menu-tag-here", IconName::Tag, "Create tag here…")
+                            .on_click(move |_, _, cx| {
+                                tag_pane
+                                    .update(cx, |pane, cx| {
+                                        pane.row_menu = None;
+                                        cx.emit(HistoryUiEvent::CreateTagAt(tag_oid.clone()));
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            }),
+                    ]
+                };
                 let items = replay_menu_items(oid, self.session.read(cx), move |event, cx| {
                     pane.update(cx, |pane, cx| {
                         pane.row_menu = None;
@@ -456,6 +559,71 @@ impl Render for HistoryPane {
                             .children(items)
                             .child(rebase)
                             .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
+                            .child(menu_label("RESET CURRENT BRANCH TO HERE", cx))
+                            .children(reset_items)
+                            .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
+                            .children(here_items)
+                            .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
+                            .child(
+                                MenuItem::new(
+                                    "row-menu-copy-short",
+                                    IconName::Copy,
+                                    "Copy short hash",
+                                )
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        short_copy.clone(),
+                                    ));
+                                    short_pane
+                                        .update(cx, |pane, cx| {
+                                            pane.row_menu = None;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                }),
+                            )
+                            .child(
+                                MenuItem::new(
+                                    "row-menu-copy-message",
+                                    IconName::Copy,
+                                    "Copy commit message",
+                                )
+                                .on_click(move |_, _, cx| {
+                                    if let Some(text) = message_text() {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    }
+                                    message_pane
+                                        .update(cx, |pane, cx| {
+                                            pane.row_menu = None;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                }),
+                            )
+                            .child(
+                                MenuItem::new(
+                                    "row-menu-open-forge",
+                                    IconName::Cloud,
+                                    "Open commit on forge",
+                                )
+                                .description(if forge_url.is_some() {
+                                    "GitHub or GitLab in your browser"
+                                } else {
+                                    "No GitHub or GitLab remote"
+                                })
+                                .disabled(forge_url.is_none())
+                                .on_click(move |_, _, cx| {
+                                    if let Some(url) = &forge_url {
+                                        cx.open_url(url);
+                                    }
+                                    forge_pane
+                                        .update(cx, |pane, cx| {
+                                            pane.row_menu = None;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                }),
+                            )
                             .child(
                                 MenuItem::new(
                                     "row-menu-copy-hash",

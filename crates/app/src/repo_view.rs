@@ -6,11 +6,12 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     AppContext, Context, ElementId, Entity, EventEmitter, FontWeight, InteractiveElement,
     IntoElement, MouseButton, NavigationDirection, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 use invoke_core::{
     BranchName, Event, FileChange, Notice, OpId, Phase, ReadId, RebasePause, RebaseState, RepoPath,
@@ -25,7 +26,7 @@ use ui::{
     Banner, BannerKind, Button, DiffContent, DiffEvent, DiffView, EditorEvent, Icon, IconName,
     Pill, ResizeEdge, ResizeHandle, Section, Segmented, StatusTree, StatusViewMode, Summary,
     TextEditor, TextStyleExt, ThemeExt, TreeAction, TreeRow, compact_tree_rows, diff_view,
-    file_rows, focus,
+    file_rows, focus, menu_label, menu_surface,
 };
 
 use crate::branch_panel::{BranchPanel, BranchPanelEvent};
@@ -36,6 +37,7 @@ use crate::conflict_view::ConflictPane;
 use crate::diff_load::{self, Loaded};
 use crate::discard::{self, Confirm, What};
 use crate::file_insights::{FileInsights, FileInsightsEvent, FileMode, FileVersion};
+use crate::file_menu::{Close, FileTarget, Report, file_menu_items};
 use crate::history_view::{HistoryPane, HistoryUiEvent};
 use crate::linger::Linger;
 use crate::nav_history::{NavHistory, NavTarget};
@@ -48,6 +50,7 @@ use crate::session::RepoSession;
 use crate::staging::{self, Part};
 use crate::sync;
 use crate::sync_view::{SyncButtons, SyncEvent, SyncStrip};
+use shell::file_ops::PatchSource;
 
 /// Resizable sidebar bounds from `docs/design/tokens.json` (`200..=360px`).
 const SIDEBAR_MIN: f32 = SIDEBAR - SPACE_8 - SPACE_2;
@@ -188,6 +191,8 @@ pub struct RepoView {
     bulk: Bulk,
     /// Something the app itself has to say (a file that cannot be staged).
     local_notice: Option<String>,
+    /// The file context menu on screen: its file and where it opened.
+    file_menu: Option<(Section, String, gpui::Point<gpui::Pixels>)>,
     /// The read the list was last reconciled with.
     last_read: Option<ReadId>,
     /// Numbers each diff request; an answer for an older one is dropped.
@@ -702,6 +707,20 @@ impl RepoView {
                 HistoryUiEvent::Changes => this.open_working_tree(cx),
                 HistoryUiEvent::Recovery => this.open_reflog(cx),
                 HistoryUiEvent::LayoutChanged => this.save_ui(cx),
+                HistoryUiEvent::CreateBranchAt(oid) => {
+                    this.sidebar_collapsed = false;
+                    this.branches.update(cx, |branches, cx| {
+                        branches.open_create_branch_at(oid.clone(), cx)
+                    });
+                    cx.notify();
+                }
+                HistoryUiEvent::CreateTagAt(oid) => {
+                    this.sidebar_collapsed = false;
+                    this.branches.update(cx, |branches, cx| {
+                        branches.open_create_tag_at(oid.clone(), cx)
+                    });
+                    cx.notify();
+                }
             },
         )
         .detach();
@@ -763,6 +782,7 @@ impl RepoView {
             confirm: discard::Confirmation::default(),
             bulk: Bulk::Idle,
             local_notice: None,
+            file_menu: None,
             last_read: None,
             request: 0,
             sidebar_w: saved_ui.as_ref().map_or(SIDEBAR, |state| {
@@ -1345,6 +1365,14 @@ impl RepoView {
                     .collect(),
                 cx,
             ),
+            TreeAction::FileMenu {
+                section,
+                path,
+                position,
+            } => {
+                self.file_menu = Some((section, path, position));
+                cx.notify();
+            }
             TreeAction::DiscardAll => {
                 self.prepare_discard(files_of(&status, Section::Unstaged, None), cx);
             }
@@ -1356,6 +1384,61 @@ impl RepoView {
                 cx,
             ),
         }
+    }
+
+    /// The right-click menu of a file in the Changes list.
+    fn render_file_menu(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (section, path, position) = self.file_menu.clone()?;
+        let status = self.status(cx)?;
+        let untracked = section == Section::Unstaged
+            && status
+                .entries
+                .iter()
+                .any(|e| e.path.0 == path && e.unstaged == Some(FileChange::Untracked));
+        let source = match (untracked, section) {
+            (true, _) => PatchSource::Untracked,
+            (false, Section::Staged) => PatchSource::Staged,
+            (false, Section::Unstaged) => PatchSource::Unstaged,
+        };
+        let session = self.session.read(cx);
+        let (paths, git) = (session.discovered.paths.clone(), session.git.clone());
+        let editor = crate::settings::load().external_editor;
+        let target = FileTarget {
+            path: path.clone(),
+            untracked,
+            source,
+        };
+        let (reporter, closer, outside) = (cx.entity(), cx.entity(), cx.entity());
+        let report: Report = Rc::new(move |error, cx| {
+            reporter.update(cx, |view, cx| {
+                view.local_notice = Some(error);
+                cx.notify();
+            })
+        });
+        let close: Close = Rc::new(move |cx| {
+            closer.update(cx, |view, cx| {
+                view.file_menu = None;
+                cx.notify();
+            })
+        });
+        let items = file_menu_items(&target, &paths, &git, &editor, report, close);
+        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+        Some(
+            deferred(
+                anchored().position(position).snap_to_window().child(
+                    menu_surface("file-context-menu", SIDEBAR, cx)
+                        .on_mouse_down_out(move |_, _, cx| {
+                            outside.update(cx, |view, cx| {
+                                view.file_menu = None;
+                                cx.notify();
+                            })
+                        })
+                        .child(menu_label(name, cx))
+                        .children(items),
+                ),
+            )
+            .into_any_element(),
+        )
     }
 
     fn enqueue(&mut self, files: Vec<(Section, RepoPath)>, cx: &mut Context<Self>) {
@@ -1494,6 +1577,11 @@ impl RepoView {
 
 impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let file_menu = if self.page == Page::Changes {
+            self.render_file_menu(cx)
+        } else {
+            None
+        };
         let p = cx.palette();
         let ring = focus::ring_color(cx);
         let commit_ready = self.page == Page::Changes && self.commit.read(cx).is_ready(cx);
@@ -2098,6 +2186,7 @@ impl Render for RepoView {
                                 div().flex().flex_1().min_h(px(0.)).child(self.diff.clone()),
                             ),
                         )
+                        .children(file_menu)
                 }
             }
             .min_w(px(0.));

@@ -49,6 +49,8 @@ impl Gate {
 
 pub struct RepoSession {
     pub discovered: Discovered,
+    /// The git the session runs, for the context menus' small reads.
+    pub git: Git,
     pub state: RepoState,
     pub blame: shell::blame::BlameReader,
     /// B7: guarded sidebar / repo-menu operations outside the op machine.
@@ -87,6 +89,7 @@ impl RepoSession {
         };
         let session = Self {
             discovered,
+            git: git.clone(),
             state,
             blame: shell::blame::BlameReader::new(git.clone(), paths.clone()),
             quick: shell::quick::QuickOps::new(git.clone(), paths.clone()),
