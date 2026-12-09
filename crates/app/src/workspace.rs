@@ -192,7 +192,9 @@ impl Workspace {
         workspace.probe_recent(cx);
         workspace.start_auto_fetch(cx);
         workspace.restore(restore, open, cx);
-        workspace.check_for_updates(false, cx);
+        if settings_view::current(cx).check_updates_on_startup {
+            workspace.check_for_updates(false, cx);
+        }
         workspace
     }
 

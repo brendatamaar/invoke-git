@@ -22,10 +22,10 @@ Semua fase di bawah wajib mengikuti `AGENTS.md`:
 
 | ID | Nama | Item User | Status | Depends on | Parallel-safe with |
 |----|------|-----------|--------|------------|--------------------|
-| B1 | Window Fullscreen, Crash Log, Diagnostics & Update Alert | #2, #3, #4 | todo | - | B2, B3, B4, B5, B6, B7 |
-| B2 | Settings Panel & Persisted Preferences | #1 | todo | - | B1, B3, B4, B5, B6, B7 |
-| B3 | Global Back/Forward Navigation & Shortcuts Cheat Sheet | #5, #6 | todo | - | B1, B2, B4, B5, B6, B7 |
-| B4 | Git Activity / Output Log Drawer (Read-Only) | #13 | todo | - | B1, B2, B3, B5, B6, B7 |
+| B1 | Window Fullscreen, Crash Log, Diagnostics & Update Alert | #2, #3, #4 | done | - | B2, B3, B4, B5, B6, B7 |
+| B2 | Settings Panel & Persisted Preferences | #1 | done | - | B1, B3, B4, B5, B6, B7 |
+| B3 | Global Back/Forward Navigation & Shortcuts Cheat Sheet | #5, #6 | done | - | B1, B2, B4, B5, B6, B7 |
+| B4 | Git Activity / Output Log Drawer (Read-Only) | #13 | done | - | B1, B2, B3, B5, B6, B7 |
 | B5 | Workspace Ergonomics: Drag-and-Drop, Tab Menu, Zoom & File Filter | #7, #12 | todo | B2 (zoom/pref) | B1, B3, B4, B6, B7 |
 | B6 | Context Menu File & Commit Graph (History) | #8, #9 | todo | B2 (external editor) | B1, B3, B4, B5, B7 |
 | B7 | Sidebar Upgrades & Repository Settings / Quick Menu | #10, #11 | todo | B2 (external editor) | B1, B3, B4, B5, B6 |
