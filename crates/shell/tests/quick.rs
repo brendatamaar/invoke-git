@@ -298,3 +298,126 @@ fn stash_preview_lists_files_and_diff_including_untracked() {
     let wrong = Oid::from_hex(&"2".repeat(40)).unwrap();
     assert!(ops.stash_preview(0, &wrong).is_err());
 }
+
+fn head_of(t: &Temp) -> invoke_core::Head {
+    shell::precondition::current(&t.paths).unwrap().head
+}
+
+#[test]
+fn reset_hard_is_guarded_and_discards_the_worktree() {
+    let t = Temp::new("hard");
+    t.commit("a.txt", "one\n");
+    let first = t.oid("HEAD");
+    t.commit("a.txt", "two\n");
+    let ops = t.ops();
+    fs::write(t.paths.workdir.join("a.txt"), "dirty\n").unwrap();
+
+    // A stale HEAD is refused and nothing moves.
+    let stale = invoke_core::Head::Detached(first.clone());
+    assert!(ops.reset_hard(&stale, &first).is_err());
+    assert_eq!(
+        fs::read_to_string(t.paths.workdir.join("a.txt")).unwrap(),
+        "dirty\n"
+    );
+
+    // index.lock is refused.
+    let lock = t.paths.git_dir.join("index.lock");
+    fs::write(&lock, "").unwrap();
+    assert!(ops.reset_hard(&head_of(&t), &first).is_err());
+    fs::remove_file(&lock).unwrap();
+
+    // A non-commit is refused.
+    let junk = Oid::from_hex(&"3".repeat(40)).unwrap();
+    assert!(ops.reset_hard(&head_of(&t), &junk).is_err());
+
+    ops.reset_hard(&head_of(&t), &first).unwrap();
+    assert_eq!(t.oid("HEAD"), first);
+    assert_eq!(
+        fs::read_to_string(t.paths.workdir.join("a.txt")).unwrap(),
+        "one\n"
+    );
+    assert!(t.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn checkout_detached_is_guarded() {
+    let t = Temp::new("detach");
+    t.commit("a.txt", "one\n");
+    let first = t.oid("HEAD");
+    t.commit("a.txt", "two\n");
+    let ops = t.ops();
+
+    let stale = invoke_core::Head::Detached(first.clone());
+    assert!(ops.checkout_detached(&stale, &first).is_err());
+
+    // A paused operation is refused.
+    fs::write(t.paths.git_dir.join("MERGE_HEAD"), format!("{first}\n")).unwrap();
+    assert!(ops.checkout_detached(&head_of(&t), &first).is_err());
+    fs::remove_file(t.paths.git_dir.join("MERGE_HEAD")).unwrap();
+
+    ops.checkout_detached(&head_of(&t), &first).unwrap();
+    assert_eq!(t.oid("HEAD"), first);
+    assert!(matches!(head_of(&t), invoke_core::Head::Detached(_)));
+}
+
+#[test]
+fn apply_patch_checks_the_index_and_the_patch() {
+    let t = Temp::new("apply");
+    t.commit("a.txt", "one\n");
+    fs::write(t.paths.workdir.join("a.txt"), "two\n").unwrap();
+    let patch = t.git(&["diff"]) + "\n";
+    t.git(&["checkout", "--", "a.txt"]);
+    let file = t.root.join("change.patch");
+    fs::write(&file, &patch).unwrap();
+    let ops = t.ops();
+    let index = shell::precondition::current(&t.paths).unwrap().index;
+
+    // A changed index is refused.
+    t.commit("b.txt", "x\n");
+    assert!(ops.apply_patch(&index, &file).is_err());
+    let index = shell::precondition::current(&t.paths).unwrap().index;
+
+    // index.lock is refused.
+    let lock = t.paths.git_dir.join("index.lock");
+    fs::write(&lock, "").unwrap();
+    assert!(ops.apply_patch(&index, &file).is_err());
+    fs::remove_file(&lock).unwrap();
+
+    // A patch that does not fit changes nothing.
+    let bad = t.root.join("bad.patch");
+    fs::write(&bad, patch.replace("-one", "-zzz")).unwrap();
+    assert!(ops.apply_patch(&index, &bad).is_err());
+    assert_eq!(
+        fs::read_to_string(t.paths.workdir.join("a.txt")).unwrap(),
+        "one\n"
+    );
+
+    ops.apply_patch(&index, &file).unwrap();
+    assert_eq!(
+        fs::read_to_string(t.paths.workdir.join("a.txt")).unwrap(),
+        "two\n"
+    );
+}
+
+#[test]
+fn compare_with_head_lists_files_and_diff() {
+    let t = Temp::new("compare");
+    t.commit("a.txt", "one\n");
+    let first = t.oid("HEAD");
+    t.commit("a.txt", "two\n");
+    t.commit("b.txt", "new\n");
+    fs::write(t.paths.workdir.join("a.txt"), "dirty\n").unwrap();
+    let preview = t.ops().compare_with_head(&first).unwrap();
+    let paths: Vec<&str> = preview.files.iter().map(|(_, p)| p.as_str()).collect();
+    assert_eq!(paths, ["a.txt", "b.txt"]);
+    assert!(preview.diff.contains("+two") && preview.diff.contains("+new"));
+    assert!(
+        !preview.diff.contains("dirty"),
+        "compares commits, not the worktree"
+    );
+    assert!(
+        t.ops()
+            .compare_with_head(&Oid::from_hex(&"4".repeat(40)).unwrap())
+            .is_err()
+    );
+}

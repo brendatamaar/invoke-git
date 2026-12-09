@@ -1386,6 +1386,44 @@ impl RepoView {
         }
     }
 
+    /// "Apply .patch…": asks for a patch file, then applies it to the working
+    /// tree through the guarded `shell::quick` write. Refused when the index
+    /// moved since this view's last read.
+    fn apply_patch_file(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        let Some(disk) = session.state.snapshot.disk() else {
+            return;
+        };
+        let (ops, index) = (session.quick.clone(), disk.index.clone());
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Apply patch".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(patch) = paths.into_iter().next() else {
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { ops.apply_patch(&index, &patch) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.local_notice = Some(match result {
+                    Ok(()) => "Patch applied to the working tree.".to_owned(),
+                    Err(error) => error,
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The right-click menu of a file in the Changes list.
     fn render_file_menu(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (section, path, position) = self.file_menu.clone()?;
@@ -1421,7 +1459,19 @@ impl RepoView {
                 cx.notify();
             })
         });
-        let items = file_menu_items(&target, &paths, &git, &editor, report, close);
+        let mut items = file_menu_items(&target, &paths, &git, &editor, report, close);
+        let (apply, apply_close) = (cx.entity(), cx.entity());
+        items.push(
+            ui::MenuItem::new("file-menu-apply-patch", IconName::FileText, "Apply .patch…")
+                .description("Apply a patch file to the working tree")
+                .on_click(move |_, _, cx| {
+                    apply_close.update(cx, |view, cx| {
+                        view.file_menu = None;
+                        cx.notify();
+                    });
+                    apply.update(cx, |view, cx| view.apply_patch_file(cx));
+                }),
+        );
         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
         Some(
             deferred(

@@ -37,6 +37,10 @@ use crate::commit_search::{CommitSearch, CommitSelected};
 use crate::file_actions::commit_web_url;
 use crate::session::RepoSession;
 
+#[path = "history_ops.rs"]
+mod ops;
+use ops::Modal;
+
 pub enum HistoryUiEvent {
     Changes,
     Recovery,
@@ -66,6 +70,9 @@ pub struct HistoryPane {
     detail_w: f32,
     scope: HistoryScope,
     more_menu_open: bool,
+    /// The dialog over the page: hard-reset confirmation, a write's outcome
+    /// or the comparison with HEAD.
+    modal: Option<Modal>,
     _walk: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -168,6 +175,7 @@ impl HistoryPane {
             detail_w: DETAIL_W,
             scope: HistoryScope::AllRefs,
             more_menu_open: false,
+            modal: None,
             _walk: None,
             _subscriptions: subscriptions,
         }
@@ -423,7 +431,7 @@ impl Drop for HistoryPane {
 }
 
 impl Render for HistoryPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let detail_open = self.detail.read(cx).has_commit();
         let file_open = self.detail.read(cx).has_open_file();
@@ -503,16 +511,50 @@ impl Render for HistoryPane {
                             .ok();
                         })
                 })
-                .chain(
-                    [MenuItem::new("row-menu-reset-hard", IconName::Undo, "Hard")
-                        .description("Not available: it cannot be undone")
-                        .disabled(true)],
-                )
+                .chain({
+                    let (target, pane) = (oid.clone(), copy_pane.clone());
+                    [
+                        MenuItem::new("row-menu-reset-hard", IconName::Undo, "Hard…")
+                            .description("Discards all uncommitted changes; cannot be undone")
+                            .disabled(!clean)
+                            .on_click(move |_, _, cx| {
+                                pane.update(cx, |pane, cx| pane.ask_hard_reset(target.clone(), cx))
+                                    .ok();
+                            }),
+                    ]
+                })
                 .collect();
                 let here_items: Vec<MenuItem> = {
                     let (branch_oid, branch_pane) = (oid.clone(), copy_pane.clone());
                     let (tag_oid, tag_pane) = (oid.clone(), copy_pane.clone());
+                    let (detach_oid, detach_pane) = (oid.clone(), copy_pane.clone());
+                    let (compare_oid, compare_pane) = (oid.clone(), copy_pane.clone());
                     vec![
+                        MenuItem::new(
+                            "row-menu-checkout-detached",
+                            IconName::Branch,
+                            "Checkout commit (detached HEAD)",
+                        )
+                        .description("HEAD points at the commit, not a branch")
+                        .disabled(!clean)
+                        .on_click(move |_, _, cx| {
+                            detach_pane
+                                .update(cx, |pane, cx| {
+                                    pane.checkout_detached(detach_oid.clone(), cx)
+                                })
+                                .ok();
+                        }),
+                        MenuItem::new(
+                            "row-menu-compare-head",
+                            IconName::Lines,
+                            "Compare with HEAD",
+                        )
+                        .description("Files and diff from this commit to HEAD")
+                        .on_click(move |_, _, cx| {
+                            compare_pane
+                                .update(cx, |pane, cx| pane.open_compare(compare_oid.clone(), cx))
+                                .ok();
+                        }),
                         MenuItem::new(
                             "row-menu-branch-here",
                             IconName::Branch,
@@ -840,7 +882,9 @@ impl Render for HistoryPane {
                 );
         }
 
-        root.children(menu).into_any_element()
+        root.children(menu)
+            .children(self.render_modal(window, cx))
+            .into_any_element()
     }
 }
 

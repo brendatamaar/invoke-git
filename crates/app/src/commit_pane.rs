@@ -5,16 +5,20 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use std::rc::Rc;
+
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    Styled, Subscription, Task, Window, div, px,
+    AppContext, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, Render, Styled, Subscription, Task, Window, anchored, deferred,
+    div, px,
 };
 use invoke_core::{Event, FileChange, Head, Oid, RepoPath, Snapshot};
 use shell::InputsError;
 use shell::commit_detail::{Change, CommitDetail as Detail, read_commit, read_commit_sides};
+use shell::file_ops::PatchSource;
 use shell::history::CommitId;
 use tokens::TEXT_BODY;
-use ui::components::{IconName, MenuItem};
+use ui::components::{IconName, MenuItem, menu_label, menu_surface};
 use ui::convert::hsla;
 use ui::diff_rows::Layout as DiffLayout;
 use ui::ref_labels::ref_labels;
@@ -25,6 +29,7 @@ use ui::{
 };
 
 use crate::file_insights::{FileMode, FileVersion};
+use crate::file_menu::{Close, FileTarget, Report, file_menu_items};
 use crate::rebase_view::rebase_target_allowed;
 use crate::session::RepoSession;
 
@@ -125,6 +130,10 @@ pub struct CommitPane {
     actions_menu_open: bool,
     files_collapsed: bool,
     copied_hash: bool,
+    /// The right-click menu of a changed file: its row and where it opened.
+    file_menu: Option<(usize, Point<Pixels>)>,
+    /// What went wrong in a file-menu action.
+    notice: Option<String>,
     _copy_reset: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -195,6 +204,8 @@ impl CommitPane {
             actions_menu_open: false,
             files_collapsed: false,
             copied_hash: false,
+            file_menu: None,
+            notice: None,
             _copy_reset: None,
             _subscriptions: vec![diff_sub],
         }
@@ -487,7 +498,61 @@ impl Render for CommitPane {
                     .chain(std::iter::once(rebase))
                 });
 
-                CommitDetail::new(
+                let menu_ent = cx.entity();
+                let file_menu = self.file_menu.and_then(|(index, position)| {
+                    let path = info.files.get(index)?.path.to_string();
+                    let session = self.session.read(cx);
+                    let (paths, git) = (session.discovered.paths.clone(), session.git.clone());
+                    let editor = crate::settings::load().external_editor;
+                    let target = FileTarget {
+                        path: path.clone(),
+                        untracked: false,
+                        source: PatchSource::Commit(hash.clone()),
+                    };
+                    let (reporter, closer, outside) = (cx.entity(), cx.entity(), cx.entity());
+                    let report: Report = Rc::new(move |error, cx| {
+                        reporter.update(cx, |pane, cx| {
+                            pane.notice = Some(error);
+                            cx.notify();
+                        })
+                    });
+                    let close: Close = Rc::new(move |cx| {
+                        closer.update(cx, |pane, cx| {
+                            pane.file_menu = None;
+                            cx.notify();
+                        })
+                    });
+                    let items = file_menu_items(&target, &paths, &git, &editor, report, close);
+                    let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                    Some(
+                        deferred(
+                            anchored().position(position).snap_to_window().child(
+                                menu_surface("commit-file-menu", tokens::SIDEBAR, cx)
+                                    .on_mouse_down_out(move |_, _, cx| {
+                                        outside.update(cx, |pane, cx| {
+                                            pane.file_menu = None;
+                                            cx.notify();
+                                        })
+                                    })
+                                    .child(menu_label(name, cx))
+                                    .children(items),
+                            ),
+                        )
+                        .into_any_element(),
+                    )
+                });
+                let notice = self.notice.clone().map(|text| {
+                    div()
+                        .absolute()
+                        .left(px(tokens::SPACE_2))
+                        .right(px(tokens::SPACE_2))
+                        .bottom(px(tokens::SPACE_2))
+                        .text_style(&tokens::TEXT_SMALL, cx)
+                        .text_color(hsla(p.danger))
+                        .child(text)
+                });
+
+                let detail = CommitDetail::new(
                     info,
                     *selected,
                     move |index, _, cx| this.update(cx, |pane, cx| pane.select_file(index, cx)),
@@ -526,7 +591,20 @@ impl Render for CommitPane {
                         parent_ent.update(cx, |_, cx| cx.emit(OpenCommit(id)));
                     }
                 })
-                .into_any_element()
+                .on_file_menu(move |index, position, _, cx| {
+                    menu_ent.update(cx, |pane, cx| {
+                        pane.notice = None;
+                        pane.file_menu = Some((index, position));
+                        cx.notify();
+                    });
+                });
+                div()
+                    .relative()
+                    .size_full()
+                    .child(detail)
+                    .children(file_menu)
+                    .children(notice)
+                    .into_any_element()
             }
         }
     }

@@ -30,7 +30,7 @@ use ui::{
 use crate::session::RepoSession;
 
 #[path = "branch_ops.rs"]
-mod ops;
+pub(crate) mod ops;
 use ops::{Combine, Preview};
 
 /// Events emitted upward to `RepoView` / `Workspace` (P10).

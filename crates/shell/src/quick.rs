@@ -14,7 +14,7 @@
 use std::ffi::OsString;
 use std::process::Stdio;
 
-use invoke_core::{Oid, RefName, RefValue};
+use invoke_core::{Head, IndexId, Oid, RefName, RefValue};
 
 use crate::git::{GLOBAL_ARGS, Git};
 use crate::precondition::{self, RepoPaths};
@@ -396,6 +396,109 @@ impl QuickOps {
                 .run(&["config", "--local", "--unset", key.key()], false)
                 .map(|_| ()),
         }
+    }
+
+    // ---- B6: hard reset, detached checkout, apply patch, compare ------------
+
+    /// Refuses unless `HEAD` is still `expected` (and not unborn).
+    fn check_head(&self, expected: &Head) -> Result<(), String> {
+        if matches!(expected, Head::Unborn(_)) {
+            return Err("this branch has no commits yet".into());
+        }
+        let found = precondition::current(&self.paths)?;
+        if found.head != *expected {
+            return Err(format!(
+                "HEAD moved: expected {expected:?}, found {:?}",
+                found.head
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_commit(&self, target: &Oid) -> Result<String, String> {
+        let hex = target.to_string();
+        self.run(&["cat-file", "-e", &format!("{hex}^{{commit}}")], true)
+            .map_err(|_| format!("{hex} is not a commit in this repository"))?;
+        Ok(hex)
+    }
+
+    /// `git reset --hard <target>`: moves the current branch and rewrites
+    /// the index and working tree. Local changes are lost for good, so the
+    /// caller must have asked for explicit confirmation; this is why it is
+    /// not a `ResetMode` (law 8: undo cannot restore worktree files).
+    pub fn reset_hard(&self, expected_head: &Head, target: &Oid) -> Result<(), String> {
+        self.refuse_if_busy()?;
+        self.check_head(expected_head)?;
+        let hex = self.check_commit(target)?;
+        self.run(&["reset", "--hard", &hex, "--"], false)
+            .map(|_| ())
+    }
+
+    /// `git checkout --detach <target>`.
+    pub fn checkout_detached(&self, expected_head: &Head, target: &Oid) -> Result<(), String> {
+        self.refuse_if_busy()?;
+        self.check_head(expected_head)?;
+        let hex = self.check_commit(target)?;
+        self.run(&["checkout", "--detach", &hex, "--"], false)
+            .map(|_| ())
+    }
+
+    /// `git apply <patch>` to the working tree. The index must still be
+    /// the one the caller saw. The patch is checked first, so a patch that
+    /// does not fit changes nothing.
+    pub fn apply_patch(
+        &self,
+        expected_index: &IndexId,
+        patch: &std::path::Path,
+    ) -> Result<(), String> {
+        self.refuse_if_busy()?;
+        let found = precondition::current(&self.paths)?;
+        if found.index != *expected_index {
+            return Err(format!(
+                "index changed: expected {expected_index:?}, found {:?}",
+                found.index
+            ));
+        }
+        if !patch.is_file() {
+            return Err(format!("{} is not a file", patch.display()));
+        }
+        let patch: OsString = patch.into();
+        for check in [true, false] {
+            let mut args: Vec<OsString> = vec!["apply".into()];
+            if check {
+                args.push("--check".into());
+            }
+            args.extend(["--".into(), patch.clone()]);
+            let (ok, out, err) = self.run_raw(&args, false)?;
+            if !ok {
+                return Err(failure_text(&err, &out));
+            }
+        }
+        Ok(())
+    }
+
+    /// Read-only: what changes going from `commit` to `HEAD` (`git diff
+    /// <commit> HEAD`), as a file list and a unified diff.
+    pub fn compare_with_head(&self, commit: &Oid) -> Result<StashPreview, String> {
+        let hex = self.check_commit(commit)?;
+        let names = self.run(
+            &["diff", "--name-status", "--no-color", &hex, "HEAD", "--"],
+            true,
+        )?;
+        let mut diff = self.run(&["diff", "--no-color", &hex, "HEAD", "--"], true)?;
+        let truncated = diff.len() > MAX_PREVIEW_BYTES;
+        if truncated {
+            let mut cut = MAX_PREVIEW_BYTES;
+            while !diff.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            diff.truncate(cut);
+        }
+        Ok(StashPreview {
+            files: parse_name_status(&names),
+            diff,
+            truncated,
+        })
     }
 
     // ---- stash preview -------------------------------------------------

@@ -8,9 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, deferred, div, px,
-    uniform_list,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, deferred, div, px, uniform_list,
 };
 use invoke_core::FileChange;
 use tokens::{
@@ -126,6 +126,7 @@ impl CommitInfo {
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type OnAction = Rc<dyn Fn(&mut Window, &mut App)>;
 type OnSelectParent = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+type OnFileMenu = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct CommitDetail {
@@ -142,6 +143,7 @@ pub struct CommitDetail {
     files_collapsed: bool,
     on_toggle_files: Option<OnAction>,
     on_select_parent: Option<OnSelectParent>,
+    on_file_menu: Option<OnFileMenu>,
 }
 
 impl CommitDetail {
@@ -165,7 +167,17 @@ impl CommitDetail {
             files_collapsed: false,
             on_toggle_files: None,
             on_select_parent: None,
+            on_file_menu: None,
         }
+    }
+
+    /// Right-click on a changed file: its row index and the pointer position.
+    pub fn on_file_menu(
+        mut self,
+        handler: impl Fn(usize, Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_file_menu = Some(Rc::new(handler));
+        self
     }
 
     pub fn copied_hash(mut self, copied: bool) -> Self {
@@ -229,6 +241,7 @@ impl RenderOnce for CommitDetail {
         let hover_border = hsla(p.line_control);
         let info = self.info;
         let (selected, on_select) = (self.selected, self.on_select);
+        let on_file_menu = self.on_file_menu.clone();
         let on_copy = self.on_copy;
         let count = info.files.len();
         let short = short_hash(&info.hash).to_owned();
@@ -523,7 +536,7 @@ impl RenderOnce for CommitDetail {
                                 .child(dir.to_owned()),
                         );
                     }
-                    let row = div()
+                    let mut row = div()
                         .id(id)
                         .track_focus(&handle)
                         .tab_stop(true)
@@ -549,6 +562,12 @@ impl RenderOnce for CommitDetail {
                         )
                         .child(name_row)
                         .on_click(move |_, window, cx| on_select(index, window, cx));
+                    if let Some(menu) = on_file_menu.clone() {
+                        row = row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                            cx.stop_propagation();
+                            menu(index, event.position, window, cx);
+                        });
+                    }
                     if is_selected {
                         row.bg(hsla(p.bg_raised))
                             .child(

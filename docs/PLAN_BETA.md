@@ -27,7 +27,7 @@ Semua fase di bawah wajib mengikuti `AGENTS.md`:
 | B3 | Global Back/Forward Navigation & Shortcuts Cheat Sheet | #5, #6 | done | - | B1, B2, B4, B5, B6, B7 |
 | B4 | Git Activity / Output Log Drawer (Read-Only) | #13 | done | - | B1, B2, B3, B5, B6, B7 |
 | B5 | Workspace Ergonomics: Drag-and-Drop, Tab Menu, Zoom & File Filter | #7, #12 | done | B2 (zoom/pref) | B1, B3, B4, B6, B7 |
-| B6 | Context Menu File & Commit Graph (History) | #8, #9 | partial | B2 (external editor) | B1, B3, B4, B5, B7 |
+| B6 | Context Menu File & Commit Graph (History) | #8, #9 | done | B2 (external editor) | B1, B3, B4, B5, B7 |
 | B7 | Sidebar Upgrades & Repository Settings / Quick Menu | #10, #11 | done | B2 (external editor) | B1, B3, B4, B5, B6 |
 | B8 | Beta Packaging, Verification & Release Tag (`v0.3.0-beta.1`) | Gate | todo | B1–B7 | - |
 
@@ -187,7 +187,7 @@ Semua fase di bawah wajib mengikuti `AGENTS.md`:
 - Perbarui `README.md` dan siapkan release notes `v0.3.0-beta.1` (daftar fitur, known limitations: Windows x64 portable/unsigned, saluran lapor bug).
 - Buat tag `v0.3.0-beta.1` dan lanjutkan dogfooding harian ke `P12` di `docs/PLAN.md`.
 
-#### Handoff notes B6 (partial)
+#### Handoff notes B6 (done)
 Done: pure `file_actions` (ignore rules, dedup append, forge URLs; unit + proptest), `shell::file_ops`, file context menu in the Changes list (ignore, reveal, editor, copy paths, save `.patch`), commit row menu (reset soft/mixed via `ResetRequested`, create branch/tag here, copy short hash/message, open on forge).
 Open spec gaps (need a decision, not guessed):
 - **Reset --hard:** `ResetMode` has only Soft/Mixed on purpose (`reflog.rs`: hard rewrites worktree files, `Reversal::Refs` cannot restore them, law 8). Menu shows Hard disabled. Proposal: new `ResetMode::Hard` with a worktree-saving undo point + confirm dialog, via change control.
@@ -197,3 +197,10 @@ Open spec gaps (need a decision, not guessed):
 - **Commit detail file list** has no right-click menu yet (`FileTarget` + `file_menu_items` are ready, `PatchSource::Commit`).
 Windows checklist: right-click file in Changes, Add to .gitignore on an untracked file, Save diff as .patch, Reveal/Open editor; right-click a commit: Reset soft/mixed (undo with Ctrl+Z), Create branch/tag here, Open on forge.
 Note: parallel worktrees share one `target/`; fingerprints collide, rerun a build if errors mention foreign symbols.
+Closing B6 (the five open gaps are resolved without touching `ResetMode`, law 8 stays intact):
+- **Reset --hard:** `shell::quick::reset_hard` (refuses on `index.lock`/`HEAD.lock`, paused operation, moved HEAD, non-commit). Commit-row menu "Hard…" opens a destructive confirmation dialog; it is NOT on the undo stack (the warning says so).
+- **Checkout detached:** `QuickOps::checkout_detached`, row menu item (needs a clean repo).
+- **Apply .patch:** `QuickOps::apply_patch` (expected index id, `git apply --check` first, then apply); "Apply .patch…" in the Changes file menu via `prompt_for_paths`.
+- **Compare with HEAD:** `QuickOps::compare_with_head` (`git diff <oid> HEAD`), shown read-only in a dialog (file list + coloured diff, same renderer as the B7 stash preview, not `ui::DiffView`).
+- **Commit-detail file menu:** `ui::CommitDetail::on_file_menu` + `CommitPane` reuse `file_menu_items` (`PatchSource::Commit`).
+Windows checklist: History → right-click a commit: Hard… (confirm text, files really reset), Checkout commit (HEAD shows detached), Compare with HEAD (list + diff, Esc closes); Changes → right-click file → Apply .patch… (pick a patch; a non-fitting patch shows git's error and changes nothing); History → click commit → right-click a changed file: Reveal, Open in editor, Copy paths, Save diff.
