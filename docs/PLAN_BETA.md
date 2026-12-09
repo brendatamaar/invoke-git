@@ -27,7 +27,7 @@ Semua fase di bawah wajib mengikuti `AGENTS.md`:
 | B3 | Global Back/Forward Navigation & Shortcuts Cheat Sheet | #5, #6 | done | - | B1, B2, B4, B5, B6, B7 |
 | B4 | Git Activity / Output Log Drawer (Read-Only) | #13 | done | - | B1, B2, B3, B5, B6, B7 |
 | B5 | Workspace Ergonomics: Drag-and-Drop, Tab Menu, Zoom & File Filter | #7, #12 | todo | B2 (zoom/pref) | B1, B3, B4, B6, B7 |
-| B6 | Context Menu File & Commit Graph (History) | #8, #9 | todo | B2 (external editor) | B1, B3, B4, B5, B7 |
+| B6 | Context Menu File & Commit Graph (History) | #8, #9 | partial | B2 (external editor) | B1, B3, B4, B5, B7 |
 | B7 | Sidebar Upgrades & Repository Settings / Quick Menu | #10, #11 | todo | B2 (external editor) | B1, B3, B4, B5, B6 |
 | B8 | Beta Packaging, Verification & Release Tag (`v0.3.0-beta.1`) | Gate | todo | B1–B7 | - |
 
@@ -186,3 +186,14 @@ Semua fase di bawah wajib mengikuti `AGENTS.md`:
   - `cargo xtask package-windows` + smoke test portable folder (dengan dan tanpa system Git di `PATH`, login OAuth GitHub/GitLab, cek semua fitur `B1`–`B7`).
 - Perbarui `README.md` dan siapkan release notes `v0.3.0-beta.1` (daftar fitur, known limitations: Windows x64 portable/unsigned, saluran lapor bug).
 - Buat tag `v0.3.0-beta.1` dan lanjutkan dogfooding harian ke `P12` di `docs/PLAN.md`.
+
+#### Handoff notes B6 (partial)
+Done: pure `file_actions` (ignore rules, dedup append, forge URLs; unit + proptest), `shell::file_ops`, file context menu in the Changes list (ignore, reveal, editor, copy paths, save `.patch`), commit row menu (reset soft/mixed via `ResetRequested`, create branch/tag here, copy short hash/message, open on forge).
+Open spec gaps (need a decision, not guessed):
+- **Reset --hard:** `ResetMode` has only Soft/Mixed on purpose (`reflog.rs`: hard rewrites worktree files, `Reversal::Refs` cannot restore them, law 8). Menu shows Hard disabled. Proposal: new `ResetMode::Hard` with a worktree-saving undo point + confirm dialog, via change control.
+- **Checkout commit (detached HEAD):** no core event/`GitArgs` exists; needs core op + guarded shell run.
+- **Apply .patch:** needs a guarded core write (expected index id, `index.lock`) like `ApplyPatchToWorktree`.
+- **Compare with HEAD:** the diff viewer has no commit-vs-HEAD multi-file mode.
+- **Commit detail file list** has no right-click menu yet (`FileTarget` + `file_menu_items` are ready, `PatchSource::Commit`).
+Windows checklist: right-click file in Changes, Add to .gitignore on an untracked file, Save diff as .patch, Reveal/Open editor; right-click a commit: Reset soft/mixed (undo with Ctrl+Z), Create branch/tag here, Open on forge.
+Note: parallel worktrees share one `target/`; fingerprints collide, rerun a build if errors mention foreign symbols.

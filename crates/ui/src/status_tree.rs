@@ -8,8 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, px, uniform_list,
+    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, px,
+    uniform_list,
 };
 use invoke_core::{FileChange, StatusSnapshot};
 use tokens::{
@@ -66,7 +67,7 @@ pub enum TreeRow {
 }
 
 /// What the user did in the tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TreeAction {
     /// Show the file's diff.
     Select { section: Section, path: String },
@@ -80,6 +81,12 @@ pub enum TreeAction {
     All { section: Section },
     /// Throw away every unstaged change (the unstaged section only).
     DiscardAll,
+    /// Right-click on a file: its context menu, at the pointer.
+    FileMenu {
+        section: Section,
+        path: String,
+        position: gpui::Point<gpui::Pixels>,
+    },
 }
 
 /// The rows for `status`: unstaged first, then staged. Show both section
@@ -642,7 +649,9 @@ impl RenderOnce for StatusTree {
                             .then(|| split_repo_path(&path).0.map(str::to_owned))
                             .flatten();
                         let hover = hsla(p.bg_hover);
+                        let (menu, menu_path) = (on_action.clone(), path.clone());
                         let row = div()
+                            .id(("tree-file-row", index))
                             .relative()
                             .flex()
                             .flex_1()
@@ -650,6 +659,18 @@ impl RenderOnce for StatusTree {
                             .items_center()
                             .gap(px(SPACE_2))
                             .h(px(ROW_LIST))
+                            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                                cx.stop_propagation();
+                                menu(
+                                    TreeAction::FileMenu {
+                                        section,
+                                        path: menu_path.clone(),
+                                        position: event.position,
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            })
                             .pl(px(SPACE_2 + *depth as f32 * SPACE_3))
                             .pr(px(SPACE_2))
                             .rounded(px(RADIUS_MD))

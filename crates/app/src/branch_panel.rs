@@ -171,6 +171,8 @@ pub struct BranchPanel {
     expanded: HashSet<String>,
     menu_open: bool,
     form: Form,
+    /// The commit the tag form tags; `None` tags `HEAD`.
+    tag_at: Option<Oid>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -224,6 +226,7 @@ impl BranchPanel {
             expanded: HashSet::new(),
             menu_open: false,
             form: Form::None,
+            tag_at: None,
             _subscriptions: subscriptions,
         }
     }
@@ -255,6 +258,26 @@ impl BranchPanel {
         );
     }
 
+    /// "Create Branch Here" on a commit row.
+    pub fn open_create_branch_at(&mut self, oid: Oid, cx: &mut Context<Self>) {
+        self.menu_open = false;
+        let label = ui::short_hash(oid.as_hex()).to_owned();
+        self.open(
+            Form::Create {
+                from: Some((label, oid)),
+            },
+            "",
+            cx,
+        );
+    }
+
+    /// "Create Tag Here" on a commit row.
+    pub fn open_create_tag_at(&mut self, oid: Oid, cx: &mut Context<Self>) {
+        self.menu_open = false;
+        self.tag_at = Some(oid);
+        self.open_tag(Form::CreateTag { annotated: false }, "", cx);
+    }
+
     pub fn open_stash(&mut self, cx: &mut Context<Self>) {
         self.menu_open = false;
         self.ask_to_stash(cx);
@@ -262,6 +285,7 @@ impl BranchPanel {
 
     pub fn open_create_tag(&mut self, cx: &mut Context<Self>) {
         self.menu_open = false;
+        self.tag_at = None;
         self.open_tag(Form::CreateTag { annotated: false }, "", cx);
     }
 
@@ -651,7 +675,10 @@ impl BranchPanel {
                     self.send_tag(
                         Event::TagCreateRequested {
                             name: name.0,
-                            at: BranchStart::Head,
+                            at: self
+                                .tag_at
+                                .clone()
+                                .map_or(BranchStart::Head, BranchStart::Commit),
                             message,
                         },
                         cx,
