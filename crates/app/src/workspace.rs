@@ -7,18 +7,20 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, PathPromptOptions, Render, Styled, Subscription, Window, actions,
-    div, px,
+    AppContext, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Point,
+    Render, Styled, Subscription, Window, actions, anchored, deferred, div, px,
 };
 use invoke_core::Event;
 use shell::{DiscoverError, Discovered, Git, RepoProbe, git::SetupError};
-use tokens::{DIALOG, RADIUS_LG, SPACE_4, SPACE_6, SPACE_8, TEXT_BODY, TEXT_DISPLAY, Theme};
+use tokens::{
+    DIALOG, RADIUS_LG, SIDEBAR, SPACE_1, SPACE_4, SPACE_6, SPACE_8, TEXT_BODY, TEXT_DISPLAY, Theme,
+};
 use ui::convert::{hsla, shadows};
 use ui::{
-    Banner, BannerKind, Button, EditorEvent, IconName, RecentRepo, Summary, TabBar, TabItem,
-    TextEditor, TextStyleExt, ThemeExt, Welcome, filter_recent_indices, parent_folder_label,
-    set_theme, time,
+    Banner, BannerKind, Button, Divider, EditorEvent, IconName, MenuItem, RecentRepo, Summary,
+    TabBar, TabItem, TextEditor, TextStyleExt, ThemeExt, Welcome, filter_recent_indices,
+    menu_surface, parent_folder_label, set_theme, set_zoom, time,
 };
 
 use crate::about_view;
@@ -56,7 +58,10 @@ actions!(
         JumpToHead,
         NavBack,
         NavForward,
-        ToggleShortcuts
+        ToggleShortcuts,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset
     ]
 );
 
@@ -129,6 +134,8 @@ pub struct Workspace {
     shortcuts: Entity<ShortcutsView>,
     update_strip: Option<UpdateStrip>,
     about_open: bool,
+    /// The open repo-tab context menu: tab index and pointer position.
+    tab_menu: Option<(usize, Point<Pixels>)>,
     pub focus: FocusHandle,
     title: String,
     _palette_sub: Subscription,
@@ -184,6 +191,7 @@ impl Workspace {
             shortcuts,
             update_strip: None,
             about_open: false,
+            tab_menu: None,
             focus: cx.focus_handle(),
             title: String::new(),
             _palette_sub: palette_sub,
@@ -350,6 +358,9 @@ impl Workspace {
         {
             // A half-typed path keeps the working git; new tabs use the new one.
             self.git = Ok(git);
+        }
+        if previous.ui_zoom != next.ui_zoom {
+            set_zoom(next.ui_zoom, cx);
         }
         cx.set_global(SettingsGlobal(next));
         cx.notify();
@@ -799,6 +810,231 @@ impl Workspace {
         if let Some(index) = self.tabs.active_index() {
             self.close_tab(index, cx);
         }
+    }
+
+    fn tab_workdir(&self, index: usize, cx: &gpui::App) -> Option<PathBuf> {
+        self.tabs.items().get(index).map(|view| {
+            view.read(cx)
+                .session
+                .read(cx)
+                .discovered
+                .paths
+                .workdir
+                .clone()
+        })
+    }
+
+    /// Adds closed tabs to the recent list, as closing one tab does.
+    fn remember_closed(&mut self, workdirs: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for workdir in workdirs {
+            persist::record_recent_entry(&mut self.recent, workdir, now_unix());
+        }
+        persist::save_recent_entries(&self.recent);
+        if matches!(self.tabs.active(), Active::Welcome) {
+            self.probe_recent(cx);
+        }
+        self.changed(cx);
+    }
+
+    fn close_other_tabs(&mut self, index: usize, cx: &mut Context<Self>) {
+        let keep = self.tab_workdir(index, cx);
+        let closed = self
+            .tabs
+            .items()
+            .iter()
+            .filter_map(|view| {
+                let workdir = view
+                    .read(cx)
+                    .session
+                    .read(cx)
+                    .discovered
+                    .paths
+                    .workdir
+                    .clone();
+                (Some(&workdir) != keep.as_ref()).then_some(workdir)
+            })
+            .collect();
+        self.tabs.close_others(index);
+        self.remember_closed(closed, cx);
+    }
+
+    fn close_tabs_to_right(&mut self, index: usize, cx: &mut Context<Self>) {
+        let closed = (index + 1..self.tabs.items().len())
+            .filter_map(|i| self.tab_workdir(i, cx))
+            .collect();
+        self.tabs.close_to_right(index);
+        self.remember_closed(closed, cx);
+    }
+
+    fn open_tab_menu(&mut self, index: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.tab_menu = Some((index, position));
+        cx.notify();
+    }
+
+    fn reveal_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(workdir) = self.tab_workdir(index, cx) {
+            cx.reveal_path(&workdir);
+        }
+    }
+
+    /// Opens the configured terminal (Windows Terminal by default) in the
+    /// repo folder; falls back to PowerShell when that cannot start.
+    fn open_tab_terminal(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(workdir) = self.tab_workdir(index, cx) else {
+            return;
+        };
+        let dir = display_path(&workdir);
+        let (program, args) =
+            settings::terminal_launch(&settings_view::current(cx).external_terminal, &dir);
+        let started = std::process::Command::new(&program)
+            .args(&args)
+            .current_dir(&workdir)
+            .spawn()
+            .is_ok();
+        if !started {
+            let _ = std::process::Command::new("powershell")
+                .arg("-NoExit")
+                .current_dir(&workdir)
+                .spawn();
+        }
+    }
+
+    fn copy_tab_path(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(workdir) = self.tab_workdir(index, cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(display_path(&workdir)));
+        }
+    }
+
+    /// Opens (or focuses) the repository of every dropped folder; a dropped
+    /// file stands for the folder it sits in.
+    fn open_dropped(&mut self, dropped: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for path in dropped {
+            let folder = if path.is_file() {
+                path.parent().map(Path::to_path_buf).unwrap_or(path)
+            } else {
+                path
+            };
+            self.open_path(folder, cx);
+        }
+    }
+
+    /// `Ctrl+=` / `Ctrl+-` / `Ctrl+0`: step or reset the saved UI zoom.
+    fn zoom_by(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let mut next = settings_view::current(cx);
+        next.ui_zoom = if delta == 0 {
+            1.0
+        } else {
+            settings::step_zoom(next.ui_zoom, delta)
+        };
+        self.apply_settings(next, cx);
+    }
+
+    fn render_tab_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (index, position) = self.tab_menu?;
+        let count = self.tabs.items().len();
+        if index >= count {
+            return None;
+        }
+        let this = cx.entity();
+        let item = |id: &'static str,
+                    icon: IconName,
+                    label: &'static str,
+                    disabled: bool,
+                    run: fn(&mut Self, usize, &mut Context<Self>)| {
+            let this = this.clone();
+            MenuItem::new(id, icon, label)
+                .disabled(disabled)
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.tab_menu = None;
+                        run(this, index, cx);
+                        cx.notify();
+                    })
+                })
+        };
+        let menu = menu_surface("tab-menu", SIDEBAR - SPACE_4 * 2.0, cx)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.tab_menu = None;
+                cx.notify();
+            }))
+            .child(item(
+                "tab-menu-close",
+                IconName::Close,
+                "Close",
+                false,
+                Self::close_tab,
+            ))
+            .child(item(
+                "tab-menu-others",
+                IconName::Collapse,
+                "Close Others",
+                count < 2,
+                Self::close_other_tabs,
+            ))
+            .child(item(
+                "tab-menu-right",
+                IconName::ArrowRight,
+                "Close Tabs to the Right",
+                index + 1 >= count,
+                Self::close_tabs_to_right,
+            ))
+            .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
+            .child(item(
+                "tab-menu-reveal",
+                IconName::Worktree,
+                "Reveal in Explorer",
+                false,
+                Self::reveal_tab,
+            ))
+            .child(item(
+                "tab-menu-terminal",
+                IconName::Command,
+                "Open in Terminal",
+                false,
+                Self::open_tab_terminal,
+            ))
+            .child(item(
+                "tab-menu-copy",
+                IconName::Copy,
+                "Copy Repo Path",
+                false,
+                Self::copy_tab_path,
+            ));
+        Some(
+            deferred(anchored().position(position).snap_to_window().child(menu))
+                .with_priority(2)
+                .into_any_element(),
+        )
+    }
+
+    /// The overlay shown while files are dragged over the window.
+    fn render_drop_overlay(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = cx.palette();
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(0.)
+            .group_drag_over::<ExternalPaths>("workspace-root", |style| style.opacity(1.))
+            .bg(hsla(p.accent_soft))
+            .border_2()
+            .border_color(hsla(p.accent))
+            .child(
+                div()
+                    .px(px(SPACE_6))
+                    .py(px(SPACE_4))
+                    .rounded(px(RADIUS_LG))
+                    .bg(hsla(p.bg_raised))
+                    .shadow(shadows(p.shadow_overlay))
+                    .text_style(&TEXT_DISPLAY, cx)
+                    .text_color(hsla(p.ink))
+                    .child("Drop a folder to open its repository"),
+            )
+            .into_any_element()
     }
 
     fn select_next_tab(&mut self, cx: &mut Context<Self>) {
@@ -1331,6 +1567,7 @@ impl Workspace {
             .collect();
         let (select, close, new, palette) = (cx.entity(), cx.entity(), cx.entity(), cx.entity());
         let settings = cx.entity();
+        let menu = cx.entity();
         TabBar::new(
             items,
             self.tabs.active_index(),
@@ -1338,6 +1575,9 @@ impl Workspace {
             move |index, _, cx| close.update(cx, |this, cx| this.close_tab(index, cx)),
             move |_, cx| new.update(cx, |this, cx| this.show_welcome(cx)),
         )
+        .on_context(move |index, position, _, cx| {
+            menu.update(cx, |this, cx| this.open_tab_menu(index, position, cx))
+        })
         .on_palette(move |window, cx| palette.update(cx, |this, cx| this.open_palette(window, cx)))
         .on_settings(move |window, cx| {
             settings.update(cx, |this, cx| this.open_settings(window, cx))
@@ -1360,6 +1600,13 @@ impl Render for Workspace {
             self.focus.focus(window, cx);
         }
         let p = cx.palette();
+        let zoom = cx
+            .try_global::<SettingsGlobal>()
+            .map_or(1.0, |global| global.0.ui_zoom);
+        let rem = px(16.0 * zoom);
+        if window.rem_size() != rem {
+            window.set_rem_size(rem);
+        }
         let title = self.window_title(cx);
         if title != self.title {
             window.set_window_title(&title);
@@ -1376,6 +1623,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(0, cx)))
             .on_action(cx.listener(|this, _: &ToggleShortcuts, window, cx| {
                 this.shortcuts.update(cx, |s, cx| s.toggle(window, cx));
             }))
@@ -1386,6 +1636,11 @@ impl Render for Workspace {
                 if let Some(repo) = this.tabs.active_item().cloned() {
                     repo.update(cx, |view, cx| view.jump_to_head(cx));
                 }
+            }))
+            .id("workspace-root")
+            .group("workspace-root")
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.open_dropped(paths.paths().to_vec(), cx);
             }))
             .relative()
             .size_full()
@@ -1413,6 +1668,8 @@ impl Render for Workspace {
             .child(self.activity.clone())
             .child(self.palette.clone())
             .children(settings_overlay)
+            .children(self.render_tab_menu(cx))
+            .child(self.render_drop_overlay(cx))
             .child(self.shortcuts.clone())
             .children(about)
     }

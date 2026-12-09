@@ -22,6 +22,38 @@ pub const DIFF_FONT_MIN: f32 = 10.0;
 pub const DIFF_FONT_MAX: f32 = 20.0;
 /// Context-line count meaning "show the whole file".
 pub const FULL_CONTEXT: u32 = 1000;
+
+/// Zoom change per `Ctrl+=` / `Ctrl+-` press.
+pub const ZOOM_STEP: f32 = 0.05;
+
+/// One zoom step up (`delta > 0`) or down (`delta < 0`) from `current`,
+/// rounded to the step grid and kept inside `ZOOM_MIN..=ZOOM_MAX`. A value
+/// that is not finite starts again from 1.0.
+pub fn step_zoom(current: f32, delta: i32) -> f32 {
+    let base = if current.is_finite() { current } else { 1.0 };
+    let steps = (base / ZOOM_STEP).round() + delta.signum() as f32;
+    ((steps * ZOOM_STEP * 100.0).round() / 100.0).clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
+/// The program and arguments that open a terminal in `dir`. `setting` is
+/// `AppSettings::external_terminal`: empty means Windows Terminal.
+pub fn terminal_launch(setting: &str, dir: &str) -> (String, Vec<String>) {
+    let program = if setting.trim().is_empty() {
+        "wt"
+    } else {
+        setting.trim()
+    };
+    let stem = std::path::Path::new(program)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
+    let args = if stem.eq_ignore_ascii_case("wt") {
+        vec!["-d".to_owned(), dir.to_owned()]
+    } else {
+        Vec::new()
+    };
+    (program.to_owned(), args)
+}
 /// The auto-fetch intervals the panel offers; `0` is off.
 pub const AUTO_FETCH_CHOICES: [u32; 4] = [0, 5, 10, 15];
 /// The context-line counts the panel offers.
@@ -311,6 +343,35 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn zoom_steps_stay_in_range_and_reset_grid() {
+        assert_eq!(step_zoom(1.0, 1), 1.05);
+        assert_eq!(step_zoom(1.0, -1), 0.95);
+        assert_eq!(step_zoom(ZOOM_MAX, 1), ZOOM_MAX);
+        assert_eq!(step_zoom(ZOOM_MIN, -1), ZOOM_MIN);
+        assert_eq!(step_zoom(f32::NAN, 1), 1.05);
+    }
+
+    #[test]
+    fn terminal_defaults_to_windows_terminal_in_the_folder() {
+        assert_eq!(
+            terminal_launch("", r"C:\r"),
+            ("wt".to_owned(), vec!["-d".to_owned(), r"C:\r".to_owned()])
+        );
+        assert_eq!(
+            terminal_launch("alacritty", "x"),
+            ("alacritty".into(), vec![])
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn zoom_step_never_leaves_the_range(start in -5.0f32..5.0, delta in -3i32..3) {
+            let next = step_zoom(start, delta);
+            prop_assert!((ZOOM_MIN..=ZOOM_MAX).contains(&next));
+        }
+    }
 
     #[test]
     fn defaults_round_trip() {

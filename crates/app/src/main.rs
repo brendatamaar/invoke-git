@@ -16,6 +16,7 @@ mod conflict_view;
 mod diagnostics;
 mod diff_load;
 mod discard;
+mod file_filter;
 mod file_insights;
 mod forge_accounts;
 mod history_view;
@@ -50,7 +51,7 @@ use gpui::{
 use workspace::{
     CloseTab, FocusNext, FocusPrev, InitRepository, JumpToHead, NavBack, NavForward, NewTab,
     NextTab, OpenPalette, OpenRepository, OpenSettings, PreviousTab, Refresh, ToggleSearch,
-    ToggleShortcuts, ToggleSidebar, UndoLast, Workspace,
+    ToggleShortcuts, ToggleSidebar, UndoLast, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
 fn main() {
@@ -68,6 +69,7 @@ fn main() {
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         );
         ui::set_theme(settings::resolve_theme(saved_settings.theme, os_dark), cx);
+        ui::set_zoom(saved_settings.ui_zoom, cx);
         cx.set_global(settings_view::SettingsGlobal(saved_settings));
         cx.bind_keys([
             KeyBinding::new("ctrl-,", OpenSettings, None),
@@ -83,6 +85,10 @@ fn main() {
             KeyBinding::new("alt-left", NavBack, None),
             KeyBinding::new("alt-right", NavForward, None),
             KeyBinding::new("ctrl-/", ToggleShortcuts, None),
+            KeyBinding::new("ctrl-=", ZoomIn, None),
+            KeyBinding::new("ctrl-+", ZoomIn, None),
+            KeyBinding::new("ctrl--", ZoomOut, None),
+            KeyBinding::new("ctrl-0", ZoomReset, None),
             // Text fields bind ctrl-z in their own context, which wins while
             // one is focused, so this only undoes the last Git operation.
             KeyBinding::new("ctrl-z", UndoLast, None),

@@ -28,10 +28,11 @@ use ui::convert::hsla;
 use ui::focus;
 use ui::time::relative;
 use ui::{
-    Button, CheckState, Checkbox, DiffContent, DiffView, Pill, PillTone, ResizeEdge, ResizeHandle,
-    Segmented, TextEditor, TextStyleExt, ThemeExt, diff_view, short_hash,
+    Button, CheckState, Checkbox, DiffContent, DiffView, EditorEvent, IconName, Pill, PillTone,
+    ResizeEdge, ResizeHandle, Segmented, TextEditor, TextStyleExt, ThemeExt, diff_view, short_hash,
 };
 
+use crate::file_filter::{ReviewChip, review_row_visible};
 use crate::notes_db::{self, NotesDb};
 use crate::review::{self, Key, Scope, Viewed};
 use crate::session::RepoSession;
@@ -125,6 +126,9 @@ pub struct ReviewPane {
     commit: usize,
     viewed: Viewed,
     unviewed_only: bool,
+    todo_only: bool,
+    file_filter: Entity<TextEditor>,
+    _file_filter_sub: Subscription,
     range_changed: bool,
     can_create_request: bool,
     push_request: Option<(invoke_core::OpId, Key)>,
@@ -162,6 +166,13 @@ impl EventEmitter<ReviewEvent> for ReviewPane {}
 impl ReviewPane {
     pub fn new(session: Entity<RepoSession>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&session, |this, _, cx| this.session_changed(cx));
+        let file_filter = cx.new(|cx| {
+            TextEditor::new("Filter files…", 1, cx)
+                .single_line()
+                .leading_icon(IconName::Search)
+                .subtle()
+        });
+        let file_filter_sub = cx.subscribe(&file_filter, |_, _, _: &EditorEvent, cx| cx.notify());
         Self {
             session,
             diff: cx.new(|_| DiffView::new()),
@@ -170,6 +181,9 @@ impl ReviewPane {
             commit: 0,
             viewed: Viewed::default(),
             unviewed_only: false,
+            todo_only: false,
+            file_filter,
+            _file_filter_sub: file_filter_sub,
             range_changed: false,
             can_create_request: false,
             push_request: None,
@@ -239,6 +253,7 @@ impl ReviewPane {
             self.range_changed |= self.loaded.is_some() && (mid_review || !self.viewed.is_empty());
             self.viewed.clear();
             self.unviewed_only = false;
+            self.todo_only = false;
         }
         self.loaded = key.clone();
         self.reads += 1;
@@ -515,7 +530,9 @@ impl ReviewPane {
         }
     }
 
-    fn filter_files(&mut self, unviewed_only: bool, cx: &mut Context<Self>) {
+    fn filter_files(&mut self, chip: ReviewChip, cx: &mut Context<Self>) {
+        let unviewed_only = chip == ReviewChip::Unviewed;
+        self.todo_only = chip == ReviewChip::HasTodo;
         self.unviewed_only = unviewed_only;
         let key = self.scope_key();
         if let Phase::Ready(ready) = &self.phase
@@ -834,10 +851,12 @@ impl ReviewPane {
                 .position(|commit| commit.id == note.anchor.commit)
         {
             self.unviewed_only = false;
+            self.todo_only = false;
             self.select_commit(index, Some(id), cx);
             return;
         }
         self.unviewed_only = false;
+        self.todo_only = false;
         self.set_scope(Scope::Combined, cx);
         self.selected_note = Some(id);
         self.files_ready(cx);
@@ -1110,6 +1129,15 @@ impl Render for ReviewPane {
             scope_key.as_deref(),
             ready.rows.iter().map(|r| r.path.as_str()),
         );
+        let chip = if self.unviewed_only {
+            ReviewChip::Unviewed
+        } else if self.todo_only {
+            ReviewChip::HasTodo
+        } else {
+            ReviewChip::All
+        };
+        let needle = self.file_filter.read(cx).text().to_owned();
+        let mut shown = 0usize;
         let (filter_this, next_file) = (cx.entity(), cx.entity());
         let mut files = div()
             .flex()
@@ -1125,6 +1153,7 @@ impl Render for ReviewPane {
                         review::viewed_text(done, ready.rows.len())
                     )),
             )
+            .child(div().px(px(SPACE_2)).child(self.file_filter.clone()))
             .child(
                 div()
                     .flex()
@@ -1133,10 +1162,12 @@ impl Render for ReviewPane {
                     .gap(px(SPACE_2))
                     .child(Segmented::new(
                         "review-file-filter",
-                        vec!["All files".into(), "Unviewed".into()],
-                        usize::from(self.unviewed_only),
+                        ReviewChip::LABELS.iter().map(|l| (*l).into()).collect(),
+                        chip.index(),
                         move |index, _, cx| {
-                            filter_this.update(cx, |pane, cx| pane.filter_files(index == 1, cx))
+                            filter_this.update(cx, |pane, cx| {
+                                pane.filter_files(ReviewChip::from_index(index), cx)
+                            })
                         },
                     ))
                     .child(
@@ -1168,9 +1199,14 @@ impl Render for ReviewPane {
         for (index, row) in ready.rows.iter().enumerate() {
             let chosen = ready.selected == Some(index);
             let ticked = self.viewed.is(scope_key.as_deref(), &row.path);
-            if self.unviewed_only && ticked {
+            let open_todo = self
+                .notes
+                .iter()
+                .any(|note| note.todo && !note.resolved && note.anchor.path == row.path);
+            if !review_row_visible(chip, &needle, &row.path, ticked, open_todo) {
                 continue;
             }
+            shown += 1;
             let (select, tick) = (cx.entity(), cx.entity());
             let hover = hsla(p.bg_hover);
             let file_id = ElementId::from(("review-file", index));
@@ -1256,6 +1292,19 @@ impl Render for ReviewPane {
                 line.hover(move |style| style.bg(hover))
             };
             files = files.child(line);
+        }
+        if shown == 0
+            && !ready.listing
+            && !ready.rows.is_empty()
+            && !(self.unviewed_only && done == ready.rows.len())
+        {
+            files = files.child(
+                div()
+                    .px(px(SPACE_2))
+                    .text_style(&TEXT_SMALL, cx)
+                    .text_color(hsla(p.ink_muted))
+                    .child("No files match the filter."),
+            );
         }
 
         // The notes of this review.

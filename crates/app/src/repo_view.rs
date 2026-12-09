@@ -801,7 +801,7 @@ impl RepoView {
         if !needle.is_empty() {
             status
                 .entries
-                .retain(|entry| entry.path.0.to_lowercase().contains(&needle));
+                .retain(|entry| crate::file_filter::path_matches(&entry.path.0, &needle));
         }
         status
     }

@@ -4,8 +4,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    px,
 };
 use tokens::{
     RADIUS_MD, RADIUS_SM, ROW_DIFF, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, TEXT_BODY_MEDIUM,
@@ -31,6 +32,7 @@ pub struct TabItem {
 
 type OnIndex = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type OnNew = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnContext = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct TabBar {
@@ -41,6 +43,7 @@ pub struct TabBar {
     on_new: OnNew,
     on_palette: Option<OnNew>,
     on_settings: Option<OnNew>,
+    on_context: Option<OnContext>,
 }
 
 impl TabBar {
@@ -60,12 +63,23 @@ impl TabBar {
             on_new: Rc::new(on_new),
             on_palette: None,
             on_settings: None,
+            on_context: None,
         }
     }
 
     /// Adds a compact Command Palette trigger (`Ctrl+K`) on the right of the tab bar.
     pub fn on_palette(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_palette = Some(Rc::new(handler));
+        self
+    }
+
+    /// Right-click on a tab: the handler gets the tab index and the pointer
+    /// position so the owner can anchor a menu there.
+    pub fn on_context(
+        mut self,
+        handler: impl Fn(usize, Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_context = Some(Rc::new(handler));
         self
     }
 
@@ -158,6 +172,13 @@ impl RenderOnce for TabBar {
                         .bg(hsla(p.accent))
                 }))
                 .child(div().min_w(px(0.)).truncate().child(item.title));
+
+            if let Some(on_context) = self.on_context.clone() {
+                tab = tab.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    cx.stop_propagation();
+                    on_context(index, event.position, window, cx);
+                });
+            }
 
             tab = if active {
                 tab.bg(hsla(p.bg_panel))

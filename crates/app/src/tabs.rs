@@ -109,6 +109,40 @@ impl<T> Tabs<T> {
         Some(item)
     }
 
+    /// Closes every tab except `index`, which becomes the selected one.
+    /// Returns the closed tabs in order; an index that is not open closes
+    /// nothing.
+    pub fn close_others(&mut self, index: usize) -> Vec<T> {
+        if index >= self.items.len() {
+            return Vec::new();
+        }
+        let mut closed = Vec::new();
+        for (position, item) in std::mem::take(&mut self.items).into_iter().enumerate() {
+            if position == index {
+                self.items.push(item);
+            } else {
+                closed.push(item);
+            }
+        }
+        self.active = Active::Repo(0);
+        closed
+    }
+
+    /// Closes every tab to the right of `index`. A selection among them
+    /// moves to `index`. Returns the closed tabs in order.
+    pub fn close_to_right(&mut self, index: usize) -> Vec<T> {
+        if index >= self.items.len() {
+            return Vec::new();
+        }
+        let closed = self.items.split_off(index + 1);
+        if let Active::Repo(active) = self.active
+            && active > index
+        {
+            self.active = Active::Repo(index);
+        }
+        closed
+    }
+
     /// The next tab, wrapping. From the welcome screen: the first tab.
     pub fn select_next(&mut self) {
         let count = self.items.len();
@@ -217,7 +251,71 @@ mod tests {
         assert_eq!(tabs.active_item(), Some(&3));
     }
 
+    #[test]
+    fn close_others_keeps_only_that_tab_selected() {
+        let mut tabs = Tabs::new();
+        for key in [1u8, 2, 3, 4] {
+            tabs.push(key);
+        }
+        assert_eq!(tabs.close_others(2), vec![1, 2, 4]);
+        assert_eq!(tabs.items(), &[3]);
+        assert_eq!(tabs.active_item(), Some(&3));
+        assert!(tabs.close_others(5).is_empty());
+    }
+
+    #[test]
+    fn close_to_right_moves_a_closed_selection_to_the_anchor() {
+        let mut tabs = Tabs::new();
+        for key in [1u8, 2, 3, 4] {
+            tabs.push(key);
+        }
+        assert_eq!(tabs.close_to_right(1), vec![3, 4]);
+        assert_eq!(tabs.items(), &[1, 2]);
+        assert_eq!(tabs.active_item(), Some(&2));
+        tabs.select(0);
+        assert!(tabs.close_to_right(1).is_empty());
+        assert_eq!(tabs.active_item(), Some(&1));
+    }
+
     proptest! {
+        /// Close Others leaves exactly the anchor, selected; Close to the
+        /// Right keeps the prefix and a valid selection.
+        #[test]
+        fn bulk_close_keeps_the_model_consistent(
+            ops in proptest::collection::vec(op(), 0..40),
+            index in 0usize..8,
+            others in any::<bool>(),
+        ) {
+            let mut tabs = Tabs::new();
+            for op in &ops {
+                apply(&mut tabs, op);
+            }
+            let before = tabs.items().to_vec();
+            let had_welcome = tabs.active() == Active::Welcome;
+            let closed = if others {
+                tabs.close_others(index)
+            } else {
+                tabs.close_to_right(index)
+            };
+            if index >= before.len() {
+                prop_assert!(closed.is_empty());
+                prop_assert_eq!(tabs.items(), &before[..]);
+            } else if others {
+                prop_assert_eq!(tabs.items(), &before[index..=index]);
+                prop_assert_eq!(tabs.active(), Active::Repo(0));
+                prop_assert_eq!(closed.len(), before.len() - 1);
+            } else {
+                prop_assert_eq!(tabs.items(), &before[..=index]);
+                prop_assert_eq!(closed, before[index + 1..].to_vec());
+                if had_welcome {
+                    prop_assert_eq!(tabs.active(), Active::Welcome);
+                }
+            }
+            if let Active::Repo(active) = tabs.active() {
+                prop_assert!(active < tabs.items().len());
+            }
+        }
+
         /// Whatever the user does, the selection points at a tab that
         /// exists, and no two tabs are the same repo.
         #[test]
