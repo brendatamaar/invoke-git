@@ -254,7 +254,6 @@ impl RenderOnce for TabBar {
                         Button::new("tab-new", "New tab")
                             .icon(IconName::Plus)
                             .ghost()
-                            .compact()
                             .on_click(move |_, window, cx| on_new(window, cx))
                     }))
                     .children(self.on_palette.map(|open_palette| {
@@ -262,7 +261,6 @@ impl RenderOnce for TabBar {
                             .icon(IconName::Command)
                             .shortcut("Ctrl+K")
                             .ghost()
-                            .compact()
                             .on_click(move |_, window, cx| open_palette(window, cx))
                     }))
                     .children(self.on_settings.map(|open_settings| {
@@ -270,14 +268,12 @@ impl RenderOnce for TabBar {
                             .icon(IconName::Gear)
                             .shortcut("Ctrl+,")
                             .ghost()
-                            .compact()
                             .on_click(move |_, window, cx| open_settings(window, cx))
                     }))
                     .child(
                         Button::new("theme-toggle", theme_label)
                             .icon(theme_icon)
                             .ghost()
-                            .compact()
                             .on_click(move |_, _, cx| set_theme(next_theme, cx)),
                     ),
             )
