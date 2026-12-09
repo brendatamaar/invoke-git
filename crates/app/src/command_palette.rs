@@ -45,6 +45,7 @@ pub enum PaletteAction {
     ShowShortcuts,
     About,
     CheckForUpdates,
+    ToggleActivityLog,
 }
 
 /// One searchable command entry shown in [`CommandPalette`].

@@ -995,7 +995,27 @@ pub(crate) fn run_child(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     tree::prepare(&mut command);
-    let mut child = command.spawn()?;
+    // Read-only activity log (B4): observes the run, never changes it.
+    let activity_args: Vec<String> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let activity_id = crate::activity::recorder().begin(command.get_current_dir(), &activity_args);
+    let started = Instant::now();
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            crate::activity::recorder().finish(
+                activity_id,
+                crate::activity::ActivityStatus::Failed,
+                None,
+                0,
+                "",
+                &error.to_string(),
+            );
+            return Err(error);
+        }
+    };
     probe_emit!(crate::probe::ShellStep::GitSpawned { tag });
     let tree = ProcessTree::attach(&child);
 
@@ -1009,14 +1029,31 @@ pub(crate) fn run_child(
     let stdout = drain(child.stdout.take(), None);
     let stderr = drain(child.stderr.take(), progress);
 
-    let (success, killed) = wait(control, &mut child, &tree);
+    let (success, killed, exit_code) = wait(control, &mut child, &tree);
     probe_emit!(crate::probe::ShellStep::GitExited {
         tag,
         success,
         killed,
     });
-    let mut output = collect(stdout);
-    output.push_str(&collect(stderr));
+    let stdout_text = collect(stdout);
+    let stderr_text = collect(stderr);
+    let status = if success {
+        crate::activity::ActivityStatus::Ok
+    } else if killed {
+        crate::activity::ActivityStatus::Cancelled
+    } else {
+        crate::activity::ActivityStatus::Failed
+    };
+    crate::activity::recorder().finish(
+        activity_id,
+        status,
+        exit_code,
+        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        &stdout_text,
+        &stderr_text,
+    );
+    let mut output = stdout_text;
+    output.push_str(&stderr_text);
     Ok(Finished {
         success,
         killed,
@@ -1025,18 +1062,20 @@ pub(crate) fn run_child(
 }
 
 /// Waits for git, terminating the tree on cancel and killing it if it
-/// outlives the grace period. Returns (exit success, cancel was sent).
-fn wait(control: &Control, child: &mut Child, tree: &ProcessTree) -> (bool, bool) {
+/// outlives the grace period. Returns (exit success, cancel was sent, exit code).
+fn wait(control: &Control, child: &mut Child, tree: &ProcessTree) -> (bool, bool, Option<i32>) {
     let mut terminated_at: Option<Instant> = None;
     #[cfg(feature = "trace-probe")]
     let (mut polled_unflagged, mut polled_flagged) = (false, false);
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return (status.success(), terminated_at.is_some()),
+            Ok(Some(status)) => {
+                return (status.success(), terminated_at.is_some(), status.code());
+            }
             Ok(None) => {}
             Err(_) => {
                 tree.kill(child);
-                return (false, terminated_at.is_some());
+                return (false, terminated_at.is_some(), None);
             }
         }
         let cancelled = control.is_cancelled();

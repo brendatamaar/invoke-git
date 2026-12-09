@@ -22,6 +22,7 @@ use ui::{
 };
 
 use crate::about_view;
+use crate::activity_view::ActivityView;
 use crate::clone_view::{CloneView, CloneViewEvent};
 use crate::command_palette::{CommandPalette, PaletteAction, PaletteEvent, PaletteItem};
 use crate::diagnostics::{self, DiagInfo};
@@ -117,6 +118,8 @@ pub struct Workspace {
     /// The clone dialog, shown in place of the welcome screen.
     cloning: Option<(Entity<CloneView>, Subscription)>,
     palette: Entity<CommandPalette>,
+    /// Read-only Git Activity drawer and its toggle bar (B4).
+    activity: Entity<ActivityView>,
     pending_search: bool,
     /// The Settings modal, when open.
     settings: Option<(Entity<SettingsView>, Subscription)>,
@@ -172,6 +175,7 @@ impl Workspace {
             notice: None,
             cloning: None,
             palette,
+            activity: cx.new(|_| ActivityView::new()),
             pending_search: false,
             settings: None,
             pending_settings: false,
@@ -413,7 +417,6 @@ impl Workspace {
         cx.open_url(diagnostics::ISSUES_URL);
     }
 
->>>>>>> 4211355
     fn retry_setup(&mut self, cx: &mut Context<Self>) {
         self.git = detect_git(&settings_view::current(cx));
         cx.notify();
@@ -1130,6 +1133,13 @@ impl Workspace {
                 icon: IconName::Refresh,
                 action: PaletteAction::CheckForUpdates,
             },
+            PaletteItem {
+                title: "Toggle Git Activity Log".into(),
+                subtitle: Some("Git".into()),
+                shortcut: None,
+                icon: IconName::Lines,
+                action: PaletteAction::ToggleActivityLog,
+            },
         ]);
         for entry in &self.recent {
             items.push(PaletteItem {
@@ -1270,6 +1280,9 @@ impl Workspace {
                 self.pending_settings = true;
                 cx.notify();
             }
+            PaletteAction::ToggleActivityLog => {
+                self.activity.update(cx, |view, cx| view.toggle(cx));
+            }
         }
     }
 
@@ -1395,6 +1408,7 @@ impl Render for Workspace {
         root.child(self.render_tab_bar(cx))
             .children(strip)
             .child(div().flex().flex_1().min_h(px(0.)).child(content))
+            .child(self.activity.clone())
             .child(self.palette.clone())
             .children(settings_overlay)
             .child(self.shortcuts.clone())
