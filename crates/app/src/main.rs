@@ -2,6 +2,7 @@
 
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+mod activity_view;
 mod auth_prompt;
 mod branch_panel;
 mod clone_view;

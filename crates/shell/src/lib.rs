@@ -38,6 +38,7 @@ pub(crate) mod probe {
     }
 }
 
+pub mod activity;
 pub mod advanced;
 pub mod askpass;
 pub mod blame;

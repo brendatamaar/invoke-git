@@ -21,6 +21,7 @@ use ui::{
     set_theme, time,
 };
 
+use crate::activity_view::ActivityView;
 use crate::clone_view::{CloneView, CloneViewEvent};
 use crate::command_palette::{CommandPalette, PaletteAction, PaletteEvent, PaletteItem};
 use crate::paths;
@@ -91,6 +92,8 @@ pub struct Workspace {
     /// The clone dialog, shown in place of the welcome screen.
     cloning: Option<(Entity<CloneView>, Subscription)>,
     palette: Entity<CommandPalette>,
+    /// Read-only Git Activity drawer and its toggle bar (B4).
+    activity: Entity<ActivityView>,
     pending_search: bool,
     pub focus: FocusHandle,
     title: String,
@@ -137,6 +140,7 @@ impl Workspace {
             notice: None,
             cloning: None,
             palette,
+            activity: cx.new(|_| ActivityView::new()),
             pending_search: false,
             focus: cx.focus_handle(),
             title: String::new(),
@@ -862,6 +866,13 @@ impl Workspace {
                 },
                 action: PaletteAction::ToggleTheme,
             },
+            PaletteItem {
+                title: "Toggle Git Activity Log".into(),
+                subtitle: Some("Git".into()),
+                shortcut: None,
+                icon: IconName::Lines,
+                action: PaletteAction::ToggleActivityLog,
+            },
         ]);
         for entry in &self.recent {
             items.push(PaletteItem {
@@ -989,6 +1000,9 @@ impl Workspace {
                 };
                 set_theme(next, cx);
             }
+            PaletteAction::ToggleActivityLog => {
+                self.activity.update(cx, |view, cx| view.toggle(cx));
+            }
         }
     }
 
@@ -1089,6 +1103,7 @@ impl Render for Workspace {
         };
         root.child(self.render_tab_bar(cx))
             .child(div().flex().flex_1().min_h(px(0.)).child(content))
+            .child(self.activity.clone())
             .child(self.palette.clone())
     }
 }
