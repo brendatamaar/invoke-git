@@ -83,7 +83,7 @@ impl TabBar {
         self
     }
 
-    /// Adds a gear button (`Ctrl+,`) that opens Settings.
+    /// Adds a gear button (`Ctrl+P`) that opens Settings.
     pub fn on_settings(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_settings = Some(Rc::new(handler));
         self
@@ -267,7 +267,7 @@ impl RenderOnce for TabBar {
                     .children(self.on_settings.map(|open_settings| {
                         Button::new("tab-settings", "Settings")
                             .icon(IconName::Gear)
-                            .shortcut("Ctrl+,")
+                            .shortcut("Ctrl+P")
                             .ghost()
                             .on_click(move |_, window, cx| open_settings(window, cx))
                     }))

@@ -75,7 +75,7 @@ fn main() {
         ui::set_zoom(saved_settings.ui_zoom, cx);
         cx.set_global(settings_view::SettingsGlobal(saved_settings));
         cx.bind_keys([
-            KeyBinding::new("ctrl-,", OpenSettings, None),
+            KeyBinding::new("ctrl-p", OpenSettings, None),
             KeyBinding::new("ctrl-o", OpenRepository, None),
             KeyBinding::new("ctrl-shift-o", InitRepository, None),
             KeyBinding::new("ctrl-t", NewTab, None),

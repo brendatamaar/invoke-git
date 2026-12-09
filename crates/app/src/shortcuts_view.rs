@@ -38,6 +38,7 @@ pub const GROUPS: &[ShortcutGroup] = &[
             s("Ctrl+Tab", "Next tab"),
             s("Ctrl+Shift+Tab", "Previous tab"),
             s("Ctrl+K", "Command palette"),
+            s("Ctrl+P", "Open settings"),
             s("Ctrl+/", "Keyboard shortcuts"),
         ],
     },

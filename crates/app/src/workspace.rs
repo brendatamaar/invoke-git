@@ -1353,7 +1353,7 @@ impl Workspace {
             PaletteItem {
                 title: "Open Settings".into(),
                 subtitle: Some("Appearance".into()),
-                shortcut: Some("Ctrl+,".into()),
+                shortcut: Some("Ctrl+P".into()),
                 icon: IconName::Gear,
                 action: PaletteAction::OpenSettings,
             },

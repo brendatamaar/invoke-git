@@ -1,4 +1,4 @@
-//! The Settings panel (`Ctrl+,`): a centered two-pane modal with Settings
+//! The Settings panel (`Ctrl+P`): a centered two-pane modal with Settings
 //! Groups on the left and the active group's controls on the right. It edits a
 //! copy of [`AppSettings`] and reports every change; the workspace applies and
 //! saves.
