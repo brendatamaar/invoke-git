@@ -77,7 +77,8 @@ impl RefSection {
             RefSection::Tags => Some("New tag"),
             RefSection::Stashes => Some("Stash changes"),
             RefSection::Worktrees => Some("Add worktree"),
-            RefSection::Remotes | RefSection::Submodules => None,
+            RefSection::Remotes => Some("Manage remotes"),
+            RefSection::Submodules => None,
         }
     }
 }
@@ -552,6 +553,14 @@ pub enum SideAction {
     /// Put this text (a ref name or a path) on the clipboard.
     CopyName(String),
     ManageTag(String),
+    /// B7: merge the full ref (`refs/heads/x`, `refs/remotes/o/x`) into the
+    /// checked-out branch, or rebase the checked-out branch onto it.
+    MergeInto(String),
+    RebaseOnto(String),
+    /// B7: delete this remote branch (`origin/x`) on its remote.
+    DeleteRemoteBranch(String),
+    /// B7: read-only preview of the stash entry at this position.
+    StashPreview(usize),
     /// Apply, pop or drop the stash entry at this position.
     StashApply(usize),
     StashPop(usize),
@@ -638,6 +647,22 @@ pub fn row_menu(row: &SideRow) -> Vec<MenuEntry> {
             )),
             Item(
                 item(
+                    "Merge into current branch…",
+                    IconName::Branch,
+                    SideAction::MergeInto(format!("refs/heads/{name}")),
+                )
+                .disabled(*current),
+            ),
+            Item(
+                item(
+                    "Rebase current onto this branch…",
+                    IconName::Rebase,
+                    SideAction::RebaseOnto(format!("refs/heads/{name}")),
+                )
+                .disabled(*current),
+            ),
+            Item(
+                item(
                     "Rename…",
                     IconName::Pencil,
                     SideAction::Rename(name.clone()),
@@ -680,7 +705,33 @@ pub fn row_menu(row: &SideRow) -> Vec<MenuEntry> {
                     IconName::Branch,
                     SideAction::NewBranchFrom(format!("refs/remotes/{full}")),
                 )),
-                Item(item("Copy name", IconName::Copy, SideAction::CopyName(full)).hint("Ctrl C")),
+                Item(item(
+                    "Merge into current branch…",
+                    IconName::Branch,
+                    SideAction::MergeInto(format!("refs/remotes/{full}")),
+                )),
+                Item(item(
+                    "Rebase current onto this branch…",
+                    IconName::Rebase,
+                    SideAction::RebaseOnto(format!("refs/remotes/{full}")),
+                )),
+                Item(
+                    item(
+                        "Copy name",
+                        IconName::Copy,
+                        SideAction::CopyName(full.clone()),
+                    )
+                    .hint("Ctrl C"),
+                ),
+                Divider,
+                Item(
+                    item(
+                        "Delete remote branch…",
+                        IconName::Trash,
+                        SideAction::DeleteRemoteBranch(full),
+                    )
+                    .danger(),
+                ),
             ]
         }
         SideRow::Tag(name) => vec![
@@ -709,12 +760,17 @@ pub fn row_menu(row: &SideRow) -> Vec<MenuEntry> {
         SideRow::Stash { index, .. } => vec![
             Item(
                 item(
-                    "Apply stash",
-                    IconName::Stash,
-                    SideAction::StashApply(*index),
+                    "Preview changes",
+                    IconName::Changes,
+                    SideAction::StashPreview(*index),
                 )
                 .hint("Enter"),
             ),
+            Item(item(
+                "Apply stash",
+                IconName::Stash,
+                SideAction::StashApply(*index),
+            )),
             Item(item(
                 "Pop stash",
                 IconName::Pull,
@@ -1954,6 +2010,8 @@ mod tests {
             vec![
                 "Switch to branch",
                 "New branch from here",
+                "Merge into current branch…",
+                "Rebase current onto this branch…",
                 "Rename…",
                 "Copy name",
                 "—",

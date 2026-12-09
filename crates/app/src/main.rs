@@ -30,6 +30,7 @@ mod pr_view;
 mod rebase_view;
 mod reflog_pane;
 mod repo_picker;
+mod repo_settings;
 mod repo_view;
 mod review;
 mod review_view;

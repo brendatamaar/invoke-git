@@ -19,7 +19,7 @@ use invoke_core::{
 };
 use tokens::{
     DIALOG, RADIUS_LG, RADIUS_SM, ROW_LIST, Rgba, SIDEBAR, SPACE_1, SPACE_2, SPACE_4, SPACE_6,
-    TEXT_SMALL, TEXT_TITLE,
+    TEXT_CODE_SMALL, TEXT_SMALL, TEXT_TITLE,
 };
 use ui::convert::{hsla, shadows};
 use ui::{
@@ -28,6 +28,10 @@ use ui::{
 };
 
 use crate::session::RepoSession;
+
+#[path = "branch_ops.rs"]
+mod ops;
+use ops::{Combine, Preview};
 
 /// Events emitted upward to `RepoView` / `Workspace` (P10).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +81,39 @@ enum Form {
         label: String,
         locked: bool,
         force: bool,
+    },
+    /// B7: the remotes list, and forms to add, edit and remove one.
+    Remotes,
+    AddRemote,
+    EditRemote {
+        name: String,
+        url: String,
+    },
+    RemoveRemote {
+        name: String,
+        url: String,
+    },
+    /// B7: merge or rebase the current branch with the full ref `target`.
+    Combine {
+        kind: Combine,
+        target: String,
+    },
+    DeleteRemoteBranch {
+        remote: String,
+        branch: String,
+    },
+    /// B7: read-only preview of a stash before Apply / Pop / Drop.
+    StashPreview {
+        index: usize,
+        id: Oid,
+        label: String,
+        state: Preview,
+    },
+    /// B7: a quick operation is running, or has just ended.
+    Busy(String),
+    Outcome {
+        text: String,
+        error: bool,
     },
 }
 
@@ -165,6 +202,10 @@ pub struct BranchPanel {
     tag_remote: Entity<TextEditor>,
     wt_path: Entity<TextEditor>,
     wt_branch: Entity<TextEditor>,
+    /// B7: remote name and URL fields, and the remotes last read.
+    remote_name: Entity<TextEditor>,
+    remote_url: Entity<TextEditor>,
+    remotes: Vec<shell::quick::RemoteInfo>,
     /// Collapsed sections (titles) and remotes (`remote:<name>`).
     collapsed: HashSet<String>,
     /// Lists showing all rows past the "Show N more" limit.
@@ -191,6 +232,8 @@ impl BranchPanel {
         let tag_remote = cx.new(|cx| TextEditor::new("Remote name", 1, cx).single_line());
         let wt_path = cx.new(|cx| TextEditor::new("Worktree folder path", 1, cx).single_line());
         let wt_branch = cx.new(|cx| TextEditor::new("Branch name", 1, cx).single_line());
+        let remote_name = cx.new(|cx| TextEditor::new("Remote name", 1, cx).single_line());
+        let remote_url = cx.new(|cx| TextEditor::new("Remote URL", 1, cx).single_line());
         let mut subscriptions = vec![
             cx.subscribe(&filter, |_, _, _: &EditorEvent, cx| cx.notify()),
             cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
@@ -203,7 +246,15 @@ impl BranchPanel {
             }),
             cx.observe(&session, |_, _, cx| cx.notify()),
         ];
-        for field in [&tag_name, &tag_message, &tag_remote, &wt_path, &wt_branch] {
+        for field in [
+            &tag_name,
+            &tag_message,
+            &tag_remote,
+            &wt_path,
+            &wt_branch,
+            &remote_name,
+            &remote_url,
+        ] {
             subscriptions.push(cx.subscribe(field, |_, _, _: &EditorEvent, cx| cx.notify()));
         }
         Self {
@@ -216,6 +267,9 @@ impl BranchPanel {
             tag_remote,
             wt_path,
             wt_branch,
+            remote_name,
+            remote_url,
+            remotes: Vec::new(),
             collapsed: RefSection::ALL
                 .into_iter()
                 .filter(|section| *section != RefSection::Branches)
@@ -326,6 +380,10 @@ impl BranchPanel {
                     self.deliver(event, cx);
                 }
             }
+            SideAction::MergeInto(target) => self.open_combine(Combine::Merge, target, cx),
+            SideAction::RebaseOnto(target) => self.open_combine(Combine::Rebase, target, cx),
+            SideAction::DeleteRemoteBranch(full) => self.open_delete_remote_branch(&full, cx),
+            SideAction::StashPreview(index) => self.open_stash_preview(index, cx),
             SideAction::StashApply(index) => self.stash(index, StashOp::Apply, cx),
             SideAction::StashPop(index) => self.stash(index, StashOp::Pop, cx),
             SideAction::StashDrop(index) => self.ask_to_drop(index, cx),
@@ -367,7 +425,8 @@ impl BranchPanel {
                 RefSection::Tags => self.open_create_tag(cx),
                 RefSection::Stashes => self.open_stash(cx),
                 RefSection::Worktrees => self.open_add_worktree(cx),
-                RefSection::Remotes | RefSection::Submodules => {}
+                RefSection::Remotes => self.open_remotes(cx),
+                RefSection::Submodules => {}
             },
         }
     }
@@ -720,6 +779,7 @@ impl BranchPanel {
                 self.deliver(Event::WorktreeRemoveRequested { path, force }, cx);
                 self.close(cx);
             }
+            other => self.submit_ops(other, cx),
         }
     }
 }
@@ -793,6 +853,18 @@ impl BranchPanel {
                 IconName::Worktree,
                 "Add worktree",
                 |pane, cx| pane.open_add_worktree(cx),
+            ))
+            .child(item(
+                "menu-remotes",
+                IconName::Cloud,
+                "Manage remotes",
+                |pane, cx| pane.open_remotes(cx),
+            ))
+            .child(item(
+                "menu-fetch-prune",
+                IconName::Fetch,
+                "Fetch all & prune",
+                |pane, cx| pane.fetch_prune(None, cx),
             ));
         if has_submodules || has_lfs {
             menu = menu
@@ -949,6 +1021,15 @@ impl Render for BranchPanel {
             Form::CreateTag { .. } | Form::ManageTag | Form::DeleteRemoteTag { .. } => {
                 Some(self.render_tag_form(cancel, cx))
             }
+            Form::Remotes
+            | Form::AddRemote
+            | Form::EditRemote { .. }
+            | Form::RemoveRemote { .. }
+            | Form::Combine { .. }
+            | Form::DeleteRemoteBranch { .. }
+            | Form::StashPreview { .. }
+            | Form::Busy(_)
+            | Form::Outcome { .. } => Some(self.render_ops_form(cancel, cx)),
             Form::Create { from } => Some(
                 div()
                     .flex()
@@ -1289,6 +1370,7 @@ impl Render for BranchPanel {
             Form::DropStash { .. } => "Drop stash",
             Form::AddWorktree { .. } => "Add worktree",
             Form::RemoveWorktree { .. } => "Remove worktree",
+            other => Self::ops_title(other),
         };
         let modal = form.map(|form| {
             let backdrop_close = cx.entity();
