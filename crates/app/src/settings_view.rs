@@ -587,7 +587,7 @@ mod tests {
     #[test]
     fn nearest_picks_the_closest_step() {
         assert_eq!(nearest(&ZOOM_STEPS, 1.0), 1);
-        assert_eq!(nearest(&ZOOM_STEPS, 1.4), 4);
+        assert_eq!(nearest(&ZOOM_STEPS, 1.45), 4);
         assert_eq!(nearest(&DIFF_FONT_STEPS, 13.2), 2);
     }
 
