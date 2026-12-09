@@ -155,6 +155,7 @@ fn open_data_folder() {
 }
 
 pub struct SettingsView {
+    saved: AppSettings,
     settings: AppSettings,
     group: SettingsGroup,
     git_path: Entity<TextEditor>,
@@ -217,8 +218,10 @@ impl SettingsView {
                 }
             }),
         ];
+        let saved = settings.normalized();
         Self {
-            settings,
+            settings: saved.clone(),
+            saved,
             group: SettingsGroup::Appearance,
             git_path,
             editor,
@@ -229,16 +232,27 @@ impl SettingsView {
         }
     }
 
-    /// Applies `edit`, then reports the normalized result when it differs.
+    fn is_dirty(&self) -> bool {
+        self.settings != self.saved
+    }
+
+    /// Applies `edit` to the draft copy; changes are persisted when Save is clicked.
     fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut AppSettings)) {
         let mut next = self.settings.clone();
         edit(&mut next);
         let next = next.normalized();
         if next != self.settings {
-            self.settings = next.clone();
-            cx.emit(SettingsEvent::Changed(next));
+            self.settings = next;
             cx.notify();
         }
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.is_dirty() {
+            self.saved = self.settings.clone();
+            cx.emit(SettingsEvent::Changed(self.settings.clone()));
+        }
+        cx.emit(SettingsEvent::Closed);
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -636,6 +650,9 @@ impl Render for SettingsView {
         let backdrop_close = cx.entity();
         let key_entity = cx.entity();
         let close_entity = cx.entity();
+        let cancel_entity = cx.entity();
+        let save_entity = cx.entity();
+        let dirty = self.is_dirty();
 
         let content = if let Some((accounts, _)) = &self.accounts {
             div().flex_1().min_h(px(0.)).child(accounts.clone())
@@ -678,9 +695,11 @@ impl Render for SettingsView {
                                 ),
                         )
                         .child(
-                            Button::new("settings-close", "Close")
+                            Button::new("settings-close", "")
+                                .icon(IconName::Close)
                                 .ghost()
-                                .shortcut("Esc")
+                                .square()
+                                .tooltip("Close (Esc)")
                                 .on_click(move |_, _, cx| {
                                     close_entity.update(cx, |view, cx| view.close(cx))
                                 }),
@@ -695,6 +714,41 @@ impl Render for SettingsView {
                         .px(px(SPACE_6))
                         .py(px(SPACE_3))
                         .child(body),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(SPACE_6))
+                        .py(px(SPACE_3))
+                        .border_t_1()
+                        .border_color(hsla(p.line))
+                        .child(
+                            div()
+                                .text_style(&TEXT_SMALL, cx)
+                                .text_color(hsla(p.ink_muted))
+                                .child(if dirty { "Unsaved changes" } else { "" }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(SPACE_2))
+                                .child(Button::new("settings-cancel", "Cancel").ghost().on_click(
+                                    move |_, _, cx| {
+                                        cancel_entity.update(cx, |view, cx| view.close(cx))
+                                    },
+                                ))
+                                .child(
+                                    Button::new("settings-save", "Save")
+                                        .primary()
+                                        .disabled(!dirty)
+                                        .on_click(move |_, _, cx| {
+                                            save_entity.update(cx, |view, cx| view.save(cx))
+                                        }),
+                                ),
+                        ),
                 );
 
             div()
