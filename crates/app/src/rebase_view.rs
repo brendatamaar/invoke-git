@@ -561,54 +561,33 @@ impl Render for RebaseView {
                     )
                     .into_any_element()
             }
-            Stage::LoadFailed(message) => {
-                let back = cx.entity();
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .p(px(SPACE_4))
-                    .gap(px(SPACE_3))
-                    .bg(hsla(p.bg_app))
-                    .child(Banner::new(BannerKind::Warning, message.clone()))
-                    .child(div().flex().child(
-                        Button::new("rebase-error-back", "Back to History").on_click(
-                            move |_, _, cx| {
-                                back.update(cx, |this, cx| {
-                                    this.stage = Stage::Idle;
-                                    cx.emit(RebaseViewEvent::BackToHistory);
-                                });
-                            },
+            Stage::LoadFailed(message) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .p(px(SPACE_4))
+                .gap(px(SPACE_3))
+                .bg(hsla(p.bg_app))
+                .child(Banner::new(BannerKind::Warning, message.clone()))
+                .into_any_element(),
+            Stage::Idle => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(SPACE_3))
+                .p(px(SPACE_4))
+                .bg(hsla(p.bg_app))
+                .child(
+                    div()
+                        .text_style(&TEXT_BODY, cx)
+                        .text_color(hsla(p.ink_muted))
+                        .child(
+                            "Select the new base commit in History and choose Interactive rebase.",
                         ),
-                    ))
-                    .into_any_element()
-            }
-            Stage::Idle => {
-                let back = cx.entity();
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(SPACE_3))
-                    .p(px(SPACE_4))
-                    .bg(hsla(p.bg_app))
-                    .child(
-                        div()
-                            .text_style(&TEXT_BODY, cx)
-                            .text_color(hsla(p.ink_muted))
-                            .child(
-                                "Select the new base commit in History and choose Interactive rebase.",
-                            ),
-                    )
-                    .child(Button::new("rebase-idle-back", "Back to History").on_click(
-                        move |_, _, cx| {
-                            back.update(cx, |_, cx| cx.emit(RebaseViewEvent::BackToHistory));
-                        },
-                    ))
-                    .into_any_element()
-            }
+                )
+                .into_any_element(),
         }
     }
 }

@@ -28,6 +28,7 @@ use crate::persist::{self, RecentEntry, Saved};
 use crate::repo_view::{RepoView, RepoViewEvent};
 use crate::session::RepoSession;
 use crate::setup;
+use crate::shortcuts_view::ShortcutsView;
 use crate::tabs::{Active, Tabs};
 
 actions!(
@@ -46,7 +47,10 @@ actions!(
         ToggleSearch,
         ToggleSidebar,
         UndoLast,
-        JumpToHead
+        JumpToHead,
+        NavBack,
+        NavForward,
+        ToggleShortcuts
     ]
 );
 
@@ -92,6 +96,8 @@ pub struct Workspace {
     cloning: Option<(Entity<CloneView>, Subscription)>,
     palette: Entity<CommandPalette>,
     pending_search: bool,
+    pending_shortcuts: bool,
+    shortcuts: Entity<ShortcutsView>,
     pub focus: FocusHandle,
     title: String,
     _palette_sub: Subscription,
@@ -101,6 +107,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(restore: Saved, open: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
         let palette = cx.new(CommandPalette::new);
+        let shortcuts = cx.new(ShortcutsView::new);
         let palette_sub = cx.subscribe(&palette, |this, _, event: &PaletteEvent, cx| match event {
             PaletteEvent::Run(action) => this.run_palette_action(action.clone(), cx),
             PaletteEvent::Closed => cx.notify(),
@@ -138,6 +145,8 @@ impl Workspace {
             cloning: None,
             palette,
             pending_search: false,
+            pending_shortcuts: false,
+            shortcuts,
             focus: cx.focus_handle(),
             title: String::new(),
             _palette_sub: palette_sub,
@@ -601,6 +610,8 @@ impl Workspace {
         route!(PreviousTab => select_previous_tab);
         route!(ToggleSidebar => toggle_sidebar);
         route!(UndoLast => undo_last);
+        route!(NavBack => nav_back);
+        route!(NavForward => nav_forward);
     }
 
     /// `Ctrl+Z` outside a text field. With nothing to undo it stays silent
@@ -610,6 +621,18 @@ impl Workspace {
             && repo.read(cx).session.read(cx).state.undo.top().is_ok()
         {
             repo.update(cx, |view, cx| view.trigger_undo(cx));
+        }
+    }
+
+    fn nav_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(repo) = self.tabs.active_item().cloned() {
+            repo.update(cx, |view, cx| view.nav_back(cx));
+        }
+    }
+
+    fn nav_forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(repo) = self.tabs.active_item().cloned() {
+            repo.update(cx, |view, cx| view.nav_forward(cx));
         }
     }
 
@@ -825,6 +848,13 @@ impl Workspace {
         }
         items.extend([
             PaletteItem {
+                title: "Keyboard Shortcuts".into(),
+                subtitle: Some("Help".into()),
+                shortcut: Some("Ctrl+/".into()),
+                icon: IconName::Keyboard,
+                action: PaletteAction::ShowShortcuts,
+            },
+            PaletteItem {
                 title: "Refresh repository".into(),
                 subtitle: Some("Git".into()),
                 shortcut: Some("F5".into()),
@@ -972,6 +1002,10 @@ impl Workspace {
                 }
             }
             PaletteAction::Refresh => self.refresh(cx),
+            PaletteAction::ShowShortcuts => {
+                self.pending_shortcuts = true;
+                cx.notify();
+            }
             PaletteAction::Undo => {
                 if let Some(repo) = active {
                     repo.update(cx, |view, cx| view.trigger_undo(cx));
@@ -1047,6 +1081,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.pending_shortcuts) {
+            self.shortcuts.update(cx, |s, cx| s.toggle(window, cx));
+        }
         if std::mem::take(&mut self.pending_search) {
             self.open_commit_search(window, cx);
         }
@@ -1063,6 +1100,9 @@ impl Render for Workspace {
             .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
                 this.open_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleShortcuts, window, cx| {
+                this.shortcuts.update(cx, |s, cx| s.toggle(window, cx));
             }))
             .on_action(cx.listener(|this, _: &ToggleSearch, window, cx| {
                 this.toggle_search(window, cx);
@@ -1090,5 +1130,6 @@ impl Render for Workspace {
         root.child(self.render_tab_bar(cx))
             .child(div().flex().flex_1().min_h(px(0.)).child(content))
             .child(self.palette.clone())
+            .child(self.shortcuts.clone())
     }
 }

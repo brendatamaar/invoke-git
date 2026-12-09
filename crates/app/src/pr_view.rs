@@ -172,6 +172,10 @@ impl PrPane {
         self.ensure_service_and_reload(cx);
     }
 
+    pub fn is_creating(&self) -> bool {
+        self.mode == Mode::Create
+    }
+
     pub fn open_create(&mut self, cx: &mut Context<Self>) {
         self.active = true;
         self.mode = Mode::Create;
@@ -1429,16 +1433,14 @@ impl PrPane {
                             .text_color(hsla(p.ink))
                             .child(format!("Create {noun}")),
                     )
-                    .child(
-                        Button::new("pr-create-back", "Back to list")
-                            .ghost()
-                            .on_click(move |_, _, cx| {
-                                back_entity.update(cx, |pane, cx| {
-                                    pane.mode = Mode::Browse;
-                                    cx.notify();
-                                })
-                            }),
-                    ),
+                    .child(Button::new("pr-create-cancel", "Cancel").ghost().on_click(
+                        move |_, _, cx| {
+                            back_entity.update(cx, |pane, cx| {
+                                pane.mode = Mode::Browse;
+                                cx.notify();
+                            })
+                        },
+                    )),
             );
 
         match &target {
