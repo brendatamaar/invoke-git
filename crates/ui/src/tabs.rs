@@ -253,6 +253,7 @@ impl RenderOnce for TabBar {
                     .children(show_new.then(|| {
                         Button::new("tab-new", "New tab")
                             .icon(IconName::Plus)
+                            .shortcut("Ctrl+T")
                             .ghost()
                             .on_click(move |_, window, cx| on_new(window, cx))
                     }))
