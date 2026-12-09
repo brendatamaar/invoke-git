@@ -43,6 +43,8 @@ pub enum PaletteAction {
     ToggleTheme,
     OpenSettings,
     ShowShortcuts,
+    About,
+    CheckForUpdates,
 }
 
 /// One searchable command entry shown in [`CommandPalette`].

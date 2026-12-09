@@ -2,6 +2,7 @@
 
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+mod about_view;
 mod auth_prompt;
 mod branch_panel;
 mod clone_view;
@@ -11,6 +12,7 @@ mod commit_pane;
 mod commit_search;
 mod conflict;
 mod conflict_view;
+mod diagnostics;
 mod diff_load;
 mod discard;
 mod file_insights;
@@ -51,6 +53,7 @@ use workspace::{
 };
 
 fn main() {
+    diagnostics::install_panic_hook();
     gpui_platform::application().run(|cx: &mut App| {
         ui::init(cx);
         ui::bind_editor_keys(cx);
@@ -93,7 +96,7 @@ fn main() {
         let open: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(WindowBounds::Maximized(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Invoke Git".into()),
                     ..Default::default()
