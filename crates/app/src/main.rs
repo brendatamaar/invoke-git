@@ -17,6 +17,7 @@ mod file_insights;
 mod forge_accounts;
 mod history_view;
 mod linger;
+mod nav_history;
 mod notes_db;
 mod notice;
 mod paths;
@@ -32,6 +33,7 @@ mod session;
 mod settings;
 mod settings_view;
 mod setup;
+mod shortcuts_view;
 mod staging;
 mod sync;
 mod sync_view;
@@ -43,9 +45,9 @@ use gpui::{
 };
 
 use workspace::{
-    CloseTab, FocusNext, FocusPrev, InitRepository, JumpToHead, NewTab, NextTab, OpenPalette,
-    OpenRepository, OpenSettings, PreviousTab, Refresh, ToggleSearch, ToggleSidebar, UndoLast,
-    Workspace,
+    CloseTab, FocusNext, FocusPrev, InitRepository, JumpToHead, NavBack, NavForward, NewTab,
+    NextTab, OpenPalette, OpenRepository, OpenSettings, PreviousTab, Refresh, ToggleSearch,
+    ToggleShortcuts, ToggleSidebar, UndoLast, Workspace,
 };
 
 fn main() {
@@ -74,6 +76,9 @@ fn main() {
             KeyBinding::new("ctrl-h", JumpToHead, None),
             KeyBinding::new("ctrl-b", ToggleSidebar, None),
             KeyBinding::new("f5", Refresh, None),
+            KeyBinding::new("alt-left", NavBack, None),
+            KeyBinding::new("alt-right", NavForward, None),
+            KeyBinding::new("ctrl-/", ToggleShortcuts, None),
             // Text fields bind ctrl-z in their own context, which wins while
             // one is focused, so this only undoes the last Git operation.
             KeyBinding::new("ctrl-z", UndoLast, None),

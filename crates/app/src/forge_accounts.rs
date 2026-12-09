@@ -857,9 +857,11 @@ impl AccountsView {
                         }),
                     )
                     .child(
-                        Button::new("forge-token-back", "Back").ghost().on_click(
-                            move |_, _, cx| back.update(cx, |this, cx| this.show_list(cx)),
-                        ),
+                        Button::new("forge-token-cancel", "Cancel")
+                            .ghost()
+                            .on_click(move |_, _, cx| {
+                                back.update(cx, |this, cx| this.show_list(cx))
+                            }),
                     ),
             )
             .text_style(&TEXT_BODY, cx)

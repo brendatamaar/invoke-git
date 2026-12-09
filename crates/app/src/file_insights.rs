@@ -17,15 +17,15 @@ use tokens::{SPACE_3, TEXT_BODY_MEDIUM, TEXT_SMALL};
 use ui::blame_view::{BlameData, BlameRow, BlameView, CommitList, CommitListRow};
 use ui::diff_view::file_toolbar;
 use ui::time::relative;
-use ui::{Button, Divider, Segmented, TextStyleExt, ThemeExt, convert::hsla};
+use ui::{Segmented, TextStyleExt, ThemeExt, convert::hsla};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileMode {
     Blame,
     History,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileVersion {
     pub path: String,
     /// `None` means the worktree for blame, HEAD for file history.
@@ -33,7 +33,6 @@ pub struct FileVersion {
 }
 
 pub enum FileInsightsEvent {
-    Back,
     Commit(CommitId),
 }
 
@@ -141,6 +140,11 @@ impl FileInsights {
         cx.notify();
     }
 
+    /// The file and mode on screen, for the navigation history.
+    pub fn current(&self) -> Option<(&FileVersion, FileMode)> {
+        self.file.as_ref().map(|file| (file, self.mode))
+    }
+
     pub fn close(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.file = None;
@@ -202,7 +206,6 @@ impl Render for FileInsights {
             })
             .unwrap_or_default();
         let switch = cx.entity();
-        let back = cx.entity();
         div()
             .flex()
             .flex_col()
@@ -211,14 +214,6 @@ impl Render for FileInsights {
             .bg(hsla(p.bg_panel))
             .child(
                 file_toolbar(cx)
-                    .child(
-                        Button::new("file-insights-back", "Back to diff")
-                            .ghost()
-                            .on_click(move |_, _, cx| {
-                                back.update(cx, |_, cx| cx.emit(FileInsightsEvent::Back))
-                            }),
-                    )
-                    .child(Divider::vertical())
                     .child(Segmented::new(
                         "file-insight-mode",
                         vec!["Blame".into(), "File history".into()],

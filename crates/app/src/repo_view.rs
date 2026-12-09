@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use gpui::{
     AppContext, Context, ElementId, Entity, EventEmitter, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    IntoElement, MouseButton, NavigationDirection, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use invoke_core::{
     BranchName, Event, FileChange, Notice, OpId, Phase, ReadId, RebasePause, RebaseState, RepoPath,
@@ -38,6 +38,7 @@ use crate::discard::{self, Confirm, What};
 use crate::file_insights::{FileInsights, FileInsightsEvent, FileMode, FileVersion};
 use crate::history_view::{HistoryPane, HistoryUiEvent};
 use crate::linger::Linger;
+use crate::nav_history::{NavHistory, NavTarget};
 use crate::notice::{self, Tone};
 use crate::pr_view::PrPane;
 use crate::rebase_view::{RebaseView, RebaseViewEvent, origin_label, paused_heading};
@@ -133,7 +134,7 @@ pub enum RepoViewEvent {
 pub struct RepoView {
     pub session: Entity<RepoSession>,
     page: Page,
-    file_insights_return: Page,
+    nav: NavHistory<NavTarget>,
     last_main: Page,
     changes_filter: Entity<TextEditor>,
     saved_ui: Option<crate::persist::WorktreeUi>,
@@ -226,6 +227,81 @@ impl EventEmitter<RepoViewEvent> for RepoView {}
 
 impl RepoView {
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.go(page, true, cx);
+    }
+
+    /// What `page` is right now, for the navigation history.
+    fn target_of(&self, page: Page, cx: &gpui::App) -> NavTarget {
+        match page {
+            Page::Changes => NavTarget::Changes,
+            Page::History => NavTarget::History,
+            Page::Reflog => NavTarget::Reflog,
+            Page::PullRequests => NavTarget::PullRequests {
+                creating: self.pull_requests.read(cx).is_creating(),
+            },
+            Page::Review => NavTarget::Review,
+            Page::Conflicts => NavTarget::Conflicts,
+            Page::Rebase => NavTarget::Rebase,
+            Page::FileInsights => match self.file_insights.read(cx).current() {
+                Some((file, mode)) => NavTarget::FileInsights {
+                    path: file.path.clone(),
+                    revision: file.revision.clone(),
+                    mode,
+                },
+                None => NavTarget::Changes,
+            },
+        }
+    }
+
+    pub fn can_nav_back(&self) -> bool {
+        self.nav.can_back()
+    }
+
+    pub fn can_nav_forward(&self) -> bool {
+        self.nav.can_forward()
+    }
+
+    pub fn nav_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.nav.back().cloned() {
+            self.apply_target(target, cx);
+        }
+    }
+
+    pub fn nav_forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.nav.forward().cloned() {
+            self.apply_target(target, cx);
+        }
+    }
+
+    /// Goes to a history entry without recording a new visit.
+    fn apply_target(&mut self, target: NavTarget, cx: &mut Context<Self>) {
+        match target {
+            NavTarget::Changes => self.go(Page::Changes, false, cx),
+            NavTarget::History => self.go(Page::History, false, cx),
+            NavTarget::Reflog => self.go(Page::Reflog, false, cx),
+            NavTarget::Review => self.go(Page::Review, false, cx),
+            NavTarget::Conflicts => self.go(Page::Conflicts, false, cx),
+            NavTarget::Rebase => self.go(Page::Rebase, false, cx),
+            NavTarget::PullRequests { creating } => {
+                self.go(Page::PullRequests, false, cx);
+                if creating {
+                    self.pull_requests.update(cx, |prs, cx| prs.open_create(cx));
+                }
+            }
+            NavTarget::FileInsights {
+                path,
+                revision,
+                mode,
+            } => {
+                self.file_insights.update(cx, |insights, cx| {
+                    insights.open(FileVersion { path, revision }, mode, cx)
+                });
+                self.go(Page::FileInsights, false, cx);
+            }
+        }
+    }
+
+    fn go(&mut self, page: Page, record: bool, cx: &mut Context<Self>) {
         if self.page == Page::Review && page != Page::Review {
             self.review.update(cx, |review, _| review.close());
         }
@@ -254,6 +330,10 @@ impl RepoView {
         if page == Page::History {
             self.history
                 .update(cx, |history, cx| history.ensure_started(cx));
+        }
+        if record {
+            let target = self.target_of(page, cx);
+            self.nav.visit(target);
         }
         cx.notify();
     }
@@ -562,12 +642,12 @@ impl RepoView {
         let conflicts = cx.new(|cx| ConflictPane::new(session.clone(), cx));
         let rebase = cx.new(|cx| RebaseView::new(session.clone(), cx));
         cx.subscribe(&review, |this, _, event: &ReviewEvent, cx| match event {
-            ReviewEvent::Back => this.open_working_tree(cx),
             ReviewEvent::CreatePr => {
                 this.page = Page::PullRequests;
                 this.review.update(cx, |review, _| review.close());
                 this.sync_visibility(cx);
                 this.pull_requests.update(cx, |prs, cx| prs.open_create(cx));
+                this.nav.visit(NavTarget::PullRequests { creating: true });
                 cx.notify();
             }
         })
@@ -625,9 +705,6 @@ impl RepoView {
         cx.subscribe(
             &file_insights,
             |this, _, event: &FileInsightsEvent, cx| match event {
-                FileInsightsEvent::Back => {
-                    this.show(this.file_insights_return, cx);
-                }
                 FileInsightsEvent::Commit(id) => {
                     this.show(Page::History, cx);
                     this.history
@@ -639,7 +716,14 @@ impl RepoView {
         Self {
             session,
             page: last_main,
-            file_insights_return: Page::Changes,
+            nav: {
+                let mut nav = NavHistory::new();
+                nav.visit(match last_main {
+                    Page::History => NavTarget::History,
+                    _ => NavTarget::Changes,
+                });
+                nav
+            },
             last_main,
             changes_filter,
             saved_ui: saved_ui.clone(),
@@ -725,7 +809,6 @@ impl RepoView {
     fn inspect_file(&mut self, file: FileVersion, mode: FileMode, cx: &mut Context<Self>) {
         self.file_insights
             .update(cx, |insights, cx| insights.open(file, mode, cx));
-        self.file_insights_return = self.page;
         self.show(Page::FileInsights, cx);
     }
 
@@ -1489,7 +1572,8 @@ impl Render for RepoView {
         let toggle_sidebar = cx.entity();
         let open_conflicts = cx.entity();
         let open_rebase = cx.entity();
-        let back_reflog = cx.entity();
+        let (nav_back, nav_forward) = (cx.entity(), cx.entity());
+        let (can_back, can_forward) = (self.can_nav_back(), self.can_nav_forward());
         let jump_head = cx.entity();
         let view_header = div()
             .flex()
@@ -1504,6 +1588,26 @@ impl Render for RepoView {
             .bg(hsla(p.bg_panel))
             .border_b_1()
             .border_color(hsla(p.line))
+            .child(
+                Button::new("nav-back", "")
+                    .tooltip("Back (Alt+Left)")
+                    .icon(IconName::ArrowLeft)
+                    .ghost()
+                    .compact()
+                    .disabled(!can_back)
+                    .on_click(move |_, _, cx| nav_back.update(cx, |view, cx| view.nav_back(cx))),
+            )
+            .child(
+                Button::new("nav-forward", "")
+                    .tooltip("Forward (Alt+Right)")
+                    .icon(IconName::ArrowRight)
+                    .ghost()
+                    .compact()
+                    .disabled(!can_forward)
+                    .on_click(move |_, _, cx| {
+                        nav_forward.update(cx, |view, cx| view.nav_forward(cx))
+                    }),
+            )
             .children(can_show_sidebar.then(|| {
                 Button::new("toggle-sidebar", "")
                     .tooltip("Toggle sidebar (Ctrl+B)")
@@ -1569,14 +1673,6 @@ impl Render for RepoView {
                             .child(tracking)
                     }))
             })
-            .children((self.page == Page::Reflog).then(|| {
-                Button::new("reflog-back-workspace", "← Back to History")
-                    .ghost()
-                    .compact()
-                    .on_click(move |_, _, cx| {
-                        back_reflog.update(cx, |view, cx| view.show(Page::History, cx));
-                    })
-            }))
             .children(
                 (self.was_paused && !self.was_rebase_edit && self.page != Page::Conflicts).then(
                     || {
@@ -2180,7 +2276,16 @@ impl Render for RepoView {
             sheet = sheet.ml(px(SPACE_2));
         }
 
+        let (mouse_back, mouse_forward) = (cx.entity(), cx.entity());
         let mut root = div()
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                move |_, _, cx| mouse_back.update(cx, |view, cx| view.nav_back(cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                move |_, _, cx| mouse_forward.update(cx, |view, cx| view.nav_forward(cx)),
+            )
             .flex()
             .flex_1()
             .min_h(px(0.))

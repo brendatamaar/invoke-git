@@ -63,11 +63,14 @@ pub enum IconName {
     Switch,
     Pencil,
     Gear,
+    ArrowLeft,
+    ArrowRight,
+    Keyboard,
 }
 
 impl IconName {
     #[cfg(test)]
-    pub const ALL: [IconName; 44] = [
+    pub const ALL: [IconName; 47] = [
         IconName::Branch,
         IconName::Tag,
         IconName::Stash,
@@ -112,6 +115,9 @@ impl IconName {
         IconName::Switch,
         IconName::Pencil,
         IconName::Gear,
+        IconName::ArrowLeft,
+        IconName::ArrowRight,
+        IconName::Keyboard,
     ];
 }
 
@@ -315,6 +321,27 @@ pub fn icon_polylines(name: IconName) -> &'static [&'static [(f32, f32)]] {
         IconName::ChevronDown => &[&[(0.24, 0.38), (0.50, 0.64), (0.76, 0.38)]],
         IconName::ChevronUp => &[&[(0.24, 0.64), (0.50, 0.38), (0.76, 0.64)]],
         IconName::ChevronRight => &[&[(0.38, 0.24), (0.64, 0.50), (0.38, 0.76)]],
+        IconName::ArrowLeft => &[
+            &[(0.82, 0.50), (0.18, 0.50)],
+            &[(0.42, 0.26), (0.18, 0.50), (0.42, 0.74)],
+        ],
+        IconName::ArrowRight => &[
+            &[(0.18, 0.50), (0.82, 0.50)],
+            &[(0.58, 0.26), (0.82, 0.50), (0.58, 0.74)],
+        ],
+        IconName::Keyboard => &[
+            &[
+                (0.12, 0.30),
+                (0.88, 0.30),
+                (0.88, 0.70),
+                (0.12, 0.70),
+                (0.12, 0.30),
+            ],
+            &[(0.26, 0.44), (0.30, 0.44)],
+            &[(0.46, 0.44), (0.54, 0.44)],
+            &[(0.70, 0.44), (0.74, 0.44)],
+            &[(0.30, 0.58), (0.70, 0.58)],
+        ],
         IconName::Worktree => &[&[
             (0.16, 0.28),
             (0.42, 0.28),

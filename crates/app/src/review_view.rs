@@ -48,7 +48,6 @@ const COUNTED_FILES: usize = 300;
 
 pub enum ReviewEvent {
     /// Leave the review for the Changes page.
-    Back,
     /// Open the Pull / Merge Request creation form for this branch (P9).
     CreatePr,
 }
@@ -904,11 +903,6 @@ impl Render for ReviewPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         let ring = focus::ring_color(cx);
-        let back = |cx: &mut Context<Self>| {
-            let this = cx.entity();
-            Button::new("review-back", "Back to changes")
-                .on_click(move |_, _, cx| this.update(cx, |_, cx| cx.emit(ReviewEvent::Back)))
-        };
         let centered = |text: String, extra: Option<gpui::AnyElement>, cx: &mut Context<Self>| {
             div()
                 .flex()
@@ -931,8 +925,7 @@ impl Render for ReviewPane {
                 return centered("Reading what would be pushed…".into(), None, cx);
             }
             Phase::Failed(error) => {
-                let button = back(cx).into_any_element();
-                return centered(error.clone(), Some(button), cx);
+                return centered(error.clone(), None, cx);
             }
             Phase::Ready(ready) => ready,
         };
@@ -946,16 +939,15 @@ impl Render for ReviewPane {
                 .as_ref()
                 .is_some_and(|p| p.local.is_some() && p.upstream.is_some());
             let pr_this = cx.entity();
-            let mut actions = div().flex().gap(px(SPACE_2)).child(back(cx));
-            if has_upstream && self.can_create_request {
-                actions = actions.child(
+            let actions = (has_upstream && self.can_create_request).then(|| {
+                div().flex().gap(px(SPACE_2)).child(
                     Button::new("review-create-pr", "Create Pull / Merge Request")
                         .primary()
                         .on_click(move |_, _, cx| {
                             pr_this.update(cx, |_, cx| cx.emit(ReviewEvent::CreatePr))
                         }),
-                );
-            }
+                )
+            });
             return centered(
                 if self.pushed.as_ref().is_some_and(|pushed| {
                     pushed.head == key.head
@@ -966,7 +958,7 @@ impl Render for ReviewPane {
                 } else {
                     format!("Nothing to push. This branch has no commits to send to {target}.")
                 },
-                Some(actions.into_any_element()),
+                actions.map(IntoElement::into_any_element),
                 cx,
             );
         }
@@ -1546,7 +1538,6 @@ impl Render for ReviewPane {
                     .child(push_scope),
             )
             .child(div().flex_1())
-            .child(back(cx))
             .child(push_button);
 
         let resize_aside = cx.entity();

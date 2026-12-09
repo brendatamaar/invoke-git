@@ -566,7 +566,6 @@ impl Render for HistoryPane {
             .children(more_menu);
 
         let center_col = if file_open {
-            let back_detail = self.detail.clone();
             let close_detail = self.detail.clone();
             let summary = self.detail.read(cx).open_commit_summary();
             let mut file_bar = div()
@@ -579,19 +578,9 @@ impl Render for HistoryPane {
                 .gap(px(SPACE_2))
                 .bg(hsla(p.bg_panel))
                 .border_b_1()
-                .border_color(hsla(p.line))
-                .child(
-                    Button::new("history-file-back", "← Back to graph")
-                        .ghost()
-                        .compact()
-                        .tooltip("Close file diff and return to commit graph")
-                        .on_click(move |_, _, cx| {
-                            back_detail.update(cx, |detail, cx| detail.close_file(cx));
-                        }),
-                );
+                .border_color(hsla(p.line));
             if let Some((short, subject)) = summary {
                 file_bar = file_bar
-                    .child(div().h(px(14.)).w(px(1.)).bg(hsla(p.line)))
                     .child(
                         div()
                             .flex_none()
