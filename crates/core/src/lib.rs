@@ -18,6 +18,7 @@ pub mod notes;
 pub mod ops;
 pub mod rebase;
 pub mod reflog;
+pub mod remote;
 pub mod search;
 pub mod stash;
 pub mod state;
@@ -55,6 +56,10 @@ pub use ops::{
 };
 pub use rebase::{PlanError, RebaseAction, RebaseOrigin, RebasePause, RebasePlan, RebaseState};
 pub use reflog::{ReflogEntry, ReflogTarget, ResetMode};
+pub use remote::{
+    IdentityProblem, RemoteNameProblem, UrlProblem, forge_web_url, normalize_identity,
+    remote_name_problem_text, url_problem_text, validate_remote_name, validate_remote_url,
+};
 pub use stash::StashEntry;
 pub use state::{
     Action, AutoStashPull, BranchRefusal, CommitRefusal, Conflicts, DiskState, FileChange,

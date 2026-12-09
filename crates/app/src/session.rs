@@ -51,6 +51,8 @@ pub struct RepoSession {
     pub discovered: Discovered,
     pub state: RepoState,
     pub blame: shell::blame::BlameReader,
+    /// B7: guarded sidebar / repo-menu operations outside the op machine.
+    pub quick: shell::quick::QuickOps,
     /// Why the watcher could not start, if it could not: the repo still
     /// works, but only changes made here show up.
     pub watch_error: Option<String>,
@@ -87,6 +89,7 @@ impl RepoSession {
             discovered,
             state,
             blame: shell::blame::BlameReader::new(git.clone(), paths.clone()),
+            quick: shell::quick::QuickOps::new(git.clone(), paths.clone()),
             watch_error,
             events,
             runner: Arc::new(Self::git_runner(git.clone(), paths.clone())),

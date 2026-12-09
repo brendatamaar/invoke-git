@@ -167,6 +167,8 @@ pub struct RepoView {
     file_insights: Entity<FileInsights>,
     commit: Entity<CommitBox>,
     branches: Entity<BranchPanel>,
+    /// B7: the header "Repo" menu (identity, forge, quick tools).
+    repo_menu: Entity<crate::repo_settings::RepoMenu>,
     sync_buttons: Entity<SyncButtons>,
     sync_strip: Entity<SyncStrip>,
     review: Entity<ReviewPane>,
@@ -636,6 +638,7 @@ impl RepoView {
         })
         .detach();
         let branches = cx.new(|cx| BranchPanel::new(session.clone(), cx));
+        let repo_menu = cx.new(|cx| crate::repo_settings::RepoMenu::new(session.clone(), cx));
         let sync_buttons = cx.new(|cx| SyncButtons::new(session.clone(), cx));
         let sync_strip = cx.new(|cx| SyncStrip::new(session.clone(), cx));
         let review = cx.new(|cx| ReviewPane::new(session.clone(), cx));
@@ -745,6 +748,7 @@ impl RepoView {
             file_insights,
             commit,
             branches,
+            repo_menu,
             sync_buttons,
             sync_strip,
             review,
@@ -1694,6 +1698,7 @@ impl Render for RepoView {
                     })
             }))
             .child(div().flex_1().min_w(px(SPACE_2)))
+            .child(self.repo_menu.clone())
             .children((self.page != Page::Review).then(|| self.sync_buttons.clone()));
 
         let mut banners = div().flex().flex_col().flex_none().gap(px(SPACE_2));

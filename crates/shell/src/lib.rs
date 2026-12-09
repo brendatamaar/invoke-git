@@ -55,6 +55,7 @@ pub mod history;
 pub mod outgoing;
 pub mod precondition;
 pub mod progress;
+pub mod quick;
 pub mod read;
 pub mod rebase;
 pub mod reflog;
