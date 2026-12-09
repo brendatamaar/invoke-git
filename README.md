@@ -4,7 +4,7 @@
 
 A fast, native desktop Git client. Built end to end in Rust with a GPU-rendered [GPUI](https://www.gpui.rs/) interface.
 
-**Status:** Pre-release. All v0.1–v0.3 feature and daily-driver UX phases (`P0`–`P12a`) are complete; the pre-release and public release gate (`P12`) is next. See [docs/PLAN.md](docs/PLAN.md) and [docs/PRD.md](docs/PRD.md).
+**Status:** Beta (`v0.3.0-beta.1`, Windows x64). All v0.1–v0.3 feature and daily-driver UX phases (`P0`–`P12a`), formal verification (`F0`–`F6`), bugfixes (`P13`–`P22`), and Beta readiness phases (`B1`–`B8`) are complete; 2-week daily-driver dogfooding (`P12`) is next. See [docs/PLAN.md](docs/PLAN.md), [docs/PLAN_BETA.md](docs/PLAN_BETA.md), and [docs/PRD.md](docs/PRD.md).
 
 ## Features
 

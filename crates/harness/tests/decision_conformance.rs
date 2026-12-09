@@ -389,14 +389,15 @@ fn r05b_rebase_control_refuses_swapped_origin() {
             format!("edit {}\npick {}\n", o_ids[0], o_ids[1]),
         )
         .unwrap();
-        let script = format!(
-            "cp {} \"$1\"",
-            harness::gitdir::quote(&todo_path.display().to_string())
+        let todo_arg = todo_path.display().to_string().replace('\\', "/");
+        let editor = format!(
+            "sh -c 'cp \"$1\" \"$2\"' _ {}",
+            harness::gitdir::quote(&todo_arg)
         );
         let mut cmd = std::process::Command::new("git");
         cmd.current_dir(&repo.paths.workdir)
             .args(["rebase", "-i", o_up])
-            .env("GIT_SEQUENCE_EDITOR", format!("sh -c '{script}' _"));
+            .env("GIT_SEQUENCE_EDITOR", editor);
         for (k, v) in &repo.env {
             cmd.env(k, v);
         }

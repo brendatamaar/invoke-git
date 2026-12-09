@@ -29,7 +29,7 @@ Semua fase di bawah wajib mengikuti `AGENTS.md`:
 | B5 | Workspace Ergonomics: Drag-and-Drop, Tab Menu, Zoom & File Filter | #7, #12 | done | B2 (zoom/pref) | B1, B3, B4, B6, B7 |
 | B6 | Context Menu File & Commit Graph (History) | #8, #9 | done | B2 (external editor) | B1, B3, B4, B5, B7 |
 | B7 | Sidebar Upgrades & Repository Settings / Quick Menu | #10, #11 | done | B2 (external editor) | B1, B3, B4, B5, B6 |
-| B8 | Beta Packaging, Verification & Release Tag (`v0.3.0-beta.1`) | Gate | todo | B1–B7 | - |
+| B8 | Beta Packaging, Verification & Release Tag (`v0.3.0-beta.1`) | Gate | done | B1–B7 | - |
 
 > Catatan paralelisme: `B1`–`B4` dapat dikerjakan paralel sepenuhnya. `B5`–`B7` menyentuh area UI berbeda (`workspace`/`tabs`, `repo_view`/`history_view`, `branch_panel`/repo menu) dan hanya membaca struct preferences dari `B2`.
 
