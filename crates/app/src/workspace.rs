@@ -27,6 +27,8 @@ use crate::paths;
 use crate::persist::{self, RecentEntry, Saved};
 use crate::repo_view::{RepoView, RepoViewEvent};
 use crate::session::RepoSession;
+use crate::settings::{self, AppSettings, PullModePref};
+use crate::settings_view::{self, SettingsEvent, SettingsGlobal, SettingsView};
 use crate::setup;
 use crate::tabs::{Active, Tabs};
 
@@ -43,6 +45,7 @@ actions!(
         FocusNext,
         FocusPrev,
         OpenPalette,
+        OpenSettings,
         ToggleSearch,
         ToggleSidebar,
         UndoLast,
@@ -59,6 +62,16 @@ fn display_path(path: &std::path::Path) -> String {
     } else {
         text
     }
+}
+
+/// The configured git binary when it works, otherwise auto-detection.
+fn detect_git(settings: &AppSettings) -> Result<Git, SetupError> {
+    if let Some(path) = settings.custom_git()
+        && let Ok(git) = Git::detect(path)
+    {
+        return Ok(git);
+    }
+    Git::detect_with_fallback()
 }
 
 fn now_unix() -> i64 {
@@ -92,6 +105,10 @@ pub struct Workspace {
     cloning: Option<(Entity<CloneView>, Subscription)>,
     palette: Entity<CommandPalette>,
     pending_search: bool,
+    /// The Settings modal, when open.
+    settings: Option<(Entity<SettingsView>, Subscription)>,
+    pending_settings: bool,
+    refocus: bool,
     pub focus: FocusHandle,
     title: String,
     _palette_sub: Subscription,
@@ -126,7 +143,7 @@ impl Workspace {
             },
         );
         let mut workspace = Self {
-            git: Git::detect_with_fallback(),
+            git: detect_git(&settings_view::current(cx)),
             tabs: Tabs::new(),
             active_repo: None,
             recent: persist::load_recent_entries(),
@@ -138,12 +155,16 @@ impl Workspace {
             cloning: None,
             palette,
             pending_search: false,
+            settings: None,
+            pending_settings: false,
+            refocus: false,
             focus: cx.focus_handle(),
             title: String::new(),
             _palette_sub: palette_sub,
             _welcome_filter_sub: welcome_filter_sub,
         };
         workspace.probe_recent(cx);
+        workspace.start_auto_fetch(cx);
         workspace.restore(restore, open, cx);
         workspace
     }
@@ -188,8 +209,90 @@ impl Workspace {
         .detach();
     }
 
+    /// Background fetch: wakes twice a minute and fetches every open repo
+    /// once the configured interval has passed (never when it is off).
+    fn start_auto_fetch(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut last = std::time::Instant::now();
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                let Ok(minutes) =
+                    this.update(cx, |_, cx| settings_view::current(cx).auto_fetch_minutes)
+                else {
+                    return;
+                };
+                if minutes == 0 {
+                    last = std::time::Instant::now();
+                    continue;
+                }
+                if !settings::auto_fetch_due(minutes, last.elapsed().as_secs()) {
+                    continue;
+                }
+                last = std::time::Instant::now();
+                let alive = this
+                    .update(cx, |this, cx| {
+                        for repo in this.tabs.items().to_vec() {
+                            repo.update(cx, |view, cx| view.trigger_fetch(cx));
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
+        let view = cx.new(|cx| SettingsView::new(settings_view::current(cx), cx));
+        let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| match event {
+            SettingsEvent::Changed(next) => this.apply_settings(next.clone(), cx),
+            SettingsEvent::Closed => {
+                this.settings = None;
+                this.refocus = true;
+                cx.notify();
+            }
+        });
+        view.focus_handle(cx).focus(window, cx);
+        self.settings = Some((view, subscription));
+        cx.notify();
+    }
+
+    /// Saves the new settings and applies what can change live.
+    fn apply_settings(&mut self, next: AppSettings, cx: &mut Context<Self>) {
+        let previous = settings_view::current(cx);
+        settings::save(&next);
+        if previous.theme != next.theme {
+            let os_dark = matches!(
+                cx.window_appearance(),
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+            );
+            set_theme(settings::resolve_theme(next.theme, os_dark), cx);
+        }
+        if previous.default_pull_mode != next.default_pull_mode {
+            persist::set_pull_mode(match next.default_pull_mode {
+                PullModePref::Merge => invoke_core::PullMode::Merge,
+                PullModePref::Rebase => invoke_core::PullMode::Rebase,
+            });
+        }
+        if previous.custom_git_path != next.custom_git_path
+            && let Ok(git) = detect_git(&next)
+        {
+            // A half-typed path keeps the working git; new tabs use the new one.
+            self.git = Ok(git);
+        }
+        cx.set_global(SettingsGlobal(next));
+        cx.notify();
+    }
+
     fn retry_setup(&mut self, cx: &mut Context<Self>) {
-        self.git = Git::detect_with_fallback();
+        self.git = detect_git(&settings_view::current(cx));
         cx.notify();
     }
 
@@ -862,6 +965,13 @@ impl Workspace {
                 },
                 action: PaletteAction::ToggleTheme,
             },
+            PaletteItem {
+                title: "Open Settings".into(),
+                subtitle: Some("Appearance".into()),
+                shortcut: Some("Ctrl+,".into()),
+                icon: IconName::Gear,
+                action: PaletteAction::OpenSettings,
+            },
         ]);
         for entry in &self.recent {
             items.push(PaletteItem {
@@ -989,6 +1099,10 @@ impl Workspace {
                 };
                 set_theme(next, cx);
             }
+            PaletteAction::OpenSettings => {
+                self.pending_settings = true;
+                cx.notify();
+            }
         }
     }
 
@@ -1034,6 +1148,7 @@ impl Workspace {
             })
             .collect();
         let (select, close, new, palette) = (cx.entity(), cx.entity(), cx.entity(), cx.entity());
+        let settings = cx.entity();
         TabBar::new(
             items,
             self.tabs.active_index(),
@@ -1042,6 +1157,9 @@ impl Workspace {
             move |_, cx| new.update(cx, |this, cx| this.show_welcome(cx)),
         )
         .on_palette(move |window, cx| palette.update(cx, |this, cx| this.open_palette(window, cx)))
+        .on_settings(move |window, cx| {
+            settings.update(cx, |this, cx| this.open_settings(window, cx))
+        })
     }
 }
 
@@ -1049,6 +1167,12 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.pending_search) {
             self.open_commit_search(window, cx);
+        }
+        if std::mem::take(&mut self.pending_settings) {
+            self.open_settings(window, cx);
+        }
+        if std::mem::take(&mut self.refocus) {
+            self.focus.focus(window, cx);
         }
         let p = cx.palette();
         let title = self.window_title(cx);
@@ -1063,6 +1187,9 @@ impl Render for Workspace {
             .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
                 this.open_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSearch, window, cx| {
                 this.toggle_search(window, cx);
@@ -1083,6 +1210,7 @@ impl Render for Workspace {
         if let Err(error) = &self.git {
             return root.child(self.render_setup(error, cx));
         }
+        let settings_overlay = self.settings.as_ref().map(|(view, _)| view.clone());
         let content = match self.tabs.active() {
             Active::Welcome => self.render_welcome(cx),
             Active::Repo(index) => self.tabs.items()[index].clone().into_any_element(),
@@ -1090,5 +1218,6 @@ impl Render for Workspace {
         root.child(self.render_tab_bar(cx))
             .child(div().flex().flex_1().min_h(px(0.)).child(content))
             .child(self.palette.clone())
+            .children(settings_overlay)
     }
 }

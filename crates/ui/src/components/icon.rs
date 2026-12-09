@@ -62,11 +62,12 @@ pub enum IconName {
     Lock,
     Switch,
     Pencil,
+    Gear,
 }
 
 impl IconName {
     #[cfg(test)]
-    pub const ALL: [IconName; 43] = [
+    pub const ALL: [IconName; 44] = [
         IconName::Branch,
         IconName::Tag,
         IconName::Stash,
@@ -110,6 +111,7 @@ impl IconName {
         IconName::Lock,
         IconName::Switch,
         IconName::Pencil,
+        IconName::Gear,
     ];
 }
 
@@ -624,6 +626,34 @@ pub fn icon_polylines(name: IconName) -> &'static [&'static [(f32, f32)]] {
             (0.16, 0.66),
             (0.66, 0.16),
         ]],
+        IconName::Gear => &[
+            &[
+                (0.5, 0.14),
+                (0.62, 0.2),
+                (0.76, 0.24),
+                (0.8, 0.38),
+                (0.86, 0.5),
+                (0.8, 0.62),
+                (0.76, 0.76),
+                (0.62, 0.8),
+                (0.5, 0.86),
+                (0.38, 0.8),
+                (0.24, 0.76),
+                (0.2, 0.62),
+                (0.14, 0.5),
+                (0.2, 0.38),
+                (0.24, 0.24),
+                (0.38, 0.2),
+                (0.5, 0.14),
+            ],
+            &[
+                (0.5, 0.38),
+                (0.62, 0.5),
+                (0.5, 0.62),
+                (0.38, 0.5),
+                (0.5, 0.38),
+            ],
+        ],
     }
 }
 

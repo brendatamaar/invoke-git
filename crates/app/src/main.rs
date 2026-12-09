@@ -29,6 +29,8 @@ mod repo_view;
 mod review;
 mod review_view;
 mod session;
+mod settings;
+mod settings_view;
 mod setup;
 mod staging;
 mod sync;
@@ -42,7 +44,8 @@ use gpui::{
 
 use workspace::{
     CloseTab, FocusNext, FocusPrev, InitRepository, JumpToHead, NewTab, NextTab, OpenPalette,
-    OpenRepository, PreviousTab, Refresh, ToggleSearch, ToggleSidebar, UndoLast, Workspace,
+    OpenRepository, OpenSettings, PreviousTab, Refresh, ToggleSearch, ToggleSidebar, UndoLast,
+    Workspace,
 };
 
 fn main() {
@@ -52,7 +55,16 @@ fn main() {
         // Reads honour the user's git config like git does, so Git for
         // Windows' `core.autocrlf=true` gives the same status and diffs.
         shell::use_user_config(true);
+        // Saved preferences apply before the first window renders.
+        let saved_settings = settings::load();
+        let os_dark = matches!(
+            cx.window_appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        );
+        ui::set_theme(settings::resolve_theme(saved_settings.theme, os_dark), cx);
+        cx.set_global(settings_view::SettingsGlobal(saved_settings));
         cx.bind_keys([
+            KeyBinding::new("ctrl-,", OpenSettings, None),
             KeyBinding::new("ctrl-o", OpenRepository, None),
             KeyBinding::new("ctrl-shift-o", InitRepository, None),
             KeyBinding::new("ctrl-t", NewTab, None),

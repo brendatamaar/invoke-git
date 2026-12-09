@@ -40,6 +40,7 @@ pub struct TabBar {
     on_close: OnIndex,
     on_new: OnNew,
     on_palette: Option<OnNew>,
+    on_settings: Option<OnNew>,
 }
 
 impl TabBar {
@@ -58,12 +59,19 @@ impl TabBar {
             on_close: Rc::new(on_close),
             on_new: Rc::new(on_new),
             on_palette: None,
+            on_settings: None,
         }
     }
 
     /// Adds a compact Command Palette trigger (`Ctrl+K`) on the right of the tab bar.
     pub fn on_palette(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_palette = Some(Rc::new(handler));
+        self
+    }
+
+    /// Adds a gear button (`Ctrl+,`) that opens Settings.
+    pub fn on_settings(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_settings = Some(Rc::new(handler));
         self
     }
 }
@@ -235,6 +243,14 @@ impl RenderOnce for TabBar {
                             .ghost()
                             .compact()
                             .on_click(move |_, window, cx| open_palette(window, cx))
+                    }))
+                    .children(self.on_settings.map(|open_settings| {
+                        Button::new("tab-settings", "Settings")
+                            .icon(IconName::Gear)
+                            .shortcut("Ctrl+,")
+                            .ghost()
+                            .compact()
+                            .on_click(move |_, window, cx| open_settings(window, cx))
                     }))
                     .child(
                         Button::new("theme-toggle", theme_label)
