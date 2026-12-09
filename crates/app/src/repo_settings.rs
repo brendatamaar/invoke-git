@@ -641,7 +641,6 @@ impl Render for RepoMenu {
                     .tooltip("Repository settings and quick tools")
                     .icon(IconName::Gear)
                     .ghost()
-                    .compact()
                     .on_click(move |_, _, cx| toggle.update(cx, |this, cx| this.toggle(cx))),
             )
             .children(menu)

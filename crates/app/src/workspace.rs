@@ -867,23 +867,27 @@ impl Workspace {
         self.remember_closed(closed, cx);
     }
 
-    fn dismiss_overlay(&mut self, cx: &mut Context<Self>) {
-        if self.tab_menu.take().is_some() {
+    fn dismiss_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dismissed = if self.tab_menu.take().is_some() {
             cx.notify();
-            return;
-        }
-        if self.about_open {
+            true
+        } else if self.about_open {
             self.about_open = false;
             cx.notify();
-            return;
-        }
-        if self.settings.take().is_some() {
+            true
+        } else if self.settings.take().is_some() {
             self.refocus = true;
             cx.notify();
-            return;
-        }
-        if let Some(repo) = self.tabs.active_item().cloned() {
-            let _ = repo.update(cx, |view, cx| view.dismiss_overlay(cx));
+            true
+        } else if let Some(repo) = self.tabs.active_item().cloned() {
+            repo.update(cx, |view, cx| view.dismiss_overlay(cx))
+        } else {
+            false
+        };
+        if dismissed {
+            // Clear focus from whichever button opened the menu so Esc does
+            // not leave a stray focus_visible ring behind.
+            self.focus.focus(window, cx);
         }
     }
 
@@ -1650,8 +1654,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleShortcuts, window, cx| {
                 this.shortcuts.update(cx, |s, cx| s.toggle(window, cx));
             }))
-            .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| {
-                this.dismiss_overlay(cx);
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.dismiss_overlay(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSearch, window, cx| {
                 this.toggle_search(window, cx);

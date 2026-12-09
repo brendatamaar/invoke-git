@@ -256,7 +256,7 @@ impl RenderOnce for Button {
         let handle = focus::handle_with_tab_stop(&self.id, !disabled, window, cx);
         let (height, pad_x, radius) = match self.size {
             ButtonSize::Default => (ROW_LIST, SPACE_3, RADIUS_MD),
-            ButtonSize::Compact => (ROW_DIFF, SPACE_2, RADIUS_SM),
+            ButtonSize::Compact => (ROW_DIFF + SPACE_1, SPACE_2, RADIUS_SM),
         };
         let mut button = div()
             .id(self.id)

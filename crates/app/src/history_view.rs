@@ -214,8 +214,22 @@ impl HistoryPane {
             cx.notify();
             return true;
         }
-        self.detail
+        if self
+            .detail
             .update(cx, |detail, cx| detail.dismiss_overlay(cx))
+        {
+            return true;
+        }
+        if self.detail.read(cx).has_open_file() {
+            self.detail.update(cx, |detail, cx| detail.close_file(cx));
+            cx.notify();
+            return true;
+        }
+        if self.detail.read(cx).has_commit() {
+            self.close_detail(cx);
+            return true;
+        }
+        false
     }
 
     fn set_scope(&mut self, scope: HistoryScope, cx: &mut Context<Self>) {
