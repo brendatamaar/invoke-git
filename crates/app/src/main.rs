@@ -52,9 +52,9 @@ use gpui::{
 };
 
 use workspace::{
-    CloseTab, FocusNext, FocusPrev, InitRepository, JumpToHead, NavBack, NavForward, NewTab,
-    NextTab, OpenPalette, OpenRepository, OpenSettings, PreviousTab, Refresh, ToggleSearch,
-    ToggleShortcuts, ToggleSidebar, UndoLast, Workspace, ZoomIn, ZoomOut, ZoomReset,
+    CloseTab, DismissOverlay, FocusNext, FocusPrev, InitRepository, JumpToHead, NavBack,
+    NavForward, NewTab, NextTab, OpenPalette, OpenRepository, OpenSettings, PreviousTab, Refresh,
+    ToggleSearch, ToggleShortcuts, ToggleSidebar, UndoLast, Workspace, ZoomIn, ZoomOut, ZoomReset,
 };
 
 fn main() {
@@ -88,6 +88,7 @@ fn main() {
             KeyBinding::new("alt-left", NavBack, None),
             KeyBinding::new("alt-right", NavForward, None),
             KeyBinding::new("ctrl-/", ToggleShortcuts, None),
+            KeyBinding::new("escape", DismissOverlay, None),
             KeyBinding::new("ctrl-=", ZoomIn, None),
             KeyBinding::new("ctrl-+", ZoomIn, None),
             KeyBinding::new("ctrl--", ZoomOut, None),

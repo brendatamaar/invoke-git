@@ -358,6 +358,19 @@ impl BranchPanel {
         });
     }
 
+    pub fn dismiss_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.menu_open {
+            self.menu_open = false;
+            cx.notify();
+            return true;
+        }
+        if !matches!(self.form, Form::None) {
+            self.close(cx);
+            return true;
+        }
+        false
+    }
+
     fn open(&mut self, form: Form, text: &str, cx: &mut Context<Self>) {
         self.form = form;
         self.editor

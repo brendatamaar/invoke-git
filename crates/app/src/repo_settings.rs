@@ -197,6 +197,19 @@ impl RepoMenu {
         }
     }
 
+    pub fn dismiss_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.dialog.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.open {
+            self.open = false;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     fn workdir(&self, cx: &Context<Self>) -> PathBuf {
         self.session.read(cx).discovered.paths.workdir.clone()
     }

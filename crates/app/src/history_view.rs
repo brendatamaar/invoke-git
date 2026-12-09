@@ -200,6 +200,24 @@ impl HistoryPane {
         self.set_detail_width(DETAIL_W, cx);
     }
 
+    pub fn dismiss_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.modal.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.row_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.more_menu_open {
+            self.more_menu_open = false;
+            cx.notify();
+            return true;
+        }
+        self.detail
+            .update(cx, |detail, cx| detail.dismiss_overlay(cx))
+    }
+
     fn set_scope(&mut self, scope: HistoryScope, cx: &mut Context<Self>) {
         if self.scope != scope {
             self.scope = scope;
@@ -455,9 +473,7 @@ impl Render for HistoryPane {
                             })
                             .ok();
                     });
-                let short_copy = short.clone();
-                let (short_pane, message_pane, forge_pane) =
-                    (copy_pane.clone(), copy_pane.clone(), copy_pane.clone());
+                let (message_pane, forge_pane) = (copy_pane.clone(), copy_pane.clone());
                 let forge_url = self
                     .row_remote
                     .as_deref()
@@ -606,24 +622,6 @@ impl Render for HistoryPane {
                             .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
                             .children(here_items)
                             .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
-                            .child(
-                                MenuItem::new(
-                                    "row-menu-copy-short",
-                                    IconName::Copy,
-                                    "Copy short hash",
-                                )
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        short_copy.clone(),
-                                    ));
-                                    short_pane
-                                        .update(cx, |pane, cx| {
-                                            pane.row_menu = None;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                }),
-                            )
                             .child(
                                 MenuItem::new(
                                     "row-menu-copy-message",

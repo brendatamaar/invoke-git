@@ -40,6 +40,7 @@ pub const GROUPS: &[ShortcutGroup] = &[
             s("Ctrl+K", "Command palette"),
             s("Ctrl+P", "Open settings"),
             s("Ctrl+/", "Keyboard shortcuts"),
+            s("Esc", "Close active menu or dialog"),
         ],
     },
     ShortcutGroup {

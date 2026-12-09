@@ -134,6 +134,10 @@ pub struct CommitDetail {
     selected: Option<usize>,
     on_select: OnSelect,
     on_copy: OnAction,
+    on_copy_short: Option<OnAction>,
+    hash_menu_open: bool,
+    on_toggle_hash_menu: Option<OnAction>,
+    on_close_hash_menu: Option<OnAction>,
     copied_hash: bool,
     on_close: Option<OnAction>,
     actions_menu_open: bool,
@@ -158,6 +162,10 @@ impl CommitDetail {
             selected,
             on_select: Rc::new(on_select),
             on_copy: Rc::new(on_copy),
+            on_copy_short: None,
+            hash_menu_open: false,
+            on_toggle_hash_menu: None,
+            on_close_hash_menu: None,
             copied_hash: false,
             on_close: None,
             actions_menu_open: false,
@@ -182,6 +190,21 @@ impl CommitDetail {
 
     pub fn copied_hash(mut self, copied: bool) -> Self {
         self.copied_hash = copied;
+        self
+    }
+
+    /// Turns the hash pill into a dropdown offering Copy short hash and Copy full hash.
+    pub fn hash_menu(
+        mut self,
+        open: bool,
+        on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+        on_close: impl Fn(&mut Window, &mut App) + 'static,
+        on_copy_short: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.hash_menu_open = open;
+        self.on_toggle_hash_menu = Some(Rc::new(on_toggle));
+        self.on_close_hash_menu = Some(Rc::new(on_close));
+        self.on_copy_short = Some(Rc::new(on_copy_short));
         self
     }
 
@@ -250,7 +273,14 @@ impl RenderOnce for CommitDetail {
         let hash_pill = {
             let id = ElementId::from("commit-copy-hash-pill");
             let handle = focus::handle(&id, window, cx);
-            let tip: SharedString = format!("Copy full commit hash ({short})").into();
+            let has_menu = self.on_toggle_hash_menu.is_some();
+            let tip: SharedString = if has_menu {
+                format!("Copy commit hash ({short})").into()
+            } else {
+                format!("Copy full commit hash ({short})").into()
+            };
+            let on_toggle_hash = self.on_toggle_hash_menu.clone();
+            let on_copy_click = on_copy.clone();
             let mut pill = div()
                 .id(id)
                 .track_focus(&handle)
@@ -267,7 +297,13 @@ impl RenderOnce for CommitDetail {
                 .cursor_pointer()
                 .focus_visible(move |style| focus::inset_ring(style, ring))
                 .tooltip(move |_, cx| text_tooltip(tip.clone(), cx))
-                .on_click(move |_, window, cx| on_copy(window, cx));
+                .on_click(move |_, window, cx| {
+                    if let Some(toggle) = &on_toggle_hash {
+                        toggle(window, cx);
+                    } else {
+                        on_copy_click(window, cx);
+                    }
+                });
             if self.copied_hash {
                 pill = pill
                     .bg(hsla(p.add_bg))
@@ -280,10 +316,49 @@ impl RenderOnce for CommitDetail {
                     .border_color(hsla(p.line))
                     .text_color(hsla(p.ink))
                     .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-                    .child(short)
-                    .child(Icon::new(IconName::Copy).small().color(p.ink_muted));
+                    .child(short.clone())
+                    .child(Icon::new(IconName::Copy).small().color(p.ink_muted))
+                    .children(has_menu.then(|| {
+                        Icon::new(if self.hash_menu_open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .small()
+                        .color(p.ink_muted)
+                    }));
             }
-            pill
+            let on_close_hash = self.on_close_hash_menu;
+            let on_copy_short = self.on_copy_short;
+            let full_preview = info.hash.clone();
+            let popover = (self.hash_menu_open && has_menu).then(|| {
+                let on_copy_full = on_copy.clone();
+                let mut menu = menu_surface("commit-hash-popover", SIDEBAR, cx)
+                    .absolute()
+                    .top(px(ROW_DIFF + SPACE_1 + 2.0))
+                    .left(px(0.))
+                    .on_mouse_down_out(move |_, window, cx| {
+                        cx.stop_propagation();
+                        if let Some(close) = &on_close_hash {
+                            close(window, cx);
+                        }
+                    })
+                    .child(menu_label("COPY HASH", cx));
+                if let Some(copy_short) = on_copy_short {
+                    menu = menu.child(
+                        MenuItem::new("commit-copy-short-hash", IconName::Copy, "Copy short hash")
+                            .description(short.clone())
+                            .on_click(move |_, window, cx| copy_short(window, cx)),
+                    );
+                }
+                menu = menu.child(
+                    MenuItem::new("commit-copy-full-hash", IconName::Copy, "Copy full hash")
+                        .description(full_preview)
+                        .on_click(move |_, window, cx| on_copy_full(window, cx)),
+                );
+                deferred(menu)
+            });
+            div().relative().flex_none().child(pill).children(popover)
         };
 
         let mut refs_strip = div()

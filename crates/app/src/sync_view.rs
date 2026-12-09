@@ -116,6 +116,15 @@ impl SyncButtons {
     pub fn set_suppress_primary(&mut self, suppress: bool) {
         self.suppress_primary = suppress;
     }
+
+    pub fn dismiss_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.pull_menu_open {
+            self.pull_menu_open = false;
+            cx.notify();
+            return true;
+        }
+        false
+    }
 }
 
 impl Render for SyncButtons {

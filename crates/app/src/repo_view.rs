@@ -820,6 +820,24 @@ impl RepoView {
         cx.notify();
     }
 
+    /// Closes the topmost open menu, dropdown, or dialog in this repo tab.
+    pub fn dismiss_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.repo_menu.update(cx, |m, cx| m.dismiss_overlay(cx)) {
+            return true;
+        }
+        if self.file_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.sync_buttons.update(cx, |s, cx| s.dismiss_overlay(cx)) {
+            return true;
+        }
+        if self.branches.update(cx, |b, cx| b.dismiss_overlay(cx)) {
+            return true;
+        }
+        self.history.update(cx, |h, cx| h.dismiss_overlay(cx))
+    }
+
     fn filtered_status(&self, mut status: StatusSnapshot, cx: &gpui::App) -> StatusSnapshot {
         let needle = self.changes_filter.read(cx).text().trim().to_lowercase();
         if !needle.is_empty() {

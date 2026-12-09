@@ -59,6 +59,7 @@ actions!(
         NavBack,
         NavForward,
         ToggleShortcuts,
+        DismissOverlay,
         ZoomIn,
         ZoomOut,
         ZoomReset
@@ -866,6 +867,26 @@ impl Workspace {
         self.remember_closed(closed, cx);
     }
 
+    fn dismiss_overlay(&mut self, cx: &mut Context<Self>) {
+        if self.tab_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.about_open {
+            self.about_open = false;
+            cx.notify();
+            return;
+        }
+        if self.settings.take().is_some() {
+            self.refocus = true;
+            cx.notify();
+            return;
+        }
+        if let Some(repo) = self.tabs.active_item().cloned() {
+            let _ = repo.update(cx, |view, cx| view.dismiss_overlay(cx));
+        }
+    }
+
     fn open_tab_menu(&mut self, index: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.tab_menu = Some((index, position));
         cx.notify();
@@ -1628,6 +1649,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(0, cx)))
             .on_action(cx.listener(|this, _: &ToggleShortcuts, window, cx| {
                 this.shortcuts.update(cx, |s, cx| s.toggle(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| {
+                this.dismiss_overlay(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSearch, window, cx| {
                 this.toggle_search(window, cx);

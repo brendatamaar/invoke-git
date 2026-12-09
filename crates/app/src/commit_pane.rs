@@ -128,6 +128,7 @@ pub struct CommitPane {
     /// Numbers each file load.
     request: u64,
     actions_menu_open: bool,
+    hash_menu_open: bool,
     files_collapsed: bool,
     copied_hash: bool,
     /// The right-click menu of a changed file: its row and where it opened.
@@ -202,6 +203,7 @@ impl CommitPane {
             wanted: None,
             request: 0,
             actions_menu_open: false,
+            hash_menu_open: false,
             files_collapsed: false,
             copied_hash: false,
             file_menu: None,
@@ -270,6 +272,7 @@ impl CommitPane {
     }
 
     fn copy_hash(&mut self, hash: String, cx: &mut Context<Self>) {
+        self.hash_menu_open = false;
         cx.write_to_clipboard(ClipboardItem::new_string(hash));
         self.copied_hash = true;
         cx.notify();
@@ -285,6 +288,24 @@ impl CommitPane {
         }));
     }
 
+    pub fn dismiss_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.file_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.hash_menu_open {
+            self.hash_menu_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.actions_menu_open {
+            self.actions_menu_open = false;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     /// Shows `id` (or nothing).
     pub fn show(&mut self, id: Option<CommitId>, cx: &mut Context<Self>) {
         if id == self.wanted && !matches!(self.phase, Phase::Failed(_)) {
@@ -293,6 +314,7 @@ impl CommitPane {
         self.wanted = id;
         self.request += 1;
         self.actions_menu_open = false;
+        self.hash_menu_open = false;
         self.copied_hash = false;
         let Some(id) = id else {
             self.phase = Phase::Nothing;
@@ -552,6 +574,10 @@ impl Render for CommitPane {
                         .child(text)
                 });
 
+                let short_hash = ui::short_hash(&hash).to_owned();
+                let copy_short_ent = copy_ent.clone();
+                let toggle_hash_ent = copy_ent.clone();
+                let close_hash_ent = copy_ent.clone();
                 let detail = CommitDetail::new(
                     info,
                     *selected,
@@ -561,6 +587,26 @@ impl Render for CommitPane {
                     },
                 )
                 .copied_hash(self.copied_hash)
+                .hash_menu(
+                    self.hash_menu_open,
+                    move |_, cx| {
+                        toggle_hash_ent.update(cx, |pane, cx| {
+                            pane.hash_menu_open = !pane.hash_menu_open;
+                            pane.actions_menu_open = false;
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        close_hash_ent.update(cx, |pane, cx| {
+                            pane.hash_menu_open = false;
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        copy_short_ent
+                            .update(cx, |pane, cx| pane.copy_hash(short_hash.clone(), cx));
+                    },
+                )
                 .on_close(move |_, cx| {
                     close_ent.update(cx, |_, cx| cx.emit(CloseCommit));
                 })
