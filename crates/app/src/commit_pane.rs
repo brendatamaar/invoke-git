@@ -548,17 +548,20 @@ impl Render for CommitPane {
                     let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
                     Some(
                         deferred(
-                            anchored().position(position).snap_to_window().child(
-                                menu_surface("commit-file-menu", tokens::SIDEBAR, cx)
-                                    .on_mouse_down_out(move |_, _, cx| {
-                                        outside.update(cx, |pane, cx| {
-                                            pane.file_menu = None;
-                                            cx.notify();
+                            anchored()
+                                .position(position)
+                                .snap_to_window_with_margin(ui::menu_window_margin())
+                                .child(
+                                    menu_surface("commit-file-menu", tokens::SIDEBAR, cx)
+                                        .on_mouse_down_out(move |_, _, cx| {
+                                            outside.update(cx, |pane, cx| {
+                                                pane.file_menu = None;
+                                                cx.notify();
+                                            })
                                         })
-                                    })
-                                    .child(menu_label(name, cx))
-                                    .children(items),
-                            ),
+                                        .child(menu_label(name, cx))
+                                        .children(items),
+                                ),
                         )
                         .into_any_element(),
                     )

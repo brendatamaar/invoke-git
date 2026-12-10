@@ -5,9 +5,9 @@
 //! `small` (`ink-faint`) description, and tokenised hover / active / danger states.
 
 use gpui::{
-    App, ClickEvent, CursorStyle, Div, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    App, ClickEvent, CursorStyle, Div, Edges, ElementId, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use tokens::{
     RADIUS_LG, RADIUS_MD, ROW_DIFF, ROW_LIST, SPACE_1, SPACE_2, SPACE_4, TEXT_BODY_MEDIUM,
@@ -38,6 +38,12 @@ pub fn menu_surface(id: impl Into<ElementId>, min_w: f32, cx: &App) -> Stateful<
         .border_color(hsla(p.line))
         .bg(hsla(p.bg_raised))
         .shadow(shadows(p.shadow_overlay))
+}
+
+/// Gap kept between a floating menu and the window edge (taskbar, title bar)
+/// when `anchored().snap_to_window_with_margin(..)` has to shift it.
+pub fn menu_window_margin() -> Edges<Pixels> {
+    Edges::all(px(SPACE_4))
 }
 
 /// Uppercase `label` section heading inside a popover menu.

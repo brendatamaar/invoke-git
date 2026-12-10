@@ -26,7 +26,8 @@ use tokens::{
 };
 
 use crate::components::{
-    Divider, Icon, IconName, MenuItem, Pill, PillTone, menu_surface, text_tooltip,
+    Divider, Icon, IconName, MenuItem, Pill, PillTone, menu_surface, menu_window_margin,
+    text_tooltip,
 };
 use crate::convert::hsla;
 use crate::focus;
@@ -1034,8 +1035,10 @@ fn context_menu(
         };
     }
     let place = match at {
-        Some(point) => anchored().position(point).snap_to_window(),
-        None => anchored().snap_to_window(),
+        Some(point) => anchored()
+            .position(point)
+            .snap_to_window_with_margin(menu_window_margin()),
+        None => anchored().snap_to_window_with_margin(menu_window_margin()),
     };
     div()
         .absolute()

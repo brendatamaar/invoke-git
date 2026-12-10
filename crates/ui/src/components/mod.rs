@@ -18,7 +18,7 @@ pub use button::{Button, ButtonKind, ButtonSize};
 pub use checkbox::{CheckState, Checkbox};
 pub use divider::Divider;
 pub use icon::{ICON_SIZE, ICON_SIZE_SM, Icon, IconName};
-pub use menu::{MenuItem, menu_label, menu_surface};
+pub use menu::{MenuItem, menu_label, menu_surface, menu_window_margin};
 pub use nav_tabs::{NavTab, NavTabs};
 pub use pill::{Pill, PillTone};
 pub use progress::{ProgressBar, clamp_fraction};

@@ -621,83 +621,94 @@ impl Render for HistoryPane {
                     .ok();
                 });
                 deferred(
-                    anchored().position(position).snap_to_window().child(
-                        menu_surface("commit-row-menu", tokens::SIDEBAR + tokens::SPACE_4, cx)
-                            .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
-                                pane.row_menu = None;
-                                cx.notify();
-                            }))
-                            .child(menu_label("COMMIT ACTIONS", cx))
-                            .children(items)
-                            .child(rebase)
-                            .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
-                            .child(menu_label("RESET CURRENT BRANCH TO HERE", cx))
-                            .children(reset_items)
-                            .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
-                            .children(here_items)
-                            .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
-                            .child(
-                                MenuItem::new(
-                                    "row-menu-copy-message",
-                                    IconName::Copy,
-                                    "Copy commit message",
+                    anchored()
+                        .position(position)
+                        .snap_to_window_with_margin(ui::menu_window_margin())
+                        .child(
+                            menu_surface("commit-row-menu", tokens::SIDEBAR + tokens::SPACE_4, cx)
+                                .on_mouse_down_out(cx.listener(|pane, _, _, cx| {
+                                    pane.row_menu = None;
+                                    cx.notify();
+                                }))
+                                .child(menu_label("COMMIT ACTIONS", cx))
+                                .children(items)
+                                .child(rebase)
+                                .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
+                                .child(menu_label("RESET CURRENT BRANCH TO HERE", cx))
+                                .children(reset_items)
+                                .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
+                                .children(here_items)
+                                .child(div().py(px(SPACE_1 / 2.0)).child(Divider::horizontal()))
+                                .child(
+                                    MenuItem::new(
+                                        "row-menu-copy-message",
+                                        IconName::Copy,
+                                        "Copy commit message",
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            if let Some(text) = message_text() {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    text,
+                                                ));
+                                            }
+                                            message_pane
+                                                .update(cx, |pane, cx| {
+                                                    pane.row_menu = None;
+                                                    cx.notify();
+                                                })
+                                                .ok();
+                                        },
+                                    ),
                                 )
-                                .on_click(move |_, _, cx| {
-                                    if let Some(text) = message_text() {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                    }
-                                    message_pane
-                                        .update(cx, |pane, cx| {
-                                            pane.row_menu = None;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                }),
-                            )
-                            .child(
-                                MenuItem::new(
-                                    "row-menu-open-forge",
-                                    IconName::Cloud,
-                                    "Open commit on forge",
+                                .child(
+                                    MenuItem::new(
+                                        "row-menu-open-forge",
+                                        IconName::Cloud,
+                                        "Open commit on forge",
+                                    )
+                                    .description(if forge_url.is_some() {
+                                        "GitHub or GitLab in your browser"
+                                    } else {
+                                        "No GitHub or GitLab remote"
+                                    })
+                                    .disabled(forge_url.is_none())
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            if let Some(url) = &forge_url {
+                                                cx.open_url(url);
+                                            }
+                                            forge_pane
+                                                .update(cx, |pane, cx| {
+                                                    pane.row_menu = None;
+                                                    cx.notify();
+                                                })
+                                                .ok();
+                                        },
+                                    ),
                                 )
-                                .description(if forge_url.is_some() {
-                                    "GitHub or GitLab in your browser"
-                                } else {
-                                    "No GitHub or GitLab remote"
-                                })
-                                .disabled(forge_url.is_none())
-                                .on_click(move |_, _, cx| {
-                                    if let Some(url) = &forge_url {
-                                        cx.open_url(url);
-                                    }
-                                    forge_pane
-                                        .update(cx, |pane, cx| {
-                                            pane.row_menu = None;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                }),
-                            )
-                            .child(
-                                MenuItem::new(
-                                    "row-menu-copy-hash",
-                                    IconName::Copy,
-                                    "Copy full hash",
-                                )
-                                .description(format!("Copy {short} to clipboard"))
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        full_hash.clone(),
-                                    ));
-                                    copy_pane
-                                        .update(cx, |pane, cx| {
-                                            pane.row_menu = None;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                }),
-                            ),
-                    ),
+                                .child(
+                                    MenuItem::new(
+                                        "row-menu-copy-hash",
+                                        IconName::Copy,
+                                        "Copy full hash",
+                                    )
+                                    .description(format!("Copy {short} to clipboard"))
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                full_hash.clone(),
+                                            ));
+                                            copy_pane
+                                                .update(cx, |pane, cx| {
+                                                    pane.row_menu = None;
+                                                    cx.notify();
+                                                })
+                                                .ok();
+                                        },
+                                    ),
+                                ),
+                        ),
                 )
             });
 

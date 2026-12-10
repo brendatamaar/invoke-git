@@ -1029,9 +1029,14 @@ impl Workspace {
                 Self::copy_tab_path,
             ));
         Some(
-            deferred(anchored().position(position).snap_to_window().child(menu))
-                .with_priority(2)
-                .into_any_element(),
+            deferred(
+                anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(ui::menu_window_margin())
+                    .child(menu),
+            )
+            .with_priority(2)
+            .into_any_element(),
         )
     }
 
