@@ -6,6 +6,10 @@ A fast, native desktop Git client. Built end to end in Rust with a GPU-rendered 
 
 **Status:** Beta (`v0.3.0-beta.1`, Windows x64). All v0.1–v0.3 feature and daily-driver UX phases (`P0`–`P12a`), formal verification (`F0`–`F6`), bugfixes (`P13`–`P22`), and Beta readiness phases (`B1`–`B8`) are complete; 2-week daily-driver dogfooding (`P12`) is next. See [docs/PLAN.md](docs/PLAN.md), [docs/PLAN_BETA.md](docs/PLAN_BETA.md), and [docs/PRD.md](docs/PRD.md).
 
+## Download (beta)
+
+Grab the latest `invoke-git-<version>-win-x64.zip` from [Releases](https://github.com/brendatamaar/invoke-git/releases), unzip it and run `invoke-git.exe` (Windows x64, Git is bundled). The build is not code signed, so SmartScreen asks for **More info, Run anyway** on first launch. Found a bug? Use [Issues](https://github.com/brendatamaar/invoke-git/issues/new/choose) and paste *Settings, About & Diagnostics, Copy Diagnostics*. See [CHANGELOG.md](CHANGELOG.md).
+
 ## Features
 
 - **Daily workflow & staging:** Multi-repo tabs (open, init, clone with progress and cancel), separate Changes and History views, file/hunk/line staging and unstaging (including binary, mode, and symlink handling), undoable discard, commit and amend with subject-length guidance and per-worktree saved drafts.
