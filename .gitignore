@@ -3,3 +3,6 @@
 
 # Apalache output from `quint verify`
 _apalache-out/
+
+# Windows portable package output (cargo xtask package-windows)
+/dist/
