@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to Invoke Git. Versions follow [SemVer](https://semver.org/);
+a `-beta.N` suffix marks a pre-release.
+
+## [0.3.0-beta.1]
+
+First public beta, Windows x64 (portable folder, unsigned).
+
+### Added
+- Window opens maximized; crash log written to `%APPDATA%\Invoke Git\logs`;
+  About & Diagnostics with Copy Diagnostics and Open Logs Folder.
+- Passive update alert (one GET to the GitHub releases list, no telemetry,
+  can be turned off in Settings).
+- Settings panel (Ctrl+P) with persisted preferences, zoom, external editor
+  and terminal.
+- Back/forward navigation, keyboard shortcuts cheat sheet (Ctrl+/) and a
+  command palette (Ctrl+K) that closes with Esc or the X button.
+- Git Activity drawer (read-only log of the git commands the app ran).
+- Tab context menu, drag and drop, changes file filter.
+- File and commit context menus: ignore, reveal, open in editor, save and apply
+  patches, reset soft/mixed/hard, checkout detached, compare with HEAD,
+  create branch or tag here, open on forge.
+- Sidebar upgrades and a repository settings quick menu.
+- Interactive rebase editor redesign: action picker popover, per-action colour
+  strip, indented squash/fixup rows, struck-through drops, summary chips with
+  the resulting commit count.
+
+### Changed
+- Context menus keep a 16px gap from the window edge.
+- Esc dismisses the topmost menu or dialog.
+
+### Known limitations
+- Windows x64 only; the build is not code signed, so SmartScreen warns on first run.
+- Portable folder, no installer and no auto-update (the app only tells you a new version exists).

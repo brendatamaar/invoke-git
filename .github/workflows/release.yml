@@ -1,0 +1,82 @@
+# Release: pushing a `v*` tag builds the Windows portable package and publishes
+# a GitHub release. A tag with a `-` (for example `v0.3.0-beta.1`) is marked as
+# a pre-release. The in-app update check reads this releases list.
+#
+#   git tag v0.3.0-beta.1 && git push origin v0.3.0-beta.1
+#
+# Release notes come from docs/release-notes/<tag>.md when that file exists.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: Package (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Tag must match the app version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $line = Select-String -Path crates/app/Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1
+          $version = $line.Matches[0].Groups[1].Value
+          if ($tag -ne $version) {
+            Write-Error "Tag v$tag does not match crates/app version $version"
+            exit 1
+          }
+
+      - name: Cache cargo and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/package
+          key: release-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: release-cargo-
+
+      - name: Package (release build and bundled MinGit)
+        run: cargo xtask package-windows
+
+      - name: Zip and checksum
+        shell: pwsh
+        run: |
+          $name = "invoke-git-${{ github.ref_name }}-win-x64"
+          New-Item -ItemType Directory -Force out | Out-Null
+          Rename-Item dist/windows $name
+          Compress-Archive -Path "dist/$name" -DestinationPath "out/$name.zip" -CompressionLevel Optimal
+          $hash = (Get-FileHash "out/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii "out/$name.zip.sha256"
+          Get-Content "out/$name.zip.sha256"
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ghArgs = @("release", "create", $tag, "--title", "Invoke Git $tag", "--verify-tag")
+          if ($tag.Contains("-")) { $ghArgs += "--prerelease" }
+          $notes = "docs/release-notes/$tag.md"
+          if (Test-Path $notes) { $ghArgs += @("--notes-file", $notes) } else { $ghArgs += "--generate-notes" }
+          $ghArgs += (Get-ChildItem out | ForEach-Object { $_.FullName })
+          gh @ghArgs
