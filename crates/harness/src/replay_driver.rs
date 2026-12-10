@@ -670,13 +670,19 @@ impl<'t> Driver<'t> {
                 let editor = twin.paths.git_dir.join("twin-seq-editor.sh");
                 fs::write(
                     &editor,
-                    format!("#!/bin/sh\ncp '{}' \"$1\"\n", seq.to_string_lossy()),
+                    format!(
+                        "#!/bin/sh\ncp '{}' \"$1\"\n",
+                        seq.to_string_lossy().replace('\\', "/")
+                    ),
                 )
                 .expect("write twin seq editor");
                 make_executable(&editor);
                 let _ = twin.git_with_env(
                     &["rebase", "-i", &upstream],
-                    &[("GIT_SEQUENCE_EDITOR", editor.as_os_str())],
+                    &[(
+                        "GIT_SEQUENCE_EDITOR",
+                        std::ffi::OsStr::new(&editor.to_string_lossy().replace('\\', "/")),
+                    )],
                 );
             }
             WriteRequest::Continue { operation, .. } => {
@@ -1628,13 +1634,19 @@ impl<'t> Driver<'t> {
                     let editor = dir.paths.git_dir.join("outside-seq-editor.sh");
                     fs::write(
                         &editor,
-                        format!("#!/bin/sh\ncp '{}' \"$1\"\n", seq.to_string_lossy()),
+                        format!(
+                            "#!/bin/sh\ncp '{}' \"$1\"\n",
+                            seq.to_string_lossy().replace('\\', "/")
+                        ),
                     )
                     .expect("write outside seq editor");
                     make_executable(&editor);
                     let res = dir.git_with_env(
                         &["rebase", "-i", "main"],
-                        &[("GIT_SEQUENCE_EDITOR", editor.as_os_str())],
+                        &[(
+                            "GIT_SEQUENCE_EDITOR",
+                            std::ffi::OsStr::new(&editor.to_string_lossy().replace('\\', "/")),
+                        )],
                     );
                     assert!(res.ok, "outside rebase -i on b failed: {}", res.stderr);
                 }
