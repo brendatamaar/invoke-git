@@ -868,7 +868,10 @@ impl Workspace {
     }
 
     fn dismiss_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dismissed = if self.tab_menu.take().is_some() {
+        let dismissed = if self.palette.read(cx).is_open() {
+            self.palette.update(cx, |palette, cx| palette.close(cx));
+            true
+        } else if self.tab_menu.take().is_some() {
             cx.notify();
             true
         } else if self.about_open {

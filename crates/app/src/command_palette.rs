@@ -14,7 +14,7 @@ use tokens::{
 };
 use ui::convert::{hsla, shadows};
 use ui::focus;
-use ui::{EditorEvent, Icon, IconName, TextEditor, TextStyleExt, ThemeExt};
+use ui::{Button, EditorEvent, Icon, IconName, TextEditor, TextStyleExt, ThemeExt};
 
 /// What running a palette entry asks the workspace or active repo to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,6 +210,7 @@ impl Render for CommandPalette {
         let p = cx.palette();
         let backdrop_close = cx.entity();
         let key_entity = cx.entity();
+        let close_button = cx.entity();
 
         let mut list = div()
             .id("palette-results")
@@ -352,7 +353,17 @@ impl Render for CommandPalette {
                     .border_b_1()
                     .border_color(hsla(p.line))
                     .child(Icon::new(IconName::Search).color(p.ink_muted))
-                    .child(div().flex_1().min_w(px(0.)).child(self.editor.clone())),
+                    .child(div().flex_1().min_w(px(0.)).child(self.editor.clone()))
+                    .child(
+                        Button::new("command-palette-close", "")
+                            .tooltip("Close (Esc)")
+                            .icon(IconName::Close)
+                            .ghost()
+                            .compact()
+                            .on_click(move |_, _, cx| {
+                                close_button.update(cx, |this, cx| this.close(cx));
+                            }),
+                    ),
             )
             .child(list)
             .child(
