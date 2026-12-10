@@ -45,6 +45,15 @@ impl Sandbox {
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));
         fs::create_dir_all(&root).unwrap();
+        // CI temp dirs can be an 8.3 short name (`RUNNER~1`) or a symlink
+        // (`/var` on macOS) while git reports the resolved path, so resolve the
+        // sandbox root once and compare like with like.
+        let root = fs::canonicalize(&root).unwrap();
+        let root = PathBuf::from(
+            root.to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_owned(),
+        );
         let global = root.join("gitconfig");
         // Allow local file:// protocol for submodule fixture repos inside the
         // temp sandbox only; production runs never alter user git config.
