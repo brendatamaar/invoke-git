@@ -825,6 +825,9 @@ impl RepoView {
         if self.repo_menu.update(cx, |m, cx| m.dismiss_overlay(cx)) {
             return true;
         }
+        if self.rebase.update(cx, |r, cx| r.dismiss_overlay(cx)) {
+            return true;
+        }
         if self.file_menu.take().is_some() {
             cx.notify();
             return true;

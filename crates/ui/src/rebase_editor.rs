@@ -5,17 +5,21 @@
 //! All colours, typography, spacing, radii and row heights come from `tokens`.
 //! The model (`RebaseEditorModel`) is pure and tested independently of GPUI.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, CursorStyle, ElementId, EventEmitter, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnchoredPositionMode, Context, CursorStyle, ElementId, EventEmitter, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 use invoke_core::{Oid, PlanError, RebaseAction, RebasePlan};
 use tokens::{
-    RADIUS_MD, RADIUS_SM, ROW_LIST, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_8,
+    RADIUS_MD, RADIUS_SM, ROW_DIFF, ROW_LIST, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_8,
     TEXT_BODY, TEXT_BODY_MEDIUM, TEXT_CODE_SMALL, TEXT_SMALL, TEXT_TITLE,
 };
 
-use crate::components::{Banner, BannerKind, Button, Pill, PillTone};
+use crate::components::{
+    Banner, BannerKind, Button, Pill, PillTone, menu_surface, menu_window_margin,
+};
 use crate::convert::hsla;
 use crate::focus;
 use crate::text::TextStyleExt;
@@ -100,6 +104,19 @@ pub struct ActionCounts {
     pub fixup: usize,
     pub edit: usize,
     pub drop: usize,
+}
+
+impl ActionCounts {
+    /// Commits in the plan before the rebase.
+    pub const fn total(&self) -> usize {
+        self.pick + self.squash + self.fixup + self.edit + self.drop
+    }
+
+    /// Commits left after the rebase: squash and fixup meld into the previous
+    /// kept commit and drop removes one, so only pick and edit survive.
+    pub const fn resulting(&self) -> usize {
+        self.pick + self.edit
+    }
 }
 
 /// Pure, testable model of the interactive rebase plan being edited.
@@ -228,8 +245,8 @@ pub struct RebaseEditor {
     model: RebaseEditorModel,
     source_label: SharedString,
     upstream_label: SharedString,
-    /// Row index whose action picker menu is currently open.
-    open_menu: Option<usize>,
+    /// Row index whose action picker popover is open, and where it opened.
+    open_menu: Option<(usize, Point<Pixels>)>,
     /// Row index currently being dragged with the primary mouse button.
     dragging: Option<usize>,
     /// Row index currently hovered as the drop target while dragging.
@@ -300,13 +317,21 @@ impl RebaseEditor {
         }
     }
 
-    fn toggle_menu(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.open_menu = if self.open_menu == Some(index) {
-            None
-        } else {
-            Some(index)
+    fn toggle_menu(&mut self, index: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.open_menu = match self.open_menu {
+            Some((open, _)) if open == index => None,
+            _ => Some((index, at)),
         };
         cx.notify();
+    }
+
+    /// Closes the action popover; `true` when one was open (for Esc handling).
+    pub fn dismiss_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_open = self.open_menu.take().is_some();
+        if was_open {
+            cx.notify();
+        }
+        was_open
     }
 
     fn start_drag(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -340,6 +365,132 @@ impl RebaseEditor {
             cx.notify();
         }
     }
+
+    /// The action picker for row `index`, drawn above everything at `at`.
+    ///
+    /// A transparent window-sized backdrop closes it on an outside click; the
+    /// menu is clamped to stay `menu_window_margin` away from the window edges.
+    fn action_popover(
+        &self,
+        index: usize,
+        current: RebaseAction,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = cx.palette();
+        let ring = focus::ring_color(cx);
+        let viewport = window.viewport_size();
+        let margin = menu_window_margin().top;
+        let width = px(SPACE_8 * 8.0);
+        let item_h = ROW_LIST + SPACE_4;
+        let height = px(item_h * ALL_ACTIONS.len() as f32 + SPACE_3);
+        let left = at.x.min(viewport.width - width - margin).max(margin);
+        let top = if at.y + height + margin > viewport.height {
+            (at.y - height - px(SPACE_2)).max(margin)
+        } else {
+            at.y + px(SPACE_1)
+        };
+
+        let mut menu = menu_surface("rebase-action-menu", SPACE_8 * 8.0, cx)
+            .w(width)
+            .absolute()
+            .left(left)
+            .top(top)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for action in ALL_ACTIONS {
+            let chosen = current == action;
+            let accent = action_accent(action, p);
+            let pick_ent = cx.entity();
+            let pick_id = ElementId::from(("rebase-pick-action", index * 8 + action as usize));
+            let pick_focus = focus::handle(&pick_id, window, cx);
+            let hover_bg = hsla(p.bg_hover);
+            menu = menu.child(
+                div()
+                    .id(pick_id)
+                    .track_focus(&pick_focus)
+                    .tab_stop(true)
+                    .flex()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .px(px(SPACE_2))
+                    .py(px(SPACE_1 + 2.0))
+                    .rounded(px(RADIUS_MD))
+                    .cursor_pointer()
+                    .when(chosen, |item| item.bg(hsla(p.bg_hover)))
+                    .hover(move |style| style.bg(hover_bg))
+                    .focus_visible(move |style| focus::ring(style, ring))
+                    .on_click(move |_, _, cx| {
+                        pick_ent.update(cx, |this, cx| this.set_action(index, action, cx));
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(hsla(accent)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .text_style(&TEXT_BODY_MEDIUM, cx)
+                                    .text_color(hsla(accent))
+                                    .child(action_label(action)),
+                            )
+                            .child(
+                                div()
+                                    .text_style(&TEXT_SMALL, cx)
+                                    .text_color(hsla(p.ink_faint))
+                                    .child(action_description(action)),
+                            ),
+                    )
+                    .children(chosen.then(|| {
+                        div()
+                            .flex_none()
+                            .text_style(&TEXT_BODY_MEDIUM, cx)
+                            .text_color(hsla(p.accent))
+                            .child("✓")
+                    })),
+            );
+        }
+
+        let close = cx.entity();
+        deferred(
+            anchored()
+                .position_mode(AnchoredPositionMode::Window)
+                .position(point(px(0.), px(0.)))
+                .child(
+                    div()
+                        .id("rebase-action-backdrop")
+                        .relative()
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            close.update(cx, |this, cx| {
+                                this.dismiss_overlay(cx);
+                            });
+                        })
+                        .child(menu),
+                ),
+        )
+        .with_priority(2)
+    }
+}
+
+/// Solid colour of an action (left strip, dots): neutral for pick, accent for the
+/// two melds, warning for edit and the removal ink for drop.
+fn action_accent(action: RebaseAction, p: &tokens::Palette) -> tokens::Rgba {
+    match action {
+        RebaseAction::Pick => p.ink_faint,
+        RebaseAction::Squash | RebaseAction::Fixup => p.accent,
+        RebaseAction::Edit => p.warning,
+        RebaseAction::Drop => p.remove_ink,
+    }
 }
 
 fn action_colors(action: RebaseAction, p: &tokens::Palette) -> (tokens::Rgba, tokens::Rgba) {
@@ -351,30 +502,6 @@ fn action_colors(action: RebaseAction, p: &tokens::Palette) -> (tokens::Rgba, to
     }
 }
 
-fn format_counts(counts: ActionCounts) -> String {
-    let mut parts = Vec::new();
-    if counts.pick > 0 {
-        parts.push(format!("{} pick", counts.pick));
-    }
-    if counts.squash > 0 {
-        parts.push(format!("{} squash", counts.squash));
-    }
-    if counts.fixup > 0 {
-        parts.push(format!("{} fixup", counts.fixup));
-    }
-    if counts.edit > 0 {
-        parts.push(format!("{} edit", counts.edit));
-    }
-    if counts.drop > 0 {
-        parts.push(format!("{} drop", counts.drop));
-    }
-    if parts.is_empty() {
-        "No commits".into()
-    } else {
-        parts.join(" · ")
-    }
-}
-
 impl Render for RebaseEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
@@ -383,6 +510,57 @@ impl Render for RebaseEditor {
         let counts = self.model.counts();
         let row_count = self.model.rows().len();
         let can_start = validation.is_none() && self.start_disabled_reason.is_none();
+
+        let mut summary = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(SPACE_2))
+            .pt(px(SPACE_1));
+        for (action, count) in [
+            (RebaseAction::Pick, counts.pick),
+            (RebaseAction::Squash, counts.squash),
+            (RebaseAction::Fixup, counts.fixup),
+            (RebaseAction::Edit, counts.edit),
+            (RebaseAction::Drop, counts.drop),
+        ] {
+            if count == 0 {
+                continue;
+            }
+            let (chip_bg, chip_fg) = action_colors(action, p);
+            summary = summary.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(SPACE_1 + 2.0))
+                    .px(px(SPACE_2))
+                    .h(px(ROW_DIFF))
+                    .rounded(px(RADIUS_SM))
+                    .bg(hsla(chip_bg))
+                    .border_1()
+                    .border_color(hsla(p.line))
+                    .text_style(&TEXT_SMALL, cx)
+                    .text_color(hsla(chip_fg))
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(hsla(action_accent(action, p))),
+                    )
+                    .child(format!("{count} {}", action_label(action))),
+            );
+        }
+        summary = summary.child(
+            div()
+                .ml(px(SPACE_2))
+                .text_style(&TEXT_SMALL, cx)
+                .text_color(hsla(p.ink_muted))
+                .child(format!(
+                    "Result: {} → {} commits",
+                    counts.total(),
+                    counts.resulting()
+                )),
+        );
 
         let (cancel, start) = (cx.entity(), cx.entity());
         let header = div()
@@ -415,11 +593,9 @@ impl Render for RebaseEditor {
                         div()
                             .text_style(&TEXT_SMALL, cx)
                             .text_color(hsla(p.ink_muted))
-                            .child(format!(
-                                "Runs top to bottom · drag rows or use arrows to reorder · {}",
-                                format_counts(counts)
-                            )),
-                    ),
+                            .child("Runs top to bottom · drag rows or use arrows to reorder"),
+                    )
+                    .child(summary),
             )
             .child(
                 div()
@@ -481,6 +657,7 @@ impl Render for RebaseEditor {
             );
 
         let mut fold_target: Option<&RebaseRow> = None;
+        let mut popover: Option<gpui::AnyElement> = None;
         for (index, row) in self.model.rows().iter().enumerate() {
             let is_dragged = self.dragging == Some(index);
             let is_drop_target = self.dragging.is_some()
@@ -490,7 +667,11 @@ impl Render for RebaseEditor {
             let row_warn = self.model.row_warning(index);
             let (badge_bg, badge_fg) = action_colors(row.action, p);
             let is_drop = row.action == RebaseAction::Drop;
-            let menu_open = self.open_menu == Some(index);
+            let menu_at = self
+                .open_menu
+                .and_then(|(open, at)| (open == index).then_some(at));
+            let melds = matches!(row.action, RebaseAction::Squash | RebaseAction::Fixup)
+                && fold_target.is_some();
             let effect = match row.action {
                 RebaseAction::Pick | RebaseAction::Edit => {
                     fold_target = Some(row);
@@ -567,8 +748,9 @@ impl Render for RebaseEditor {
                 .focus_visible(move |style| focus::ring(style, ring))
                 .text_style(&TEXT_BODY_MEDIUM, cx)
                 .text_color(hsla(badge_fg))
-                .on_click(move |_, _, cx| {
-                    menu_ent.update(cx, |this, cx| this.toggle_menu(index, cx));
+                .on_click(move |event, _, cx| {
+                    let at = event.position();
+                    menu_ent.update(cx, |this, cx| this.toggle_menu(index, at, cx));
                 })
                 .child(action_label(row.action))
                 .child("▾");
@@ -589,6 +771,7 @@ impl Render for RebaseEditor {
                         .truncate()
                         .text_style(&TEXT_BODY, cx)
                         .text_color(hsla(if is_drop { p.ink_muted } else { p.ink }))
+                        .when(is_drop, |text| text.line_through())
                         .child(row.subject.clone()),
                 )
                 .children(effect.map(|effect| {
@@ -635,6 +818,10 @@ impl Render for RebaseEditor {
                 .id(("rebase-row", index))
                 .flex()
                 .flex_col()
+                .relative()
+                .overflow_hidden()
+                .when(melds, |card| card.ml(px(SPACE_6)))
+                .when(is_drop, |card| card.opacity(0.6))
                 .rounded(px(RADIUS_MD))
                 .border_1()
                 .border_color(hsla(if is_drop_target {
@@ -676,67 +863,23 @@ impl Render for RebaseEditor {
                 .child(author)
                 .child(arrows);
 
-            row_card = row_card.child(main_line);
+            row_card = row_card
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(3.))
+                        .bg(hsla(action_accent(row.action, p))),
+                )
+                .child(main_line);
 
-            if menu_open {
-                let mut menu = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(SPACE_2))
-                    .px(px(SPACE_3))
-                    .py(px(SPACE_2))
-                    .bg(hsla(p.bg_raised))
-                    .border_t_1()
-                    .border_color(hsla(p.line));
-                for action in ALL_ACTIONS {
-                    let chosen = row.action == action;
-                    let (abg, afg) = action_colors(action, p);
-                    let pick_ent = cx.entity();
-                    let pick_id =
-                        ElementId::from(("rebase-pick-action", index * 8 + action as usize));
-                    let pick_focus = focus::handle(&pick_id, window, cx);
-                    let hover_bg = hsla(p.bg_hover);
-                    let mut pick_item = div()
-                        .id(pick_id)
-                        .track_focus(&pick_focus)
-                        .tab_stop(true)
-                        .flex()
-                        .items_center()
-                        .gap(px(SPACE_1))
-                        .px(px(SPACE_2))
-                        .py(px(SPACE_1))
-                        .rounded(px(RADIUS_SM))
-                        .border_1()
-                        .border_color(hsla(if chosen { p.accent } else { p.line_control }))
-                        .bg(hsla(abg))
-                        .cursor_pointer()
-                        .focus_visible(move |style| focus::ring(style, ring))
-                        .on_click(move |_, _, cx| {
-                            pick_ent.update(cx, |this, cx| {
-                                this.set_action(index, action, cx);
-                            });
-                        })
-                        .child(
-                            div()
-                                .text_style(&TEXT_BODY_MEDIUM, cx)
-                                .text_color(hsla(afg))
-                                .child(action_label(action)),
-                        )
-                        .child(
-                            div()
-                                .text_style(&TEXT_SMALL, cx)
-                                .text_color(hsla(p.ink_muted))
-                                .child(action_description(action)),
-                        );
-                    pick_item = if chosen {
-                        pick_item.hover(|style| style.opacity(0.9))
-                    } else {
-                        pick_item.hover(move |style| style.bg(hover_bg))
-                    };
-                    menu = menu.child(pick_item);
-                }
-                row_card = row_card.child(menu);
+            if let Some(at) = menu_at {
+                popover = Some(
+                    self.action_popover(index, row.action, at, window, cx)
+                        .into_any_element(),
+                );
             }
 
             list = list.child(row_card);
@@ -752,6 +895,7 @@ impl Render for RebaseEditor {
             .child(header)
             .children(banner_strip)
             .child(list)
+            .children(popover)
     }
 }
 
@@ -827,6 +971,19 @@ mod tests {
     }
 
     #[test]
+    fn resulting_commits_keep_only_pick_and_edit() {
+        let counts = ActionCounts {
+            pick: 3,
+            squash: 1,
+            fixup: 2,
+            edit: 1,
+            drop: 1,
+        };
+        assert_eq!(counts.total(), 8);
+        assert_eq!(counts.resulting(), 4);
+    }
+
+    #[test]
     fn counts_track_every_action() {
         let mut model = model_of(5);
         model.set_action(1, RebaseAction::Squash);
@@ -882,6 +1039,26 @@ mod tests {
             );
             let any_row_warn = (0..actions.len()).any(|i| model.row_warning(i).is_some());
             prop_assert_eq!(any_row_warn, should_fail);
+        }
+
+        /// The summary never loses or invents a commit: total is the row count and
+        /// the result is exactly the pick and edit rows.
+        #[test]
+        fn summary_counts_agree_with_the_rows(
+            actions in prop::collection::vec(arb_action(), 0..12),
+        ) {
+            let mut model = model_of(actions.len() as u8);
+            for (i, action) in actions.iter().copied().enumerate() {
+                model.set_action(i, action);
+            }
+            let counts = model.counts();
+            prop_assert_eq!(counts.total(), actions.len());
+            let kept = actions
+                .iter()
+                .filter(|a| matches!(a, RebaseAction::Pick | RebaseAction::Edit))
+                .count();
+            prop_assert_eq!(counts.resulting(), kept);
+            prop_assert!(counts.resulting() <= counts.total());
         }
     }
 }

@@ -261,6 +261,14 @@ impl RebaseView {
             .update(cx, |session, cx| session.deliver(event, cx));
     }
 
+    /// Esc: closes the editor's open action popover; `true` when one was open.
+    pub fn dismiss_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        match &self.stage {
+            Stage::Editing { editor, .. } => editor.update(cx, |ed, cx| ed.dismiss_overlay(cx)),
+            _ => false,
+        }
+    }
+
     fn sync_editor_guard(&self, cx: &mut Context<Self>) {
         if let Stage::Editing { editor, .. } = &self.stage {
             let reason = self.editor_start_blocker(cx).map(SharedString::from);
