@@ -1591,10 +1591,13 @@ impl Workspace {
                 if repo.paths.git_dir != repo.common_dir {
                     title.push_str(" · Worktree");
                 }
+                let summary = Summary::of(&session.state);
+                let badge = summary.badge().into();
                 TabItem {
                     title: title.into(),
                     path: display_path(workdir).into(),
-                    badge: Summary::of(&session.state).badge().into(),
+                    branch: summary.head.into(),
+                    badge,
                 }
             })
             .collect();
