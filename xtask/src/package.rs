@@ -62,7 +62,15 @@ pub fn package_windows() -> Result<(), String> {
         run(
             "download MinGit",
             Command::new(system32("curl.exe"))
-                .args(["--fail", "--silent", "--show-error", "--location", "-o"])
+                .args([
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    "--location",
+                    "--retry",
+                    "3",
+                    "-o",
+                ])
                 .arg(&zip)
                 .arg(mingit_url()),
         )?;
@@ -128,6 +136,22 @@ fn system32(tool: &str) -> PathBuf {
 }
 
 fn sha256_of(path: &Path) -> Result<String, String> {
+    // A file that was just downloaded can stay locked for a moment (antivirus
+    // scan on CI runners), so retry a few times before giving up.
+    let mut last = String::new();
+    for attempt in 0..5 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        match sha256_once(path) {
+            Ok(hash) => return Ok(hash),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+fn sha256_once(path: &Path) -> Result<String, String> {
     // `-Command` joins every later argument into the script text, so the
     // path cannot follow as `$args[0]`. An environment variable carries it
     // as data: no quoting, and no path text is ever parsed as PowerShell.
@@ -138,7 +162,11 @@ fn sha256_of(path: &Path) -> Result<String, String> {
         .output()
         .map_err(|e| format!("Get-FileHash failed to start: {e}"))?;
     if !output.status.success() {
-        return Err(format!("Get-FileHash failed: {}", output.status));
+        return Err(format!(
+            "Get-FileHash failed: {} ({})",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
