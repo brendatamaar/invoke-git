@@ -159,6 +159,10 @@ fn sha256_once(path: &Path) -> Result<String, String> {
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg("(Get-FileHash -Algorithm SHA256 -LiteralPath $env:INVOKE_HASH_PATH -ErrorAction Stop).Hash")
         .env("INVOKE_HASH_PATH", path)
+        // A PowerShell 7 parent (the release workflow runs pwsh) exports its own
+        // PSModulePath, which Windows PowerShell 5.1 cannot load Get-FileHash
+        // from. Drop it so the child uses its default module path.
+        .env_remove("PSModulePath")
         .output()
         .map_err(|e| format!("Get-FileHash failed to start: {e}"))?;
     if !output.status.success() {
