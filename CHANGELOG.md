@@ -3,6 +3,17 @@
 All notable changes to Invoke Git. Versions follow [SemVer](https://semver.org/);
 a `-beta.N` suffix marks a pre-release.
 
+## [Unreleased]
+
+### Added
+- Direct push with smart review safety checks: Push split button in the header
+  and **Push now** (`Ctrl+Shift+P` / Command Palette) push routine small
+  feature-branch commits directly, while automatically opening Review with a
+  reason banner for force pushes, unresolved to-do notes, protected branches
+  (`main` by default), new branches, diverged branches, or >5 commits.
+- **Review before push** (`Always` / `Smart` / `Required only`) and
+  **Protected branches** settings in Settings → Git.
+
 ## [0.3.0-beta.1]
 
 First public beta, Windows x64 (portable folder, unsigned).

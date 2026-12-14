@@ -16,7 +16,7 @@ It is the second tool in the Invoke developer suite, after Invoke (API platform)
 
 1. **Blazing fast on any repo size**, including monorepos and repos with 1M+ commits. Speed is a feature with budgets, not a vibe (see Performance).
 2. **Never lose work.** Every destructive action is undoable or explicitly confirmed; correctness is enforced by laws and model-based tests.
-3. **Review before push.** Seeing exactly what leaves your machine is a core workflow, not a hidden panel.
+3. **Review before push.** Seeing exactly what leaves your machine is a core workflow, not a hidden panel — mandatory for risky pushes (force pushes, unresolved to-dos, protected branches) and always one click away.
 4. **Beautiful, calm UI** that makes git state obvious at a glance.
 5. **Works with your existing setup:** same credentials, hooks and config as the git CLI in your terminal.
 
