@@ -53,8 +53,9 @@ use gpui::{
 
 use workspace::{
     CloseTab, DismissOverlay, FocusNext, FocusPrev, InitRepository, JumpToHead, NavBack,
-    NavForward, NewTab, NextTab, OpenPalette, OpenRepository, OpenSettings, PreviousTab, Refresh,
-    ToggleSearch, ToggleShortcuts, ToggleSidebar, UndoLast, Workspace, ZoomIn, ZoomOut, ZoomReset,
+    NavForward, NewTab, NextTab, OpenPalette, OpenRepository, OpenSettings, PreviousTab, PushNow,
+    Refresh, ToggleSearch, ToggleShortcuts, ToggleSidebar, UndoLast, Workspace, ZoomIn, ZoomOut,
+    ZoomReset,
 };
 
 fn main() {
@@ -76,6 +77,7 @@ fn main() {
         cx.set_global(settings_view::SettingsGlobal(saved_settings));
         cx.bind_keys([
             KeyBinding::new("ctrl-p", OpenSettings, None),
+            KeyBinding::new("ctrl-shift-p", PushNow, None),
             KeyBinding::new("ctrl-o", OpenRepository, None),
             KeyBinding::new("ctrl-shift-o", InitRepository, None),
             KeyBinding::new("ctrl-t", NewTab, None),

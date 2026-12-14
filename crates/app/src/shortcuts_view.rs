@@ -58,6 +58,7 @@ pub const GROUPS: &[ShortcutGroup] = &[
         items: &[
             s("Ctrl+F", "Filter changed files"),
             s("Ctrl+Enter", "Commit"),
+            s("Ctrl+Shift+P", "Push now (with safety checks)"),
             s("Ctrl+Z", "Undo last Git operation"),
         ],
     },

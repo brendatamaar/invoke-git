@@ -7,7 +7,10 @@ use gpui::{
     AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Window, deferred, div, px,
 };
-use invoke_core::{Event, Notice, OpId, OpPhase, PullMode, RunningOp};
+use invoke_core::{
+    DEFAULT_DIRECT_PUSH_MAX_COMMITS, Event, Notice, OpId, OpPhase, PullMode, PushReviewContext,
+    RunningOp, Tracking, parse_protected_branches, review_reason_text, review_required,
+};
 use tokens::{
     RADIUS_MD, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, TEXT_CODE_SMALL, TEXT_SMALL,
 };
@@ -85,13 +88,19 @@ pub fn while_busy(button: Button, busy: &sync::Busy, session: &Entity<RepoSessio
 pub enum SyncEvent {
     /// Open the pre-push review (task 21); the review has the Push button.
     Review,
+    /// Attempt a direct push, automatically routing to Review if safety rules
+    /// require it (force push, unresolved to-dos, protected branch, etc.).
+    PushDirect {
+        /// `true` when triggered from "Push now" or `Ctrl+Shift+P`.
+        explicit: bool,
+    },
 }
 
-/// Fetch, Pull and Push for the branch that is checked out. Push opens the
-/// review first.
+/// Fetch, Pull and Push for the branch that is checked out.
 pub struct SyncButtons {
     session: Entity<RepoSession>,
     pull_menu_open: bool,
+    push_menu_open: bool,
     suppress_primary: bool,
     _observe: Subscription,
 }
@@ -102,11 +111,13 @@ impl SyncButtons {
     pub fn new(session: Entity<RepoSession>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&session, |this, _, cx| {
             this.pull_menu_open = false;
+            this.push_menu_open = false;
             cx.notify();
         });
         Self {
             session,
             pull_menu_open: false,
+            push_menu_open: false,
             suppress_primary: false,
             _observe: observe,
         }
@@ -118,8 +129,9 @@ impl SyncButtons {
     }
 
     pub fn dismiss_overlay(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.pull_menu_open {
+        if self.pull_menu_open || self.push_menu_open {
             self.pull_menu_open = false;
+            self.push_menu_open = false;
             cx.notify();
             return true;
         }
@@ -168,17 +180,57 @@ impl Render for SyncButtons {
         let behind = plan.as_ref().map_or(0, Plan::behind);
         let ahead = plan.as_ref().map_or(0, Plan::ahead);
         let publishes = plan.as_ref().is_some_and(Plan::publishes);
+        let settings = crate::settings_view::current(cx);
+        let protected = parse_protected_branches(&settings.protected_branches);
+        let sync_review_reason = plan.as_ref().filter(|p| p.can_push()).and_then(|plan| {
+            let target = plan.push_target()?;
+            let ctx = PushReviewContext {
+                target_branch: &target.branch.0,
+                force_with_lease: false,
+                publishes: plan.publishes() || matches!(plan.tracking, Some(Tracking::Gone)),
+                ahead: plan.ahead(),
+                behind: plan.behind(),
+                unresolved_todos: Some(0),
+                protected_branches: &protected,
+                max_direct_commits: DEFAULT_DIRECT_PUSH_MAX_COMMITS,
+            };
+            review_required(settings.review_before_push, false, &ctx)
+        });
+        let direct_main_click = can_push && sync_review_reason.is_none();
         let pull_label = if behind > 0 {
             format!("Pull · {behind}")
         } else {
             "Pull".to_owned()
         };
-        let push_label = if publishes && can_push {
+        let push_label = if direct_main_click {
+            if publishes {
+                "Publish".to_owned()
+            } else if ahead > 0 {
+                format!("Push · {ahead}")
+            } else {
+                "Push".to_owned()
+            }
+        } else if publishes && can_push {
             "Review & publish".to_owned()
         } else if ahead > 0 {
             format!("Review & push · {ahead}")
         } else {
             "Review & push".to_owned()
+        };
+        let push_tooltip = if direct_main_click {
+            plan.as_ref()
+                .and_then(Plan::push_target)
+                .map(|target| {
+                    format!(
+                        "Push directly to {} (opens review if open to-dos remain)",
+                        sync::remote_text(&target)
+                    )
+                })
+                .unwrap_or_default()
+        } else if let Some(reason) = &sync_review_reason {
+            review_reason_text(reason)
+        } else {
+            String::new()
         };
         let fetch_event = plan.as_ref().and_then(Plan::fetch);
         let pull_events = plan
@@ -229,6 +281,7 @@ impl Render for SyncButtons {
                 move |_, _, cx| {
                     toggle.update(cx, |this, cx| {
                         this.pull_menu_open = !this.pull_menu_open;
+                        this.push_menu_open = false;
                         cx.notify();
                     })
                 },
@@ -279,16 +332,90 @@ impl Render for SyncButtons {
             }));
 
         let pushing = running_in(sync::Slot::Push);
+        let push_toggle = cx.entity();
+        let push_click = review.clone();
         let mut push_btn = Button::new("sync-push", busy_label(pushing, push_label))
             .icon(IconName::Push)
+            .tooltip(push_tooltip)
             .disabled(!ready || !can_push)
-            .on_click(move |_, _, cx| review.update(cx, |_, cx| cx.emit(SyncEvent::Review)));
+            .on_click(move |_, _, cx| {
+                push_click.update(cx, |_, cx| {
+                    if direct_main_click {
+                        cx.emit(SyncEvent::PushDirect { explicit: false });
+                    } else {
+                        cx.emit(SyncEvent::Review);
+                    }
+                })
+            })
+            .menu(
+                "sync-push-more",
+                "Push options",
+                !ready || !can_push,
+                move |_, _, cx| {
+                    push_toggle.update(cx, |this, cx| {
+                        this.push_menu_open = !this.push_menu_open;
+                        this.pull_menu_open = false;
+                        cx.notify();
+                    })
+                },
+            )
+            .menu_open(self.push_menu_open && ready && can_push);
         if push_is_primary {
             push_btn = push_btn.primary();
         }
         if let Some(pushing) = pushing {
             push_btn = while_busy(push_btn, pushing, &self.session);
         }
+        let close_push_out = cx.entity();
+        let open_review = cx.entity();
+        let run_push_now = cx.entity();
+        let push_group = div()
+            .relative()
+            .flex()
+            .items_center()
+            .child(push_btn)
+            .children((self.push_menu_open && ready && can_push).then(|| {
+                deferred(
+                    ui::menu_surface("sync-push-popover", SIDEBAR, cx)
+                        .absolute()
+                        .top(px(ROW_LIST + SPACE_1))
+                        .right(px(0.))
+                        .on_mouse_down_out(move |_, _, cx| {
+                            cx.stop_propagation();
+                            close_push_out.update(cx, |this, cx| {
+                                this.push_menu_open = false;
+                                cx.notify();
+                            });
+                        })
+                        .child(ui::menu_label("PUSH ACTIONS", cx))
+                        .child(
+                            ui::MenuItem::new("sync-push-review", IconName::Lines, "Review & push")
+                                .description(
+                                    "Inspect commits, diff, and to-do notes before pushing",
+                                )
+                                .active(!direct_main_click)
+                                .on_click(move |_, _, cx| {
+                                    open_review.update(cx, |this, cx| {
+                                        this.push_menu_open = false;
+                                        cx.emit(SyncEvent::Review);
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            ui::MenuItem::new("sync-push-now", IconName::Push, "Push now")
+                                .description("Push directly when safe (Ctrl+Shift+P)")
+                                .active(direct_main_click)
+                                .on_click(move |_, _, cx| {
+                                    run_push_now.update(cx, |this, cx| {
+                                        this.push_menu_open = false;
+                                        cx.emit(SyncEvent::PushDirect { explicit: true });
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+            }));
 
         let fetching = running_in(sync::Slot::Fetch);
         let mut fetch_btn = Button::new("sync-fetch", busy_label(fetching, "Fetch".to_owned()))
@@ -311,7 +438,7 @@ impl Render for SyncButtons {
             .children(other)
             .child(fetch_btn)
             .child(pull_group)
-            .child(push_btn)
+            .child(push_group)
             .into_any_element()
     }
 }

@@ -37,6 +37,7 @@ pub enum PaletteAction {
     Fetch,
     Pull,
     ReviewAndPush,
+    PushNow,
     Refresh,
     Undo,
     ResetLayout,

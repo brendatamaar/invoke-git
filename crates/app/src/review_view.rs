@@ -14,7 +14,9 @@ use gpui::{
     div, px,
 };
 use invoke_core::notes::{Note, NoteId, open_todos, relocate};
-use invoke_core::{Event, Freshness, LockState, RepoPath, Snapshot};
+use invoke_core::{
+    Event, Freshness, LockState, RepoPath, ReviewReason, Snapshot, review_reason_text,
+};
 use shell::InputsError;
 use shell::commit_detail::{Change, CommitSides, read_commit, read_commit_sides};
 use shell::history::CommitId;
@@ -130,6 +132,8 @@ pub struct ReviewPane {
     file_filter: Entity<TextEditor>,
     _file_filter_sub: Subscription,
     range_changed: bool,
+    /// Set when a direct push was routed to Review with a safety reason.
+    auto_reason: Option<ReviewReason>,
     can_create_request: bool,
     push_request: Option<(invoke_core::OpId, Key)>,
     pushed: Option<Key>,
@@ -185,6 +189,7 @@ impl ReviewPane {
             file_filter,
             _file_filter_sub: file_filter_sub,
             range_changed: false,
+            auto_reason: None,
             can_create_request: false,
             push_request: None,
             pushed: None,
@@ -208,17 +213,19 @@ impl ReviewPane {
         }
     }
 
-    /// The review was opened: read what would be pushed, now.
-    pub fn open(&mut self, cx: &mut Context<Self>) {
+    /// Open the review screen, optionally showing why a direct push was routed here.
+    pub fn open_with_reason(&mut self, reason: Option<ReviewReason>, cx: &mut Context<Self>) {
         self.active = true;
         self.pushed = None;
         self.range_changed = false;
+        self.auto_reason = reason;
         self.reload(false, cx);
     }
 
     pub fn close(&mut self) {
         self.active = false;
         self.phase = Phase::Idle;
+        self.auto_reason = None;
         self.reads += 1;
         self.listings += 1;
         self.requests += 1;
@@ -232,7 +239,10 @@ impl ReviewPane {
             {
                 let key = self.push_request.take().map(|(_, key)| key);
                 self.pushed = match outcome {
-                    invoke_core::OpOutcome::Succeeded => key,
+                    invoke_core::OpOutcome::Succeeded => {
+                        self.auto_reason = None;
+                        key
+                    }
                     _ => None,
                 };
             }
@@ -1598,6 +1608,16 @@ impl Render for ReviewPane {
             .min_h(px(0.))
             .bg(hsla(p.bg_app))
             .child(header)
+            .children(self.auto_reason.as_ref().map(|reason| {
+                div()
+                    .flex_none()
+                    .px(px(SPACE_4))
+                    .py(px(SPACE_2))
+                    .bg(hsla(p.warning_soft))
+                    .text_style(&TEXT_SMALL, cx)
+                    .text_color(hsla(p.warning))
+                    .child(review_reason_text(reason))
+            }))
             .children(self.range_changed.then(|| {
                 div()
                     .flex_none()

@@ -14,8 +14,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 use invoke_core::{
-    BranchName, Event, FileChange, Notice, OpId, Phase, ReadId, RebasePause, RebaseState, RepoPath,
-    Snapshot, StatusSnapshot,
+    BranchName, DEFAULT_DIRECT_PUSH_MAX_COMMITS, Event, FileChange, Notice, OpId, Phase,
+    PushReviewContext, ReadId, RebasePause, RebaseState, RepoPath, ReviewReason, Snapshot,
+    StatusSnapshot, Tracking, parse_protected_branches, review_required,
 };
 use tokens::{
     DIALOG, RADIUS_LG, RADIUS_MD, RADIUS_SM, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
@@ -41,6 +42,7 @@ use crate::file_menu::{Close, FileTarget, Report, file_menu_items};
 use crate::history_view::{HistoryPane, HistoryUiEvent};
 use crate::linger::Linger;
 use crate::nav_history::{NavHistory, NavTarget};
+use crate::notes_db::{self, NotesDb};
 use crate::notice::{self, Tone};
 use crate::pr_view::PrPane;
 use crate::rebase_view::{RebaseView, RebaseViewEvent, origin_label, paused_heading};
@@ -175,6 +177,7 @@ pub struct RepoView {
     sync_buttons: Entity<SyncButtons>,
     sync_strip: Entity<SyncStrip>,
     review: Entity<ReviewPane>,
+    pending_review_reason: Option<ReviewReason>,
     conflicts: Entity<ConflictPane>,
     rebase: Entity<RebaseView>,
     /// An operation was paused the last time the session moved.
@@ -329,7 +332,9 @@ impl RepoView {
         }
         self.sync_visibility(cx);
         if page == Page::Review {
-            self.review.update(cx, |review, cx| review.open(cx));
+            let reason = self.pending_review_reason.take();
+            self.review
+                .update(cx, |review, cx| review.open_with_reason(reason, cx));
         }
         if page == Page::PullRequests {
             self.pull_requests.update(cx, |prs, cx| prs.open(cx));
@@ -380,7 +385,111 @@ impl RepoView {
     }
 
     pub fn open_review(&mut self, cx: &mut Context<Self>) {
+        self.open_review_with_reason(None, cx);
+    }
+
+    pub fn open_review_with_reason(
+        &mut self,
+        reason: Option<ReviewReason>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_review_reason = reason;
         self.show(Page::Review, cx);
+    }
+
+    /// Attempts to push directly, automatically routing to the Review screen
+    /// with a reason when safety rules require review (force push, unresolved
+    /// to-do notes, protected branch, etc.).
+    pub fn push_direct(&mut self, explicit: bool, cx: &mut Context<Self>) {
+        let (plan, repo_key) = {
+            let session = self.session.read(cx);
+            if session.state.ops.running.is_some() {
+                return;
+            }
+            let Some(plan) = sync::plan(&session.state) else {
+                return;
+            };
+            if !plan.can_push() {
+                return;
+            }
+            (plan, notes_db::repo_key(&session.discovered.paths.workdir))
+        };
+        let Some(local_branch) = plan.local.clone() else {
+            return;
+        };
+        let Some(target) = plan.push_target() else {
+            return;
+        };
+        let publishes = plan.publishes() || matches!(plan.tracking, Some(Tracking::Gone));
+        let ahead = plan.ahead();
+        let behind = plan.behind();
+
+        let settings = crate::settings_view::current(cx);
+        let protected = parse_protected_branches(&settings.protected_branches);
+        let sync_ctx = PushReviewContext {
+            target_branch: &target.branch.0,
+            force_with_lease: false,
+            publishes,
+            ahead,
+            behind,
+            unresolved_todos: Some(0),
+            protected_branches: &protected,
+            max_direct_commits: DEFAULT_DIRECT_PUSH_MAX_COMMITS,
+        };
+        if let Some(reason) = review_required(settings.review_before_push, explicit, &sync_ctx) {
+            self.open_review_with_reason(Some(reason), cx);
+            return;
+        }
+
+        // Check unresolved to-do notes in SQLite off the UI thread before pushing.
+        let db = NotesDb::global();
+        let branch_name = local_branch.0.clone();
+        let read = cx.background_executor().spawn(async move {
+            db.notes(&repo_key).ok().map(|notes| {
+                notes
+                    .iter()
+                    .filter(|note| note.branch == branch_name && note.todo && !note.resolved)
+                    .count()
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let unresolved_todos = read.await;
+            let _ = this.update(cx, |this, cx| {
+                let session = this.session.read(cx);
+                if session.state.ops.running.is_some() {
+                    return;
+                }
+                let Some(plan) = sync::plan(&session.state) else {
+                    return;
+                };
+                if !plan.can_push()
+                    || plan.local.as_ref() != Some(&local_branch)
+                    || plan.push_target().as_ref() != Some(&target)
+                {
+                    return;
+                }
+                let publishes = plan.publishes() || matches!(plan.tracking, Some(Tracking::Gone));
+                let settings = crate::settings_view::current(cx);
+                let protected = parse_protected_branches(&settings.protected_branches);
+                let ctx = PushReviewContext {
+                    target_branch: &target.branch.0,
+                    force_with_lease: false,
+                    publishes,
+                    ahead: plan.ahead(),
+                    behind: plan.behind(),
+                    unresolved_todos,
+                    protected_branches: &protected,
+                    max_direct_commits: DEFAULT_DIRECT_PUSH_MAX_COMMITS,
+                };
+                if let Some(reason) = review_required(settings.review_before_push, explicit, &ctx) {
+                    this.open_review_with_reason(Some(reason), cx);
+                } else if let Some(event) = plan.push(false) {
+                    this.session
+                        .update(cx, |session, cx| session.deliver(event, cx));
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -527,6 +636,13 @@ impl RepoView {
                 action: PaletteAction::ReviewAndPush,
             },
             PaletteItem {
+                title: "Push now".into(),
+                subtitle: Some("Push directly when safe; opens review for risky pushes".into()),
+                shortcut: Some("Ctrl+Shift+P".into()),
+                icon: IconName::Push,
+                action: PaletteAction::PushNow,
+            },
+            PaletteItem {
                 title: "New branch…".into(),
                 subtitle: Some("Branch".into()),
                 shortcut: None,
@@ -563,6 +679,8 @@ impl RepoView {
                 && (item.action != PaletteAction::Pull
                     || sync_plan.as_ref().is_some_and(sync::Plan::can_pull))
                 && (item.action != PaletteAction::ReviewAndPush
+                    || sync_plan.as_ref().is_some_and(sync::Plan::can_push))
+                && (item.action != PaletteAction::PushNow
                     || sync_plan.as_ref().is_some_and(sync::Plan::can_push))
         });
         if let Ok(entry) = session.state.undo.top() {
@@ -681,7 +799,8 @@ impl RepoView {
         cx.subscribe(
             &sync_buttons,
             |this, _, event: &SyncEvent, cx| match event {
-                SyncEvent::Review => this.show(Page::Review, cx),
+                SyncEvent::Review => this.open_review(cx),
+                SyncEvent::PushDirect { explicit } => this.push_direct(*explicit, cx),
             },
         )
         .detach();
@@ -771,6 +890,7 @@ impl RepoView {
             sync_buttons,
             sync_strip,
             review,
+            pending_review_reason: None,
             conflicts,
             rebase,
             was_paused: false,

@@ -55,6 +55,7 @@ actions!(
         ToggleSearch,
         ToggleSidebar,
         UndoLast,
+        PushNow,
         JumpToHead,
         NavBack,
         NavForward,
@@ -1520,6 +1521,11 @@ impl Workspace {
                     repo.update(cx, |view, cx| view.open_review(cx));
                 }
             }
+            PaletteAction::PushNow => {
+                if let Some(repo) = active {
+                    repo.update(cx, |view, cx| view.push_direct(true, cx));
+                }
+            }
             PaletteAction::Refresh => self.refresh(cx),
             PaletteAction::ShowShortcuts => {
                 self.pending_shortcuts = true;
@@ -1674,6 +1680,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &JumpToHead, _, cx| {
                 if let Some(repo) = this.tabs.active_item().cloned() {
                     repo.update(cx, |view, cx| view.jump_to_head(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PushNow, _, cx| {
+                if let Some(repo) = this.tabs.active_item().cloned() {
+                    repo.update(cx, |view, cx| view.push_direct(true, cx));
                 }
             }))
             .id("workspace-root")
