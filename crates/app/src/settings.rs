@@ -12,6 +12,8 @@
 
 use std::path::PathBuf;
 
+use invoke_core::{DEFAULT_PROTECTED_BRANCHES, ReviewBeforePush};
+
 use crate::persist;
 
 const HEADER: &str = "invoke-git settings v1";
@@ -92,6 +94,9 @@ pub struct AppSettings {
     pub diff_context_lines: u32,
     pub default_pull_mode: PullModePref,
     pub auto_stash_pull: bool,
+    pub review_before_push: ReviewBeforePush,
+    /// Comma-separated branch names or `prefix/*` patterns that always require review.
+    pub protected_branches: String,
     pub custom_git_path: Option<String>,
     pub auto_fetch_minutes: u32,
     /// Empty means automatic.
@@ -113,6 +118,8 @@ impl Default for AppSettings {
             diff_context_lines: 3,
             default_pull_mode: PullModePref::Merge,
             auto_stash_pull: false,
+            review_before_push: ReviewBeforePush::Smart,
+            protected_branches: DEFAULT_PROTECTED_BRANCHES.to_owned(),
             custom_git_path: None,
             auto_fetch_minutes: 0,
             external_editor: String::new(),
@@ -153,6 +160,7 @@ impl AppSettings {
         }
         self.external_editor = one_line(&self.external_editor);
         self.external_terminal = one_line(&self.external_terminal);
+        self.protected_branches = one_line(&self.protected_branches);
         self.custom_git_path = self
             .custom_git_path
             .map(|path| one_line(&path))
@@ -200,6 +208,11 @@ pub fn encode(settings: &AppSettings) -> String {
         PullModePref::Merge => "merge",
         PullModePref::Rebase => "rebase",
     };
+    let review = match s.review_before_push {
+        ReviewBeforePush::Always => "always",
+        ReviewBeforePush::Smart => "smart",
+        ReviewBeforePush::OnlyWhenRequired => "only_when_required",
+    };
     let mut text = format!("{HEADER}\n");
     let mut line = |key: &str, value: String| {
         text.push_str(key);
@@ -219,6 +232,8 @@ pub fn encode(settings: &AppSettings) -> String {
     line("diff_context_lines", s.diff_context_lines.to_string());
     line("default_pull_mode", pull.into());
     line("auto_stash_pull", bool_word(s.auto_stash_pull).into());
+    line("review_before_push", review.into());
+    line("protected_branches", s.protected_branches);
     line("custom_git_path", s.custom_git_path.unwrap_or_default());
     line("auto_fetch_minutes", s.auto_fetch_minutes.to_string());
     line("external_editor", s.external_editor);
@@ -298,6 +313,15 @@ pub fn decode(text: &str) -> AppSettings {
                     settings.auto_stash_pull = v;
                 }
             }
+            "review_before_push" => match value {
+                "always" => settings.review_before_push = ReviewBeforePush::Always,
+                "smart" => settings.review_before_push = ReviewBeforePush::Smart,
+                "only_when_required" => {
+                    settings.review_before_push = ReviewBeforePush::OnlyWhenRequired
+                }
+                _ => {}
+            },
+            "protected_branches" => settings.protected_branches = value.to_owned(),
             "custom_git_path" => settings.custom_git_path = Some(value.to_owned()),
             "auto_fetch_minutes" => {
                 if let Ok(v) = value.parse() {
@@ -391,6 +415,8 @@ mod tests {
             diff_context_lines: FULL_CONTEXT,
             default_pull_mode: PullModePref::Rebase,
             auto_stash_pull: true,
+            review_before_push: ReviewBeforePush::OnlyWhenRequired,
+            protected_branches: "main, master, release/*".into(),
             custom_git_path: Some(r"C:\Tools\git\git.exe".into()),
             auto_fetch_minutes: 10,
             external_editor: "code --wait".into(),
@@ -439,6 +465,16 @@ mod tests {
     }
 
     #[test]
+    fn upgrading_from_older_settings_file_defaults_review_before_push() {
+        let legacy = format!("{HEADER}\ntheme=dark\ndefault_pull_mode=rebase\n");
+        let s = decode(&legacy);
+        assert_eq!(s.theme, ThemePref::Dark);
+        assert_eq!(s.default_pull_mode, PullModePref::Rebase);
+        assert_eq!(s.review_before_push, ReviewBeforePush::Smart);
+        assert_eq!(s.protected_branches, DEFAULT_PROTECTED_BRANCHES);
+    }
+
+    #[test]
     fn system_theme_follows_the_os() {
         assert_eq!(resolve_theme(ThemePref::System, true), tokens::Theme::Dark);
         assert_eq!(
@@ -459,14 +495,19 @@ mod tests {
         (
             (0u8..3, -1.0f32..3.0, 0.0f32..30.0, any::<bool>()),
             (any::<bool>(), any::<bool>(), 0u32..2000, any::<bool>()),
-            (any::<bool>(), proptest::option::of("[^\r\n]{0,20}")),
+            (
+                any::<bool>(),
+                0u8..3,
+                "[^\r\n]{0,20}",
+                proptest::option::of("[^\r\n]{0,20}"),
+            ),
             (0u32..20, "[^\r\n]{0,12}", "[^\r\n]{0,12}", any::<bool>()),
         )
             .prop_map(
                 |(
                     (t, zoom, font, split),
                     (wrap, ws, ctx, rebase),
-                    (stash, git),
+                    (stash, review, protected, git),
                     (fetch, ed, term, upd),
                 )| {
                     AppSettings {
@@ -487,6 +528,12 @@ mod tests {
                             PullModePref::Merge
                         },
                         auto_stash_pull: stash,
+                        review_before_push: [
+                            ReviewBeforePush::Always,
+                            ReviewBeforePush::Smart,
+                            ReviewBeforePush::OnlyWhenRequired,
+                        ][review as usize],
+                        protected_branches: protected,
                         custom_git_path: git,
                         auto_fetch_minutes: fetch,
                         external_editor: ed,

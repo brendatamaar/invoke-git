@@ -8,6 +8,7 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Role,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred, div, px,
 };
+use invoke_core::ReviewBeforePush;
 use tokens::{
     DIALOG, RADIUS_LG, RADIUS_MD, ROW_LIST, Rgba, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
     SPACE_6, SPACE_8, TEXT_BODY, TEXT_BODY_MEDIUM, TEXT_SMALL,
@@ -88,7 +89,7 @@ impl SettingsGroup {
         match self {
             Self::Appearance => "Theme and interface scaling",
             Self::Diff => "Default diff viewer typography, layout, and whitespace",
-            Self::Git => "Pull behaviour, executable path, and background fetch",
+            Self::Git => "Pull and push behaviour, executable path, and background fetch",
             Self::ExternalTools => "Editor and terminal launched from context menus",
             Self::Accounts => "Optional GitHub and GitLab connections",
             Self::UpdatesAndData => "Release alerts and local application storage",
@@ -158,6 +159,7 @@ pub struct SettingsView {
     saved: AppSettings,
     settings: AppSettings,
     group: SettingsGroup,
+    protected_branches: Entity<TextEditor>,
     git_path: Entity<TextEditor>,
     editor: Entity<TextEditor>,
     terminal: Entity<TextEditor>,
@@ -183,6 +185,7 @@ impl SettingsView {
                 editor
             })
         };
+        let protected_branches = field("main, release/*", settings.protected_branches.clone(), cx);
         let git_path = field(
             "Automatic (git on PATH)",
             settings.custom_git_path.clone().unwrap_or_default(),
@@ -199,6 +202,15 @@ impl SettingsView {
             cx,
         );
         let subs = vec![
+            cx.subscribe(
+                &protected_branches,
+                |this, editor, event: &EditorEvent, cx| {
+                    if matches!(event, EditorEvent::Changed) {
+                        let text = editor.read(cx).text().to_owned();
+                        this.change(cx, |s| s.protected_branches = text);
+                    }
+                },
+            ),
             cx.subscribe(&git_path, |this, editor, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::Changed) {
                     let text = editor.read(cx).text().to_owned();
@@ -223,6 +235,7 @@ impl SettingsView {
             settings: saved.clone(),
             saved,
             group: SettingsGroup::Appearance,
+            protected_branches,
             git_path,
             editor,
             terminal,
@@ -558,6 +571,29 @@ impl SettingsView {
                         },
                     )
                 };
+                let review_before_push = {
+                    let this = this.clone();
+                    Segmented::new(
+                        "settings-review-before-push",
+                        labels(&["Always", "Smart", "Required only"]),
+                        match s.review_before_push {
+                            ReviewBeforePush::Always => 0,
+                            ReviewBeforePush::Smart => 1,
+                            ReviewBeforePush::OnlyWhenRequired => 2,
+                        },
+                        move |index, _, cx| {
+                            this.update(cx, |view, cx| {
+                                view.change(cx, |s| {
+                                    s.review_before_push = [
+                                        ReviewBeforePush::Always,
+                                        ReviewBeforePush::Smart,
+                                        ReviewBeforePush::OnlyWhenRequired,
+                                    ][index.min(2)]
+                                })
+                            });
+                        },
+                    )
+                };
                 let stash = self.toggle("settings-stash", s.auto_stash_pull, cx, |s, v| {
                     s.auto_stash_pull = v
                 });
@@ -567,6 +603,18 @@ impl SettingsView {
                         "Auto-stash on pull",
                         Some("Stash dirty files before pull and pop them after"),
                         stash,
+                        cx,
+                    ),
+                    self.row(
+                        "Review before push",
+                        Some("Smart skips review for small pushes to non-protected branches; force pushes, open to-dos, and protected branches always require review"),
+                        review_before_push,
+                        cx,
+                    ),
+                    self.row(
+                        "Protected branches",
+                        Some("Comma-separated names or prefix/* patterns that always require review"),
+                        self.text_field(&self.protected_branches),
                         cx,
                     ),
                     self.row(
