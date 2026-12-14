@@ -19,7 +19,7 @@ use tokens::{
 };
 
 use crate::changes::{Section, letter};
-use crate::components::{Button, CheckState, Checkbox, Icon, IconName};
+use crate::components::{Button, CheckState, Checkbox, Icon, IconName, text_tooltip};
 use crate::convert::hsla;
 use crate::focus;
 use crate::scrollbar::Scrollbar;
@@ -30,6 +30,9 @@ use crate::theme::ThemeExt;
 /// `SPACE_1` of vertical breathing room so section headers and selected rows
 /// do not crowd each other.
 const ROW_SLOT: f32 = ROW_LIST + SPACE_1;
+
+/// Hover delay before a file's full path appears.
+const TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Display mode for the changed files list. Defaults to [`StatusViewMode::File`]
 /// (flat list with muted parent directory hints).
@@ -190,15 +193,15 @@ pub(crate) fn split_repo_path(path: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// Flat file rows for `status` (`File` mode): staged first (when non-empty),
-/// then unstaged (when non-empty). Every file sits at `depth: 0` with its
+/// Flat file rows for `status` (`File` mode): unstaged first (when non-empty),
+/// then staged (when non-empty). Every file sits at `depth: 0` with its
 /// basename in `name` and full path in `path`.
 pub fn file_rows(status: &StatusSnapshot) -> Vec<TreeRow> {
     let mut rows = Vec::new();
     if status.entries.is_empty() {
         return rows;
     }
-    for section in [Section::Staged, Section::Unstaged] {
+    for section in [Section::Unstaged, Section::Staged] {
         let files: Vec<(&str, &FileChange)> = match section {
             Section::Staged => status
                 .staged()
@@ -241,7 +244,7 @@ pub fn compact_tree_rows(
     if status.entries.is_empty() {
         return rows;
     }
-    for section in [Section::Staged, Section::Unstaged] {
+    for section in [Section::Unstaged, Section::Staged] {
         let files: Vec<(&str, &FileChange)> = match section {
             Section::Staged => status
                 .staged()
@@ -319,7 +322,6 @@ pub struct StatusTree {
     selected: Option<(Section, SharedString)>,
     empty_title: Option<SharedString>,
     empty_hint: Option<SharedString>,
-    flat_hints: bool,
     on_action: OnAction,
 }
 
@@ -334,15 +336,8 @@ impl StatusTree {
             selected,
             empty_title: None,
             empty_hint: None,
-            flat_hints: false,
             on_action: Rc::new(on_action),
         }
-    }
-
-    /// Shows the muted parent directory path beside each filename (used in `File` mode).
-    pub fn flat_hints(mut self, flat_hints: bool) -> Self {
-        self.flat_hints = flat_hints;
-        self
     }
 
     /// Custom heading shown when the tree has no visible rows.
@@ -413,7 +408,6 @@ impl RenderOnce for StatusTree {
             .clone();
         let count = self.rows.len();
         let rows = self.rows.clone();
-        let flat_hints = self.flat_hints;
         let (selected, on_action) = (self.selected, self.on_action);
         let list = uniform_list("status-tree", count, move |range, window, cx| {
             let p = cx.palette();
@@ -429,6 +423,7 @@ impl RenderOnce for StatusTree {
                         };
                         div()
                             .flex()
+                            .w_full()
                             .items_start()
                             .h(px(ROW_SLOT))
                             .pb(px(SPACE_1))
@@ -436,12 +431,14 @@ impl RenderOnce for StatusTree {
                                 div()
                                     .flex()
                                     .flex_1()
+                                    .w_full()
                                     .min_w(px(0.))
                                     .items_center()
                                     .justify_between()
                                     .gap(px(SPACE_1))
                                     .h(px(ROW_LIST))
-                                    .px(px(SPACE_2))
+                                    .pl(px(SPACE_2))
+                                    .pr(px(0.))
                                     .child(
                                         div()
                                             .flex()
@@ -467,32 +464,9 @@ impl RenderOnce for StatusTree {
                                                     .child(count.to_string()),
                                             ),
                                     )
-                                    .child({
-                                        let discard = on_action.clone();
-                                        div()
-                                            .flex()
-                                            .flex_none()
-                                            .items_center()
-                                            .gap(px(SPACE_1))
-                                            .children(
-                                                (section == Section::Unstaged && count > 0).then(
-                                                    || {
-                                                        Button::new(("tree-discard-all", index), "")
-                                                            .tooltip("Discard all unstaged changes")
-                                                            .icon(IconName::Trash)
-                                                            .danger_ghost()
-                                                            .compact()
-                                                            .on_click(move |_, window, cx| {
-                                                                discard(
-                                                                    TreeAction::DiscardAll,
-                                                                    window,
-                                                                    cx,
-                                                                )
-                                                            })
-                                                    },
-                                                ),
-                                            )
-                                            .children((count > 0).then(|| {
+                                    .child(
+                                        div().flex().flex_none().ml_auto().items_center().children(
+                                            (count > 0).then(|| {
                                                 Button::new(("tree-all", index), action)
                                                     .ghost()
                                                     .compact()
@@ -503,8 +477,9 @@ impl RenderOnce for StatusTree {
                                                             cx,
                                                         )
                                                     })
-                                            }))
-                                    }),
+                                            }),
+                                        ),
+                                    ),
                             )
                             .into_any_element()
                     }
@@ -645,9 +620,7 @@ impl RenderOnce for StatusTree {
                             FileChange::Deleted => p.remove_ink,
                             FileChange::Renamed { .. } => p.accent,
                         };
-                        let dir_hint = flat_hints
-                            .then(|| split_repo_path(&path).0.map(str::to_owned))
-                            .flatten();
+                        let tooltip_path = SharedString::from(path.clone());
                         let hover = hsla(p.bg_hover);
                         let (menu, menu_path) = (on_action.clone(), path.clone());
                         let row = div()
@@ -719,6 +692,8 @@ impl RenderOnce for StatusTree {
                                     )
                                     .text_color(hsla(p.ink))
                                     .cursor_pointer()
+                                    .tooltip(move |_, cx| text_tooltip(tooltip_path.clone(), cx))
+                                    .tooltip_show_delay(TOOLTIP_DELAY)
                                     .focus_visible(move |style| focus::ring(style, ring))
                                     .on_click(move |_, window, cx| {
                                         select(
@@ -753,16 +728,7 @@ impl RenderOnce for StatusTree {
                                                     .max_w(px(SIDEBAR))
                                                     .truncate()
                                                     .child(name.clone()),
-                                            )
-                                            .children(dir_hint.map(|dir| {
-                                                div()
-                                                    .flex_1()
-                                                    .min_w(px(0.))
-                                                    .truncate()
-                                                    .text_style(&TEXT_SMALL, cx)
-                                                    .text_color(hsla(p.ink_faint))
-                                                    .child(dir)
-                                            })),
+                                            ),
                                     ),
                             );
                         let file_row = if chosen {
@@ -796,7 +762,7 @@ impl RenderOnce for StatusTree {
             .flex()
             .flex_1()
             .min_h(px(0.))
-            .px(px(SPACE_2))
+            .pl(px(SPACE_3))
             .child(list)
             .child(Scrollbar::new(
                 "status-tree-scrollbar",
@@ -917,7 +883,7 @@ mod tests {
         let rows = file_rows(&snapshot);
         assert_eq!(
             names(&rows),
-            vec!["# Staged 1", "admin.ts", "# Unstaged 1", "Hero.astro"]
+            vec!["# Unstaged 1", "Hero.astro", "# Staged 1", "admin.ts"]
         );
         let only_unstaged = status(&["a/b/c.rs"], false);
         assert_eq!(

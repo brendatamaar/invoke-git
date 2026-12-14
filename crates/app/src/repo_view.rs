@@ -20,7 +20,7 @@ use invoke_core::{
 };
 use tokens::{
     DIALOG, RADIUS_LG, RADIUS_MD, RADIUS_SM, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
-    SPACE_6, SPACE_8, TEXT_BODY_MEDIUM, TEXT_CODE_SMALL, TEXT_SMALL, TOOLBAR,
+    SPACE_6, SPACE_8, TEXT_BODY, TEXT_BODY_MEDIUM, TEXT_CODE_SMALL, TEXT_SMALL, TOOLBAR,
 };
 use ui::convert::hsla;
 use ui::{
@@ -1804,6 +1804,21 @@ impl Render for RepoView {
             }
             Snapshot::NotRead => Vec::new(),
         };
+        let total_changes = match &session.state.snapshot {
+            Snapshot::Read { disk, .. } => disk.status.entries.len(),
+            Snapshot::NotRead => 0,
+        };
+        let has_unstaged = rows.iter().any(|row| {
+            matches!(
+                row,
+                TreeRow::Header {
+                    section: Section::Unstaged,
+                    ..
+                }
+            )
+        });
+        let changes_branch = head_label.clone();
+        let discard_all = cx.entity();
         let undo_label = session
             .state
             .undo
@@ -2229,161 +2244,208 @@ impl Render for RepoView {
                 .border_color(hsla(p.line))
         });
 
-        let body =
-            match self.page {
-                Page::Reflog => div()
+        let body = match self.page {
+            Page::Reflog => div()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .child(self.reflog.clone()),
+            Page::PullRequests => div()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .child(self.pull_requests.clone()),
+            Page::FileInsights => div()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .child(self.file_insights.clone()),
+            Page::Conflicts => div()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .child(self.conflicts.clone()),
+            Page::Rebase => div()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .child(self.rebase.clone()),
+            Page::Review => div()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .child(self.review.clone()),
+            Page::History => div()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .child(self.history.clone()),
+            Page::Changes => {
+                let resize_changes = cx.entity();
+                let clear_filter = cx.entity();
+                let switch_mode = cx.entity();
+                div()
                     .flex()
                     .flex_1()
                     .min_h(px(0.))
-                    .child(self.reflog.clone()),
-                Page::PullRequests => div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(self.pull_requests.clone()),
-                Page::FileInsights => div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(self.file_insights.clone()),
-                Page::Conflicts => div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(self.conflicts.clone()),
-                Page::Rebase => div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(self.rebase.clone()),
-                Page::Review => div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(self.review.clone()),
-                Page::History => div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(self.history.clone()),
-                Page::Changes => {
-                    let resize_changes = cx.entity();
-                    let clear_filter = cx.entity();
-                    let switch_mode = cx.entity();
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .min_w(px(0.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_none()
-                                .w(px(self.changes_w))
-                                .max_w(gpui::relative(0.46))
-                                .bg(hsla(p.bg_panel))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(SPACE_2))
-                                        .p(px(SPACE_2))
-                                        .border_b_1()
-                                        .border_color(hsla(p.line))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(0.))
-                                                .child(self.changes_filter.clone()),
-                                        )
-                                        .children(filtering.then(|| {
-                                            Button::new("clear-changes-filter", "")
-                                                .tooltip("Clear filter")
-                                                .icon(IconName::Close)
-                                                .ghost()
+                    .min_w(px(0.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .w(px(self.changes_w))
+                            .max_w(gpui::relative(0.46))
+                            .bg(hsla(p.bg_panel))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(SPACE_2))
+                                    .h(px(TOOLBAR))
+                                    .px(px(ui::scrollbar::WIDTH))
+                                    .border_b_1()
+                                    .border_color(hsla(p.line))
+                                    .children(has_unstaged.then(|| {
+                                        div().flex_none().child(
+                                            Button::new("discard-all-unstaged", "")
+                                                .tooltip("Discard all unstaged changes")
+                                                .icon(IconName::Trash)
+                                                .danger_ghost()
                                                 .compact()
                                                 .on_click(move |_, _, cx| {
-                                                    clear_filter.update(cx, |view, cx| {
-                                                        view.changes_filter
-                                                            .update(cx, |filter, cx| {
-                                                                filter.set_text("", cx)
-                                                            });
-                                                    });
-                                                })
-                                        }))
-                                        .child(Segmented::new(
-                                            "status-view-mode",
-                                            vec!["File".into(), "Tree".into()],
-                                            match status_mode {
-                                                StatusViewMode::File => 0,
-                                                StatusViewMode::Tree => 1,
-                                            },
-                                            move |index, _, cx| {
-                                                switch_mode.update(cx, |view, cx| {
-                                                    let next = if index == 0 {
-                                                        StatusViewMode::File
-                                                    } else {
-                                                        StatusViewMode::Tree
-                                                    };
-                                                    if view.status_mode != next {
-                                                        view.status_mode = next;
-                                                        cx.notify();
-                                                    }
-                                                });
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    div().flex().flex_1().min_h(px(0.)).py(px(SPACE_1)).child(
-                                        StatusTree::new(rows, selected, move |action, _, cx| {
-                                            this.update(cx, |this, cx| this.tree_action(action, cx))
-                                        })
-                                        .flat_hints(status_mode == StatusViewMode::File)
-                                        .empty_title(if summary_reading {
-                                            "Loading changes"
-                                        } else if filtering {
-                                            "No matching files"
-                                        } else {
-                                            "Working tree clean"
-                                        })
-                                        .empty_hint(
-                                            if summary_reading {
-                                                "Reading repository status…"
-                                            } else if filtering {
-                                                "No changed files match the filter."
-                                            } else {
-                                                "Modified, staged, and untracked files appear here."
-                                            },
-                                        ),
+                                                    discard_all.update(cx, |view, cx| {
+                                                        view.tree_action(TreeAction::DiscardAll, cx)
+                                                    })
+                                                }),
+                                        )
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .items_center()
+                                            .justify_end()
+                                            .gap(px(SPACE_2))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_style(&TEXT_BODY, cx)
+                                                    .text_color(hsla(p.ink))
+                                                    .child(format!(
+                                                        "{total_changes} file change{} on",
+                                                        if total_changes == 1 { "" } else { "s" }
+                                                    )),
+                                            )
+                                            .child(
+                                                Pill::new(changes_branch).compact().max_w(SIDEBAR),
+                                            ),
                                     ),
-                                )
-                                .child(self.commit.clone()),
-                        )
-                        .child(ResizeHandle::new(
-                            "changes-pane-resize",
-                            self.changes_w,
-                            CHANGES_W,
-                            CHANGES_MIN,
-                            CHANGES_MAX,
-                            ResizeEdge::Right,
-                            move |width, _, cx| {
-                                resize_changes.update(cx, |view, cx| {
-                                    view.changes_w = width;
-                                    view.save_ui(cx);
-                                    cx.notify();
-                                });
-                            },
-                        ))
-                        .child(
-                            div().flex().flex_col().flex_1().min_w(px(0.)).child(
-                                div().flex().flex_1().min_h(px(0.)).child(self.diff.clone()),
-                            ),
-                        )
-                        .children(file_menu)
-                }
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(SPACE_2))
+                                    .py(px(SPACE_2))
+                                    .px(px(ui::scrollbar::WIDTH))
+                                    .border_b_1()
+                                    .border_color(hsla(p.line))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .child(self.changes_filter.clone()),
+                                    )
+                                    .children(filtering.then(|| {
+                                        Button::new("clear-changes-filter", "")
+                                            .tooltip("Clear filter")
+                                            .icon(IconName::Close)
+                                            .ghost()
+                                            .compact()
+                                            .on_click(move |_, _, cx| {
+                                                clear_filter.update(cx, |view, cx| {
+                                                    view.changes_filter.update(cx, |filter, cx| {
+                                                        filter.set_text("", cx)
+                                                    });
+                                                });
+                                            })
+                                    }))
+                                    .child(Segmented::new(
+                                        "status-view-mode",
+                                        vec!["File".into(), "Tree".into()],
+                                        match status_mode {
+                                            StatusViewMode::File => 0,
+                                            StatusViewMode::Tree => 1,
+                                        },
+                                        move |index, _, cx| {
+                                            switch_mode.update(cx, |view, cx| {
+                                                let next = if index == 0 {
+                                                    StatusViewMode::File
+                                                } else {
+                                                    StatusViewMode::Tree
+                                                };
+                                                if view.status_mode != next {
+                                                    view.status_mode = next;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div().flex().flex_1().min_h(px(0.)).py(px(SPACE_1)).child(
+                                    StatusTree::new(rows, selected, move |action, _, cx| {
+                                        this.update(cx, |this, cx| this.tree_action(action, cx))
+                                    })
+                                    .empty_title(if summary_reading {
+                                        "Loading changes"
+                                    } else if filtering {
+                                        "No matching files"
+                                    } else {
+                                        "Working tree clean"
+                                    })
+                                    .empty_hint(
+                                        if summary_reading {
+                                            "Reading repository status…"
+                                        } else if filtering {
+                                            "No changed files match the filter."
+                                        } else {
+                                            "Modified, staged, and untracked files appear here."
+                                        },
+                                    ),
+                                ),
+                            )
+                            .child(self.commit.clone()),
+                    )
+                    .child(ResizeHandle::new(
+                        "changes-pane-resize",
+                        self.changes_w,
+                        CHANGES_W,
+                        CHANGES_MIN,
+                        CHANGES_MAX,
+                        ResizeEdge::Right,
+                        move |width, _, cx| {
+                            resize_changes.update(cx, |view, cx| {
+                                view.changes_w = width;
+                                view.save_ui(cx);
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(div().flex().flex_1().min_h(px(0.)).child(self.diff.clone())),
+                    )
+                    .children(file_menu)
             }
-            .min_w(px(0.));
+        }
+        .min_w(px(0.));
 
         // Quiet left navigation & refs rail on bg-app (Linear workspace pattern).
         let nav_items: [(Page, &str, IconName, Option<String>); 3] = [
