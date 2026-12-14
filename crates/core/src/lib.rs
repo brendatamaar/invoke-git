@@ -16,6 +16,7 @@ pub mod ids;
 pub mod message;
 pub mod notes;
 pub mod ops;
+pub mod push_policy;
 pub mod rebase;
 pub mod reflog;
 pub mod remote;
@@ -53,6 +54,11 @@ pub use ops::{
     AuthAnswer, AuthKind, AuthPrompt, BranchStart, DiscardRequest, ErrorClass, Failure, FileAction,
     FileRequest, FileVersion, FilesRequest, GitArgs, IndexAction, Lease, OpOutcome, Patch,
     Progress, PullMode, RemoteBranch, Selection, StageRequest, WorktreeMode, WriteRequest,
+};
+pub use push_policy::{
+    DEFAULT_DIRECT_PUSH_MAX_COMMITS, DEFAULT_PROTECTED_BRANCHES, PushReviewContext,
+    ReviewBeforePush, ReviewReason, is_protected_branch, parse_protected_branches,
+    review_reason_text, review_required,
 };
 pub use rebase::{PlanError, RebaseAction, RebaseOrigin, RebasePause, RebasePlan, RebaseState};
 pub use reflog::{ReflogEntry, ReflogTarget, ResetMode};
