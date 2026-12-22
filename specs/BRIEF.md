@@ -81,7 +81,7 @@ Istilah `harness` hanya dipakai sebagai nama crate atau path. Jangan dipakai di 
 
 ## Delegasi lewat T3 Code
 
-- Pakai `orchestrator_capabilities` dan `delegate_task`, mengikuti skill `phase-routing` dan `.agents/playbook/routing.md`. Kalau kedua tool tidak tersedia di thread ini, berhenti dan beri tahu user, jangan kerjakan semuanya sendiri.
+- Pakai `orchestrator_capabilities` dan `delegate_task`. Kalau kedua tool tidak tersedia di thread ini, berhenti dan beri tahu user, jangan kerjakan semuanya sendiri.
 - Panggil `orchestrator_capabilities` sekali di awal fase. Pakai hanya provider dan model yang tercantum.
 - Setiap brief subagent wajib menyuruh subagent membaca `specs/BRIEF.md` dulu, lalu menyebut tujuan, scope file, folder output, DoD subtugas, larangan, dan format laporan maksimal 15 baris.
 - Formalisasi, proof, dan desain memakai baris "Eksekusi fase inti/sulit" di `routing.md`, bukan baris eksplorasi. Review silang memakai keluarga model yang berbeda dari penulisnya. Minta subagent menyebut model yang benar-benar dipakai; catat di Handoff notes kalau berbeda dari yang diminta.
