@@ -34,6 +34,7 @@ use crate::components::{Icon, IconName};
 use crate::convert::hsla;
 use crate::focus;
 use crate::ref_labels::{LabelKind, RefLabel};
+use crate::resize::{ResizeEdge, ResizeHandle};
 use crate::scrollbar::Scrollbar;
 use crate::text::TextStyleExt;
 use crate::theme::ThemeExt;
@@ -49,6 +50,18 @@ const DATE_W: f32 = 82.0;
 const GRAPH_MIN_W: f32 = LANE * 4.0;
 /// The Branch / Tag column on the left of the graph.
 const LABELS_W: f32 = tokens::SIDEBAR * 0.5;
+/// How far the user may drag each resizable column.
+const LABELS_RANGE: (f32, f32) = (72.0, 360.0);
+const GRAPH_MAX_W: f32 = 480.0;
+const DATE_RANGE: (f32, f32) = (56.0, 160.0);
+
+/// The widths of the fixed columns; the commit message takes the rest.
+#[derive(Clone, Copy)]
+struct Cols {
+    labels: f32,
+    graph: f32,
+    date: f32,
+}
 /// A commit's avatar: the dot grown to hold the author's initials. It stays
 /// narrower than two lanes, so it never covers a neighbouring lane's line.
 const AVATAR: f32 = ROW_DIFF + 2.0;
@@ -255,6 +268,11 @@ pub struct GraphView<I> {
     status: Status,
     /// The widest row so far, in columns: the graph column's width.
     max_width: u16,
+    /// Column widths the user dragged; `graph_w` is `None` while it follows
+    /// the widest row.
+    labels_w: f32,
+    graph_w: Option<f32>,
+    date_w: f32,
     scroll: UniformListScrollHandle,
 }
 
@@ -283,6 +301,9 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
             refreshing: false,
             status: Status::Loading,
             max_width: 0,
+            labels_w: LABELS_W,
+            graph_w: None,
+            date_w: DATE_W,
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -524,10 +545,11 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
 
     fn render_working_row(
         &self,
-        graph_w: f32,
+        cols: Cols,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let graph_w = cols.graph;
         let p = cx.palette();
         let ring = focus::ring_color(cx);
         let warning = hsla(p.warning);
@@ -560,7 +582,7 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
             .on_click(move |_, _, cx| {
                 this.update(cx, |_, cx| cx.emit(GraphEvent::OpenWorkingChanges));
             })
-            .child(labels_cell(None))
+            .child(labels_cell(cols.labels, None))
             .child(
                 div().flex_none().relative().w(px(graph_w)).h_full().child(
                     canvas(
@@ -616,7 +638,7 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
     fn render_rows(
         &mut self,
         range: Range<usize>,
-        graph_w: f32,
+        cols: Cols,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -639,7 +661,7 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
         range
             .map(|list_index| {
                 if has_working && list_index == 0 {
-                    return self.render_working_row(graph_w, window, cx);
+                    return self.render_working_row(cols, window, cx);
                 }
                 let index = list_index - offset;
                 let Some(row) = self.layout.row(index).copied() else {
@@ -753,13 +775,14 @@ impl<I: Copy + Eq + Display + 'static> GraphView<I> {
                 } else {
                     p.ink_faint
                 };
-                line.child(labels_cell(strip))
+                line.child(labels_cell(cols.labels, strip))
                     .child(graph_cell(
-                        graph_w, palette, dot, edges_in, edges_out, passing, row.width, avatar, cx,
+                        cols.graph, palette, dot, edges_in, edges_out, passing, row.width, avatar,
+                        cx,
                     ))
                     .child(subject_cell(meta.as_ref(), merge_ink, is_selected, cx))
                     .child(text_cell(
-                        DATE_W,
+                        cols.date,
                         meta.as_ref().map(|m| m.date.clone()),
                         date_ink,
                         true,
@@ -794,12 +817,12 @@ struct Dot {
 }
 
 /// The Branch / Tag cell at the start of a row.
-fn labels_cell(strip: Option<AnyElement>) -> Div {
+fn labels_cell(width: f32, strip: Option<AnyElement>) -> Div {
     div()
         .flex_none()
         .flex()
         .items_center()
-        .w(px(LABELS_W))
+        .w(px(width))
         .pr(px(SPACE_2))
         .children(strip)
 }
@@ -901,16 +924,22 @@ fn graph_cell(
     cx: &gpui::App,
 ) -> Div {
     let p = cx.palette();
-    let mut cell = div().flex_none().relative().w(px(width)).h_full().child(
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                paint_lanes(window, bounds, paint, dot, &edges_in, &edges_out, &passing)
-            },
-        )
-        .absolute()
-        .size_full(),
-    );
+    let mut cell = div()
+        .flex_none()
+        .relative()
+        .overflow_hidden()
+        .w(px(width))
+        .h_full()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    paint_lanes(window, bounds, paint, dot, &edges_in, &edges_out, &passing)
+                },
+            )
+            .absolute()
+            .size_full(),
+        );
     if row_width > MAX_LANES {
         cell = cell.child(
             div()
@@ -1142,7 +1171,8 @@ pub fn split_row_labels(labels: Vec<RowLabel>) -> (Vec<RowLabel>, Vec<RowLabel>)
 /// A row's labels before its subject: the first one and a `+N` chip.
 /// Hovering them (when there is more than one) expands every label as a
 /// stack of pills over the rows below, at the same spot, as long as the
-/// pointer stays on it; clicking one there checks it out. `None` for a row
+/// pointer stays on it; clicking one there checks it out, and double-clicking
+/// a pill in the strip does too. `None` for a row
 /// without labels.
 fn labels_strip<I: Copy + Eq + Display + 'static>(
     row: usize,
@@ -1176,13 +1206,33 @@ fn labels_strip<I: Copy + Eq + Display + 'static>(
                 opener.update(cx, |view, cx| view.set_labels_open(Some(row), cx));
             }
         });
-    for label in &shown {
+    for (ix, label) in shown.iter().enumerate() {
         // A long name truncates inside its pill instead of pushing
-        // the subject out.
+        // the subject out. Double-clicking a pill checks it out (like the
+        // pills in the expanded stack, which take a single click).
+        let pick = view.clone();
+        let target = label.clone();
         strip = strip.child(
-            ref_label_pill(label, true, p, cx)
+            div()
+                .id(ElementId::from(("graph-label-pill", row * 8 + ix)))
+                .flex()
                 .flex_shrink(1.)
-                .min_w(px(0.)),
+                .min_w(px(0.))
+                .on_click(move |event, _, cx| {
+                    if event.click_count() >= 2 {
+                        pick.update(cx, |_, cx| {
+                            cx.emit(GraphEvent::CheckoutLabel {
+                                row,
+                                label: target.clone(),
+                            });
+                        });
+                    }
+                })
+                .child(
+                    ref_label_pill(label, true, p, cx)
+                        .flex_shrink(1.)
+                        .min_w(px(0.)),
+                ),
         );
     }
     if !hidden.is_empty() {
@@ -1277,7 +1327,12 @@ fn labels_stack<I: Copy + Eq + Display + 'static>(
 
 /// The titles over the columns, lined up with the cells of a row (which
 /// sit beside the scrollbar, hence its width on the right).
-fn column_header(graph_w: f32, cx: &gpui::App) -> Div {
+fn column_header<I: 'static>(
+    cols: Cols,
+    auto_graph_w: f32,
+    view: Entity<GraphView<I>>,
+    cx: &gpui::App,
+) -> Div {
     let p = cx.palette();
     let title = |text: &'static str| {
         div()
@@ -1286,6 +1341,19 @@ fn column_header(graph_w: f32, cx: &gpui::App) -> Div {
             .text_color(hsla(p.ink_faint))
             .child(text)
     };
+    // A grab handle on a column's edge; it overlays the seam so the titles
+    // stay lined up with the cells of a row.
+    let grip = |handle: ResizeHandle, left: bool| {
+        let edge = div().absolute().top(px(0.)).bottom(px(0.)).child(handle);
+        if left {
+            edge.left(px(SPACE_2))
+        } else {
+            // Pulled in from the seam so it keeps a gap before the next title.
+            edge.right(px(SPACE_2))
+        }
+    };
+    let cell = |inner: Div, width: f32| div().relative().flex_none().w(px(width)).child(inner);
+    let (on_labels, on_graph, on_date) = (view.clone(), view.clone(), view);
     div()
         .flex()
         .flex_none()
@@ -1295,15 +1363,60 @@ fn column_header(graph_w: f32, cx: &gpui::App) -> Div {
         .pr(px(SPACE_3 + crate::scrollbar::WIDTH))
         .border_b_1()
         .border_color(hsla(p.line))
-        .child(title("BRANCH / TAG").flex_none().w(px(LABELS_W)))
-        .child(title("GRAPH").flex_none().w(px(graph_w)))
+        .child(cell(title("BRANCH / TAG"), cols.labels).child(grip(
+            ResizeHandle::new(
+                "graph-resize-labels",
+                cols.labels,
+                LABELS_W,
+                LABELS_RANGE.0,
+                LABELS_RANGE.1,
+                ResizeEdge::Right,
+                move |width, _, cx| {
+                    on_labels.update(cx, |view, cx| {
+                        view.labels_w = width;
+                        cx.notify();
+                    });
+                },
+            ),
+            false,
+        )))
+        .child(cell(title("GRAPH"), cols.graph).child(grip(
+            ResizeHandle::new(
+                "graph-resize-graph",
+                cols.graph,
+                auto_graph_w,
+                GRAPH_MIN_W,
+                GRAPH_MAX_W.max(auto_graph_w),
+                ResizeEdge::Right,
+                move |width, _, cx| {
+                    on_graph.update(cx, |view, cx| {
+                        // Back at the automatic width: follow the history again.
+                        view.graph_w = ((width - auto_graph_w).abs() >= 0.5).then_some(width);
+                        cx.notify();
+                    });
+                },
+            ),
+            false,
+        )))
         .child(title("COMMIT MESSAGE").flex_1().min_w(px(0.)))
         .child(
-            title("DATE")
-                .flex_none()
-                .w(px(DATE_W))
-                .pl(px(SPACE_2))
-                .text_right(),
+            cell(title("DATE").pl(px(SPACE_2)).text_right(), cols.date).child(grip(
+                ResizeHandle::new(
+                    "graph-resize-date",
+                    cols.date,
+                    DATE_W,
+                    DATE_RANGE.0,
+                    DATE_RANGE.1,
+                    ResizeEdge::Left,
+                    move |width, _, cx| {
+                        on_date.update(cx, |view, cx| {
+                            view.date_w = width;
+                            cx.notify();
+                        });
+                    },
+                ),
+                true,
+            )),
         )
 }
 
@@ -1330,7 +1443,12 @@ impl<I: Copy + Eq + Display + 'static> Render for GraphView<I> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette();
         // Wide enough for its column title even when the history is one lane.
-        let graph_w = graph_width(self.max_width.max(1)).max(GRAPH_MIN_W);
+        let auto_graph_w = graph_width(self.max_width.max(1)).max(GRAPH_MIN_W);
+        let cols = Cols {
+            labels: self.labels_w,
+            graph: self.graph_w.unwrap_or(auto_graph_w),
+            date: self.date_w,
+        };
         let total_rows = self.ids.len() + self.working_offset();
         let body: AnyElement = match &self.status {
             Status::Loading => message("Reading the history…", cx),
@@ -1341,7 +1459,7 @@ impl<I: Copy + Eq + Display + 'static> Render for GraphView<I> {
                     "graph-rows",
                     total_rows,
                     cx.processor(move |this, range, window, cx| {
-                        this.render_rows(range, graph_w, window, cx)
+                        this.render_rows(range, cols, window, cx)
                     }),
                 )
                 .track_scroll(&self.scroll)
@@ -1352,7 +1470,7 @@ impl<I: Copy + Eq + Display + 'static> Render for GraphView<I> {
                     .flex_col()
                     .flex_1()
                     .min_h(px(0.))
-                    .child(column_header(graph_w, cx))
+                    .child(column_header(cols, auto_graph_w, cx.entity(), cx))
                     .child(
                         div()
                             .flex()
