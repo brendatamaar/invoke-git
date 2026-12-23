@@ -293,7 +293,8 @@ impl RenderOnce for Button {
             ButtonKind::Primary => p.on_accent,
             ButtonKind::Secondary => p.ink_muted,
             ButtonKind::Danger => p.on_danger,
-            ButtonKind::Ghost | ButtonKind::DangerGhost => p.ink_muted,
+            ButtonKind::Ghost => p.ink_muted,
+            ButtonKind::DangerGhost => p.danger,
         };
         button = match self.kind {
             ButtonKind::Primary => button.bg(hsla(p.accent)).text_color(hsla(p.on_accent)),
@@ -303,7 +304,8 @@ impl RenderOnce for Button {
                 .border_color(hsla(p.line))
                 .text_color(hsla(p.ink)),
             ButtonKind::Danger => button.bg(hsla(p.danger)).text_color(hsla(p.on_danger)),
-            ButtonKind::Ghost | ButtonKind::DangerGhost => button.text_color(hsla(p.ink_muted)),
+            ButtonKind::Ghost => button.text_color(hsla(p.ink_muted)),
+            ButtonKind::DangerGhost => button.text_color(hsla(p.danger)),
         };
         let mut content: Vec<gpui::AnyElement> = Vec::new();
         if self.loading {

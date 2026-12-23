@@ -379,8 +379,8 @@ impl BranchPanel {
                 .text_color(hsla(color))
                 .child(s)
         };
-        let col = || div().flex().flex_col().gap(px(SPACE_2));
-        let row = || div().flex().flex_wrap().gap(px(SPACE_2));
+        let col = || div().flex().flex_col().gap(px(SPACE_3));
+        let row = || div().flex().flex_wrap().gap(px(SPACE_2)).pt(px(SPACE_1));
         match self.form.clone() {
             Form::Remotes => {
                 let add = cx.entity();

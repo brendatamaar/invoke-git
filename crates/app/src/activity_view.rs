@@ -264,7 +264,8 @@ impl Render for ActivityView {
                 .flex()
                 .items_center()
                 .gap(px(SPACE_2))
-                .h(px(ROW_LIST))
+                .flex_none()
+                .h(px(ROW_LIST + SPACE_2 * 2.0))
                 .px(px(SPACE_3))
                 .border_t_1()
                 .border_color(hsla(p.line))
@@ -294,14 +295,12 @@ impl Render for ActivityView {
                 .child(
                     Button::new("activity-copy", "Copy output")
                         .icon(IconName::Copy)
-                        .compact()
                         .disabled(entries.is_empty())
                         .on_click(cx.listener(|this, _, _, cx| this.copy_output(cx))),
                 )
                 .child(
                     Button::new("activity-clear", "Clear")
                         .icon(IconName::Trash)
-                        .compact()
                         .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
                 );
 

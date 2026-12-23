@@ -1415,7 +1415,7 @@ impl PrPane {
             .flex()
             .flex_col()
             .w(px(DIALOG))
-            .gap(px(SPACE_3))
+            .gap(px(SPACE_4))
             .p(px(SPACE_6))
             .bg(hsla(p.bg_panel))
             .border_1()

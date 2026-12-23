@@ -2326,7 +2326,6 @@ impl Render for RepoView {
                                             .flex_1()
                                             .min_w(px(0.))
                                             .items_center()
-                                            .justify_end()
                                             .gap(px(SPACE_2))
                                             .child(
                                                 div()

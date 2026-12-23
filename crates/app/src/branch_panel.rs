@@ -18,8 +18,8 @@ use invoke_core::{
     validate_worktree_path,
 };
 use tokens::{
-    DIALOG, RADIUS_LG, RADIUS_SM, ROW_LIST, Rgba, SIDEBAR, SPACE_1, SPACE_2, SPACE_4, SPACE_6,
-    TEXT_CODE_SMALL, TEXT_SMALL, TEXT_TITLE,
+    DIALOG, RADIUS_LG, RADIUS_SM, ROW_LIST, Rgba, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
+    SPACE_6, TEXT_CODE_SMALL, TEXT_SMALL, TEXT_TITLE,
 };
 use ui::convert::{hsla, shadows};
 use ui::{
@@ -526,7 +526,7 @@ impl BranchPanel {
                 .child(text)
         };
         let name = self.tag_name(cx);
-        let form = div().flex().flex_col().gap(px(SPACE_2));
+        let form = div().flex().flex_col().gap(px(SPACE_3));
         match &self.form {
             Form::CreateTag { annotated } => {
                 let annotated = *annotated;
@@ -567,6 +567,7 @@ impl BranchPanel {
                             .flex()
                             .flex_wrap()
                             .gap(px(SPACE_2))
+                            .pt(px(SPACE_1))
                             .child(
                                 Button::new("tag-create", "Create")
                                     .primary()
@@ -613,6 +614,7 @@ impl BranchPanel {
                             .flex()
                             .flex_wrap()
                             .gap(px(SPACE_2))
+                            .pt(px(SPACE_1))
                             .child(
                                 Button::new("tag-push", "Push")
                                     .disabled(!local || no_remote)
@@ -646,6 +648,7 @@ impl BranchPanel {
                             .flex()
                             .flex_wrap()
                             .gap(px(SPACE_2))
+                            .pt(px(SPACE_1))
                             .child(
                                 Button::new("tag-remote-delete", "Delete remote")
                                     .danger()
@@ -676,6 +679,7 @@ impl BranchPanel {
                         .flex()
                         .flex_wrap()
                         .gap(px(SPACE_2))
+                        .pt(px(SPACE_1))
                         .child(
                             Button::new("tag-confirm-delete", "Delete remote")
                                 .danger()
@@ -1074,7 +1078,7 @@ impl Render for BranchPanel {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_2))
+                    .gap(px(SPACE_3))
                     .child(self.editor.clone())
                     .child(
                         div()
@@ -1099,6 +1103,7 @@ impl Render for BranchPanel {
                             .flex()
                             .flex_wrap()
                             .gap(px(SPACE_2))
+                            .pt(px(SPACE_1))
                             .child(
                                 Button::new("form-create", "Create")
                                     .disabled(problem.is_some())
@@ -1121,7 +1126,7 @@ impl Render for BranchPanel {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_2))
+                    .gap(px(SPACE_3))
                     .child(
                         div()
                             .text_style(&TEXT_SMALL, cx)
@@ -1143,6 +1148,7 @@ impl Render for BranchPanel {
                             .flex()
                             .flex_wrap()
                             .gap(px(SPACE_2))
+                            .pt(px(SPACE_1))
                             .child(
                                 Button::new("form-rename", "Rename")
                                     .primary()
@@ -1167,7 +1173,7 @@ impl Render for BranchPanel {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(SPACE_2))
+                        .gap(px(SPACE_3))
                         .child(self.message.clone())
                         .child(
                             Checkbox::new(
@@ -1199,6 +1205,7 @@ impl Render for BranchPanel {
                                 .flex()
                                 .flex_wrap()
                                 .gap(px(SPACE_2))
+                                .pt(px(SPACE_1))
                                 .child(
                                     Button::new("form-stash", "Stash changes")
                                         .primary()
@@ -1215,7 +1222,7 @@ impl Render for BranchPanel {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_2))
+                    .gap(px(SPACE_3))
                     .child(
                         div()
                             .text_style(&TEXT_SMALL, cx)
@@ -1227,6 +1234,7 @@ impl Render for BranchPanel {
                             .flex()
                             .flex_wrap()
                             .gap(px(SPACE_2))
+                            .pt(px(SPACE_1))
                             .child(
                                 Button::new("form-drop-stash", "Drop stash")
                                     .danger()
@@ -1243,7 +1251,7 @@ impl Render for BranchPanel {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(SPACE_2))
+                        .gap(px(SPACE_3))
                         .child(
                             div()
                                 .text_style(&TEXT_SMALL, cx)
@@ -1277,6 +1285,7 @@ impl Render for BranchPanel {
                                 .flex()
                                 .flex_wrap()
                                 .gap(px(SPACE_2))
+                                .pt(px(SPACE_1))
                                 .child(Button::new("form-delete", "Delete branch").danger().on_click(
                                     move |_, _, cx| ok.update(cx, |this, cx| this.submit(false, cx)),
                                 ))
@@ -1293,7 +1302,7 @@ impl Render for BranchPanel {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(SPACE_2))
+                        .gap(px(SPACE_3))
                         .child(self.wt_path.clone())
                         .child(self.wt_branch.clone())
                         .child(
@@ -1328,6 +1337,7 @@ impl Render for BranchPanel {
                                 .flex()
                                 .flex_wrap()
                                 .gap(px(SPACE_2))
+                                .pt(px(SPACE_1))
                                 .child(
                                     Button::new("form-wt-add", "Add worktree")
                                         .primary()
@@ -1351,7 +1361,7 @@ impl Render for BranchPanel {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(SPACE_2))
+                        .gap(px(SPACE_3))
                         .child(
                             div()
                                 .text_style(&TEXT_SMALL, cx)
@@ -1386,6 +1396,7 @@ impl Render for BranchPanel {
                                 .flex()
                                 .flex_wrap()
                                 .gap(px(SPACE_2))
+                                .pt(px(SPACE_1))
                                 .child(
                                     Button::new("form-wt-remove", "Remove worktree")
                                         .danger()

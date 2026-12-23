@@ -125,7 +125,8 @@ impl Render for ShortcutsView {
             .gap(px(SPACE_4))
             .max_h(px(DIALOG))
             .overflow_y_scroll()
-            .p(px(SPACE_4));
+            .px(px(SPACE_6))
+            .py(px(SPACE_4));
         for group in GROUPS {
             let mut section = div().flex().flex_col().gap(px(SPACE_1)).child(
                 div()
@@ -190,7 +191,7 @@ impl Render for ShortcutsView {
                     .items_center()
                     .gap(px(SPACE_2))
                     .px(px(SPACE_6))
-                    .py(px(SPACE_3))
+                    .py(px(SPACE_4))
                     .border_b_1()
                     .border_color(hsla(p.line))
                     .child(Icon::new(IconName::Keyboard).color(p.ink_muted))
@@ -205,7 +206,6 @@ impl Render for ShortcutsView {
                         ui::Button::new("shortcuts-close", "")
                             .icon(IconName::Close)
                             .ghost()
-                            .compact()
                             .square()
                             .tooltip("Close (Esc)")
                             .on_click(move |_, _, cx| {
