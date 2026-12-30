@@ -3,7 +3,7 @@
 //! replays) and keeps its own twin of what an undo must do, so the core's
 //! decisions are checked against an independent oracle (laws 8, 9, 12).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use invoke_core::*;
 use proptest::collection::vec;
@@ -124,9 +124,7 @@ impl Sim {
             pruned: BTreeSet::new(),
             law_8_checked: 0,
         };
-        for command in commands {
-            sim.exec(command);
-        }
+        sim.run(commands);
         sim
     }
 
@@ -138,8 +136,23 @@ impl Sim {
     fn deliver(&mut self, event: Event) {
         let (state, commands) = step(self.state.clone(), event);
         self.state = state;
-        for command in commands {
-            self.exec(command);
+        self.run(commands);
+    }
+
+    /// Runs commands and everything they lead to. The answer to a command is
+    /// handled before the command after it, and in a loop: every write that
+    /// was queued behind the lock starts from the answer to the one before
+    /// it, so nested calls would need stack for the whole queue.
+    fn run(&mut self, commands: Vec<Command>) {
+        let mut pending = VecDeque::from(commands);
+        while let Some(command) = pending.pop_front() {
+            if let Some(answer) = self.exec(command) {
+                let (state, commands) = step(self.state.clone(), answer);
+                self.state = state;
+                for command in commands.into_iter().rev() {
+                    pending.push_front(command);
+                }
+            }
         }
     }
 
@@ -149,9 +162,10 @@ impl Sim {
         )));
     }
 
-    fn exec(&mut self, command: Command) {
+    /// Runs one command and returns the shell's answer.
+    fn exec(&mut self, command: Command) -> Option<Event> {
         match command {
-            Command::ReadState { read, .. } => self.deliver(Event::StateRead {
+            Command::ReadState { read, .. } => Some(Event::StateRead {
                 read,
                 disk: self.world.disk(),
             }),
@@ -159,7 +173,7 @@ impl Sim {
                 assert_eq!(self.world.lock, LockState::Free, "snapshot while locked");
                 assert_eq!(point.index, self.world.index, "snapshot on a stale index");
                 let tree = oid(self.next());
-                self.deliver(Event::UndoSnapshotTaken { op: point.op, tree });
+                Some(Event::UndoSnapshotTaken { op: point.op, tree })
             }
             Command::RunGit { op, expect, .. } => {
                 // Law 12: never while someone else holds the lock, and
@@ -184,7 +198,7 @@ impl Sim {
                 if self.twin.len() > 50 {
                     self.twin.remove(0);
                 }
-                self.deliver(Event::OpFinished(op, OpOutcome::Succeeded));
+                Some(Event::OpFinished(op, OpOutcome::Succeeded))
             }
             Command::ReplayUndo(replay) => {
                 assert_eq!(self.world.lock, LockState::Free, "undo while locked");
@@ -212,9 +226,12 @@ impl Sim {
                     below.after_index = self.world.index.clone();
                 }
                 self.replays += 1;
-                self.deliver(Event::OpFinished(replay.op, OpOutcome::Succeeded));
+                Some(Event::OpFinished(replay.op, OpOutcome::Succeeded))
             }
-            Command::PruneUndo(ops) => self.pruned.extend(ops),
+            Command::PruneUndo(ops) => {
+                self.pruned.extend(ops);
+                None
+            }
             Command::ApplyPatchToIndex { .. }
             | Command::ApplyPatchToWorktree { .. }
             | Command::CancelOp(_)
@@ -362,6 +379,22 @@ fn the_stack_keeps_fifty_points() {
             reason: Refusal::NothingToUndo
         })
     );
+}
+
+/// A long queue behind a held lock drains without using stack per write (the
+/// simulation used to recurse and overflow at about a hundred).
+#[test]
+fn a_long_queue_drains_when_the_lock_is_released() {
+    let mut sim = Sim::new();
+    sim.apply(&Step::Lock(true));
+    for _ in 0..200 {
+        sim.apply(&Step::Commit { amend: false });
+    }
+    assert_eq!(sim.state.ops.queued.len(), 200);
+    sim.apply(&Step::Lock(false));
+    sim.check();
+    assert!(sim.state.ops.queued.is_empty());
+    assert_eq!(sim.state.undo.entries.len(), 50);
 }
 
 /// A push on the stack stops an undo with a reason; it never skips past it.
