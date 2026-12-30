@@ -23,7 +23,10 @@ Read only the docs for your phase area (`tasks/` and `docs/PLAN-v0.1-archive.md`
 ## Commands (build / lint / test / bench)
 
 - Iterate: `cargo check -p <crate>` | `cargo test -p <crate>`
-- Full verification (fmt, clippy `-D warnings`, tests): `cargo xtask check` (auto-skips UI on headless Linux) or `cargo xtask check --core`
+- While iterating: `cargo xtask check --quick` (fmt, clippy `-D warnings`, fast tests; add `--core` to skip the UI crates)
+- Full verification, once before handover or merge: `cargo xtask check` (auto-skips UI on headless Linux) or `cargo xtask check --core`. Cheap steps run first and it stops at the first failure
+- Quint: CI runs the full `cargo xtask quint-check` on pull requests that touch what it verifies; do not run it locally unless you are debugging a failure
+- Debug info is already reduced in the root `Cargo.toml`: do not override `CARGO_PROFILE_*_DEBUG` or `CARGO_INCREMENTAL` per command, each change forces a rebuild
 - Performance budgets: `cargo xtask bench-check` (core) | `cargo xtask bench-check --ui` (Windows)
 
 ## Laws, environment & conventions

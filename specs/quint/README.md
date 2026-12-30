@@ -26,7 +26,7 @@ Read `specs/BRIEF.md` first. A **model** is a Quint spec of policies and interle
 ## Running
 
 ```bash
-# Single manual Linux command: trace validation (all 5 models) + Apalache quint-verify (all 6 CI models)
+# Full check (CI runs it on pull requests, .github/workflows/quint-check.yml): trace validation (all 5 models) + Apalache quint-verify (all 6 CI models)
 cargo xtask quint-check
 
 # Or run each half individually (optional --model <name>):
