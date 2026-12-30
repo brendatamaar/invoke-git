@@ -204,36 +204,6 @@ impl RenderOnce for BlameView {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_multiline_capture_is_clipped_to_each_nonempty_row() {
-        let rows = ["/* α", "", "β */"]
-            .into_iter()
-            .enumerate()
-            .map(|(ix, text)| BlameRow {
-                commit: None,
-                author: "".into(),
-                date: "".into(),
-                line: (ix + 1) as u32,
-                text: text.into(),
-            })
-            .collect();
-        let data = BlameData::new("sample.rs", rows, &|| false);
-        assert_eq!(
-            data.line_spans(0).next(),
-            Some((0..5, highlight::Capture::Comment))
-        );
-        assert_eq!(data.line_spans(1).count(), 0);
-        assert_eq!(
-            data.line_spans(2).next(),
-            Some((0..5, highlight::Capture::Comment))
-        );
-    }
-}
-
 #[derive(Clone)]
 pub struct CommitListRow {
     pub id: SharedString,
@@ -339,5 +309,35 @@ impl RenderOnce for CommitList {
                 count,
                 ROW_LIST,
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_multiline_capture_is_clipped_to_each_nonempty_row() {
+        let rows = ["/* α", "", "β */"]
+            .into_iter()
+            .enumerate()
+            .map(|(ix, text)| BlameRow {
+                commit: None,
+                author: "".into(),
+                date: "".into(),
+                line: (ix + 1) as u32,
+                text: text.into(),
+            })
+            .collect();
+        let data = BlameData::new("sample.rs", rows, &|| false);
+        assert_eq!(
+            data.line_spans(0).next(),
+            Some((0..5, highlight::Capture::Comment))
+        );
+        assert_eq!(data.line_spans(1).count(), 0);
+        assert_eq!(
+            data.line_spans(2).next(),
+            Some((0..5, highlight::Capture::Comment))
+        );
     }
 }
