@@ -31,3 +31,12 @@ async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "
 # 9ab738d, after the 1.0.0 tag; the grammar sources are identical. Drop this
 # once a release containing that commit is published.
 tree-sitter-scss = { git = "https://github.com/tree-sitter-grammars/tree-sitter-scss", rev = "9ab738d22bb248771d42e8678d1a307d14990df1" }
+
+# Smaller, faster dev and test builds: panics and backtraces keep file and line
+# for workspace code, dependencies carry no debug info. For a debugger session,
+# set CARGO_PROFILE_DEV_DEBUG=full for that run only (it rebuilds the workspace).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

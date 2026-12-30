@@ -14,12 +14,22 @@ use std::process::{Command, ExitCode, Stdio};
 
 const UI_PACKAGES: [&str; 4] = ["ui", "app", "spike-diff", "spike-graph"];
 
+/// Packages whose integration tests start many git processes and take minutes,
+/// cheapest first. `check --quick` leaves them out and the full check runs them
+/// last. Every other package's tests belong to the quick path.
+const SLOW_TEST_PACKAGES: [&str; 2] = ["shell", "harness"];
+
 fn main() -> ExitCode {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
     let result = match args.as_slice() {
-        [command] if command == "check" => check(false),
-        // Core only: skip the GPUI crates everywhere (Linux and macOS CI).
-        [command, flag] if command == "check" && flag == "--core" => check(true),
+        // `--core`: skip the GPUI crates everywhere (Linux and macOS CI).
+        // `--quick`: stop before the slow test suites.
+        [command, flags @ ..]
+            if command == "check" && flags.iter().all(|f| f == "--core" || f == "--quick") =>
+        {
+            let has = |name: &str| flags.iter().any(|flag| flag == name);
+            check(has("--core"), has("--quick"))
+        }
         [command] if command == "package-windows" => package::package_windows(),
         [command] if command == "fixtures" => write_fixtures(),
         // Benchmarks against the ceilings in docs/perf-budgets.toml (task 25).
@@ -42,7 +52,7 @@ fn main() -> ExitCode {
         [command, rest @ ..] if command == "replay-fresh" => replay::fresh_cli(rest),
         _ => {
             eprintln!(
-                "Usage: cargo xtask check [--core] | cargo xtask fixtures | cargo xtask package-windows | cargo xtask bench-check [--ui] | cargo xtask quint-check | cargo xtask trace-check [--model <name>] | cargo xtask quint-verify [--model <name>] | cargo xtask replay-extract [--model <name>] [--case <id>] | cargo xtask replay-fresh [--model <name>] [--samples <N>]"
+                "Usage: cargo xtask check [--quick] [--core] | cargo xtask fixtures | cargo xtask package-windows | cargo xtask bench-check [--ui] | cargo xtask quint-check | cargo xtask trace-check [--model <name>] | cargo xtask quint-verify [--model <name>] | cargo xtask replay-extract [--model <name>] [--case <id>] | cargo xtask replay-fresh [--model <name>] [--samples <N>]"
             );
             return ExitCode::FAILURE;
         }
@@ -57,8 +67,10 @@ fn main() -> ExitCode {
 }
 
 /// fmt, clippy and tests for the workspace. UI crates are skipped on a
-/// headless Linux machine, or everywhere when `core_only` is set.
-fn check(core_only: bool) -> Result<(), String> {
+/// headless Linux machine, or everywhere when `core_only` is set. Steps run
+/// cheapest first and the first failure stops the check; `quick` ends it after
+/// the fast tests.
+fn check(core_only: bool, quick: bool) -> Result<(), String> {
     let lock_path = env::temp_dir().join("invoke-git-check.lock");
     let lock = OpenOptions::new()
         .read(true)
@@ -106,7 +118,7 @@ fn check(core_only: bool) -> Result<(), String> {
     }
     let json = std::str::from_utf8(&output.stdout)
         .map_err(|error| format!("workspace package discovery failed: {error}"))?;
-    let packages = metadata::package_names(json)
+    let packages = metadata::packages(json)
         .ok_or("workspace package discovery failed: invalid Cargo metadata")?;
 
     let skip_ui = core_only || headless_linux;
@@ -117,7 +129,7 @@ fn check(core_only: bool) -> Result<(), String> {
     let mut fmt = cargo();
     fmt.arg("fmt");
     let mut workspace = vec!["--workspace"];
-    for package in &packages {
+    for package in packages.iter().map(|package| package.name) {
         if excluded(package) {
             workspace.extend(["--exclude", package]);
         } else {
@@ -125,6 +137,7 @@ fn check(core_only: bool) -> Result<(), String> {
         }
     }
     run("cargo fmt", fmt.arg("--check"))?;
+    quint::check_app_no_trace_probe(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
     run(
         "cargo clippy",
         cargo()
@@ -132,15 +145,12 @@ fn check(core_only: bool) -> Result<(), String> {
             .args(&workspace)
             .args(["--all-targets", "--", "-D", "warnings"]),
     )?;
-    run("cargo test", cargo().arg("test").args(&workspace))?;
-    quint::check_app_no_trace_probe(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
-
-    if cfg!(windows) && !core_only {
+    if cfg!(windows) && !core_only && !quick {
         let mut ui_check = cargo();
         ui_check.arg("check");
         let mut found = false;
         for package in ["ui", "app"] {
-            if packages.contains(&package) {
+            if packages.iter().any(|p| p.name == package) {
                 ui_check.args(["-p", package]);
                 found = true;
             }
@@ -151,7 +161,70 @@ fn check(core_only: bool) -> Result<(), String> {
             eprintln!("xtask: Windows UI check skipped (ui and app are not workspace members)");
         }
     }
+
+    // Every step selects the same packages, so features (and builds) are shared.
+    // Together the steps below cover what a plain `cargo test` does.
+    let test = |args: &[&str]| {
+        let mut command = cargo();
+        command.arg("test").args(&workspace).args(args);
+        command
+    };
+    let [fast, slow @ ..] = test_groups(&packages, excluded);
+    run(
+        "cargo test (fast tests)",
+        test(&["--lib", "--bins"]).args(test_flags(&fast)),
+    )?;
+    if quick {
+        eprintln!(
+            "xtask: quick check passed; not run: the {} integration tests, examples, doctests and the Windows UI check (run the full check before handover)",
+            SLOW_TEST_PACKAGES.join(" and ")
+        );
+        return Ok(());
+    }
+    run(
+        "cargo build (examples)",
+        cargo().arg("build").args(&workspace).arg("--examples"),
+    )?;
+    run("cargo test (doctests)", &mut test(&["--doc"]))?;
+    for (package, tests) in SLOW_TEST_PACKAGES.iter().zip(&slow) {
+        // No `--test` flag would mean "test everything".
+        if !tests.is_empty() {
+            run(
+                &format!("cargo test ({package} integration tests)"),
+                test(&[]).args(test_flags(tests)),
+            )?;
+        }
+    }
     Ok(())
+}
+
+/// Integration test names split into the fast group and one group per
+/// `SLOW_TEST_PACKAGES` entry. `--test <name>` matches the name in every
+/// package, so a name shared between groups is run once, by the first.
+fn test_groups<'a>(
+    packages: &[metadata::Package<'a>],
+    excluded: impl Fn(&str) -> bool,
+) -> [Vec<&'a str>; 1 + SLOW_TEST_PACKAGES.len()] {
+    let mut seen = Vec::new();
+    std::array::from_fn(|group| {
+        let mut names = Vec::new();
+        for package in packages.iter().filter(|package| !excluded(package.name)) {
+            let slow = SLOW_TEST_PACKAGES.iter().position(|p| *p == package.name);
+            if slow.map_or(0, |index| index + 1) == group {
+                for name in &package.tests {
+                    if !seen.contains(name) {
+                        seen.push(*name);
+                        names.push(*name);
+                    }
+                }
+            }
+        }
+        names
+    })
+}
+
+fn test_flags<'a>(names: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
+    names.iter().flat_map(|name| ["--test", name])
 }
 
 /// Writes the Phase 0 diff fixtures into the gitignored `fixtures/diff/`.
@@ -191,4 +264,31 @@ fn run(step: &str, command: &mut Command) -> Result<(), String> {
         return Err(format!("{step} failed: {status}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_test_target_of_a_selected_package_lands_in_exactly_one_group() {
+        let package = |name, tests: &[&'static str]| metadata::Package {
+            name,
+            tests: tests.to_vec(),
+        };
+        let packages = [
+            package("core", &["props", "shared"]),
+            package("harness", &["model_based"]),
+            package("shell", &["staging", "shared"]),
+            package("ui", &["view"]),
+        ];
+        assert_eq!(
+            test_groups(&packages, |name| name == "ui"),
+            [
+                vec!["props", "shared"],
+                vec!["staging"],
+                vec!["model_based"]
+            ]
+        );
+    }
 }

@@ -1,17 +1,38 @@
+/// A workspace package and its integration test targets (`tests/*.rs`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Package<'a> {
+    pub name: &'a str,
+    pub tests: Vec<&'a str>,
+}
+
 // Cargo metadata --no-deps lists only workspace packages. Read just the
-// packages array and its name fields, ignoring the rest of the JSON document.
-pub fn package_names(json: &str) -> Option<Vec<&str>> {
-    let mut array = field(json, "packages")?
-        .strip_prefix('[')?
-        .strip_suffix(']')?
-        .trim();
-    let mut names = Vec::new();
+// fields needed here, ignoring the rest of the JSON document.
+pub fn packages(json: &str) -> Option<Vec<Package<'_>>> {
+    let packages = items(field(json, "packages")?)?
+        .into_iter()
+        .map(|package| {
+            let mut tests = Vec::new();
+            for target in items(field(package, "targets")?)? {
+                if items(field(target, "kind")?)?.contains(&"\"test\"") {
+                    tests.push(string(field(target, "name")?)?);
+                }
+            }
+            Some(Package {
+                name: string(field(package, "name")?)?,
+                tests,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!packages.is_empty()).then_some(packages)
+}
+
+/// The raw values of a JSON array.
+fn items(array: &str) -> Option<Vec<&str>> {
+    let mut array = array.strip_prefix('[')?.strip_suffix(']')?.trim();
+    let mut values = Vec::new();
     while !array.is_empty() {
-        let (package, rest) = take_value(array)?;
-        let name = field(package, "name")?
-            .strip_prefix('"')?
-            .strip_suffix('"')?;
-        names.push(name);
+        let (value, rest) = take_value(array)?;
+        values.push(value);
         let rest = rest.trim_start();
         if rest.is_empty() {
             break;
@@ -21,7 +42,11 @@ pub fn package_names(json: &str) -> Option<Vec<&str>> {
             return None;
         }
     }
-    (!names.is_empty()).then_some(names)
+    Some(values)
+}
+
+fn string(value: &str) -> Option<&str> {
+    value.strip_prefix('"')?.strip_suffix('"')
 }
 
 fn field<'a>(object: &'a str, field_name: &str) -> Option<&'a str> {
@@ -80,5 +105,27 @@ fn take_value(input: &str) -> Option<(&str, &str)> {
             let end = input.find([',', '}', ']']).unwrap_or(input.len());
             (end != 0).then(|| input.split_at(end))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_package_names_and_only_their_integration_tests() {
+        let json = r#"{"packages":[
+            {"name":"a","dependencies":[{"name":"x"}],"targets":[
+                {"kind":["lib"],"name":"a"},
+                {"kind":["test"],"name":"laws"},
+                {"kind":["bench"],"name":"speed"}]},
+            {"name":"b","targets":[]}],"version":1}"#;
+        let package = |name, tests| Package { name, tests };
+        assert_eq!(
+            packages(json),
+            Some(vec![package("a", vec!["laws"]), package("b", vec![])])
+        );
+        assert_eq!(packages(r#"{"packages":[]}"#), None);
+        assert_eq!(packages(r#"{"packages":[{"name":"a"}]}"#), None);
     }
 }

@@ -55,6 +55,7 @@ cargo run --release -p app
 cargo run --release -p app -- C:\path\to\repo   # open one or more repo folders on launch
 
 # Run formatting, clippy (-D warnings), and tests
+cargo xtask check --quick                       # while iterating: skips the slow shell and harness integration tests
 cargo xtask check                               # full workspace (auto-skips UI on headless Linux)
 cargo xtask check --core                        # core crates only on any machine
 
@@ -68,7 +69,7 @@ cargo xtask package-windows
 
 ## Verification & CI
 
-GitHub Actions runs three workflows matching [docs/spec/verification.md](docs/spec/verification.md):
+GitHub Actions runs these workflows matching [docs/spec/verification.md](docs/spec/verification.md):
 
 | Workflow | Trigger | Runner | Runs |
 | --- | --- | --- | --- |
@@ -77,6 +78,7 @@ GitHub Actions runs three workflows matching [docs/spec/verification.md](docs/sp
 | [ci.yml](.github/workflows/ci.yml) — Benchmarks | Every push | `ubuntu-latest` | `cargo xtask bench-check` against [docs/perf-budgets.toml](docs/perf-budgets.toml) |
 | [ci.yml](.github/workflows/ci.yml) — Benchmarks (UI) | Every push | `windows-latest` | `cargo xtask bench-check --ui` |
 | [quint.yml](.github/workflows/quint.yml) | Push to `specs/quint/**` or `crates/shell/**` | `ubuntu-latest` | `quint typecheck` and `quint run` on the 3 concurrency specs in `specs/quint/` |
+| [quint-check.yml](.github/workflows/quint-check.yml) | Every pull request (skips its steps when nothing it verifies changed) | `ubuntu-latest` | `cargo xtask quint-check` (trace validation and bounded `quint verify`) |
 
 ## License
 

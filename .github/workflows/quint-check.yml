@@ -1,0 +1,103 @@
+# The full `cargo xtask quint-check` (docs/spec/verification.md): traces of the
+# real core + shell validated with TLC, then bounded `quint verify` on every CI
+# model. It is slow, so it runs here on pull requests instead of locally;
+# quint.yml keeps the random simulation on push.
+#
+# The job runs on every pull request and skips its steps when nothing it
+# verifies changed. A `paths:` filter would leave a required check pending.
+name: Quint check
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quint-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  quint-check:
+    name: Quint check (traces and verify)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      # Depth 2: the pull request merge commit and its first parent, the base.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # The models and wrappers, the harness that records the traces with the
+      # crates it builds on, and the command itself.
+      - name: Does this pull request touch what the check verifies?
+        id: changes
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD -- \
+              specs/quint crates/askpass crates/core crates/diff crates/graph \
+              crates/harness crates/shell xtask Cargo.toml Cargo.lock \
+              .github/workflows/quint-check.yml)
+          else
+            files="(started by hand)"
+          fi
+          echo "${files:-Nothing relevant changed: skipping the check.}"
+          echo "run=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      # Read-only use of the Core job's cache (ci.yml).
+      - name: Restore cargo and target
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug
+          key: ubuntu-latest-cargo-v2-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ubuntu-latest-cargo-v2-
+
+      - uses: actions/setup-java@v4
+        if: steps.changes.outputs.run == 'true'
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-node@v4
+        if: steps.changes.outputs.run == 'true'
+        with:
+          node-version: "20"
+
+      # Versions pinned in xtask/src/quint.rs, which also verifies the SHA-256
+      # of apalache.jar before using it.
+      - name: Install Quint and Apalache
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          npm install --global @informalsystems/quint@0.25.1
+          dist="$HOME/.quint/apalache-dist-0.47.2"
+          mkdir -p "$dist"
+          curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/apalache.tgz \
+            https://github.com/apalache-mc/apalache/releases/download/v0.47.2/apalache.tgz
+          tar -xzf /tmp/apalache.tgz -C "$dist"
+
+      # Bend conformance of the same tests is owned by the Core job (ci.yml).
+      - name: Trace validation and bounded verification
+        if: steps.changes.outputs.run == 'true'
+        env:
+          INVOKE_BEND: "off"
+          INVOKE_TRACE: required
+        run: cargo xtask quint-check

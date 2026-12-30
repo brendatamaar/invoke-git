@@ -48,6 +48,8 @@ jobs:
           rustc --version
           cargo --version
 
+      # The key follows Cargo.lock only: bump `v2` when the dev profile in
+      # Cargo.toml changes, or every run restores artifacts it cannot use.
       - name: Cache cargo and target
         uses: actions/cache@v4
         with:
@@ -56,8 +58,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target/debug
-          key: windows-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: windows-cargo-
+          key: windows-cargo-v2-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-cargo-v2-
 
       # The model-based harness (backlog task 24) starts a few thousand git
       # processes per 256 sequences, which is slow on Windows. Linux and macOS
@@ -97,8 +99,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target/debug
-          key: ${{ matrix.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ matrix.os }}-cargo-
+          key: ${{ matrix.os }}-cargo-v2-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ matrix.os }}-cargo-v2-
 
       - name: Install Bend (pinned, checksum verified)
         if: runner.os == 'Linux'
