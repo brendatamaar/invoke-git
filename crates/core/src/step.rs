@@ -829,9 +829,9 @@ fn settle_undo(state: &mut RepoState, commands: &mut Vec<Command>) {
             });
             prune(pruned, commands);
         }
-        UndoPending::Rewinding => {
+        UndoPending::Rewinding { undone } => {
             if let Some(top) = state.undo.entries.back_mut() {
-                top.after_index = disk.index;
+                top.after_index = undo::next_after_index(&undone, &top.after_index, &disk.index);
             }
         }
         other => state.undo.pending = other,
@@ -859,7 +859,7 @@ fn finish_undo(
         }
         (UndoPending::Replaying { entry }, WriteRequest::Undo, true) => {
             prune(vec![entry.point.op], commands);
-            UndoPending::Rewinding
+            UndoPending::Rewinding { undone: entry }
         }
         (UndoPending::Replaying { entry }, WriteRequest::Undo, false) => {
             state.undo.entries.push_back(entry);

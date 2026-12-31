@@ -958,7 +958,7 @@ impl App {
                 | UndoPending::Recording { .. }
                 | UndoPending::Taken { .. }
                 | UndoPending::Settling { .. }
-                | UndoPending::Rewinding => {
+                | UndoPending::Rewinding { .. } => {
                     panic!("abstraction: an undo replay without its entry")
                 }
             },
@@ -1034,7 +1034,7 @@ impl App {
             let obs = self.observe();
             self.record_undo_plan(None, Some((&reason, before.top.clone())), &obs);
         }
-        // A new undo entry (test 5, R03c) and the re-based top after an undo.
+        // A new undo entry (test 5, R03c) and the next entry after an undo.
         self.watch_undo_stack(old);
         // R04: what the operation's undo point becomes.
         if let Event::OpFinished(op, outcome) = event {
@@ -1083,8 +1083,33 @@ impl App {
             self.check_entry(&entry, &seen);
             self.record_codec(&entry, &seen);
         }
-        let rewound = matches!(old.undo.pending, UndoPending::Rewinding)
-            && !matches!(self.state.undo.pending, UndoPending::Rewinding);
+        // Which index the next entry expects after an undo, judged from what
+        // was observed around the operations and not from the app's answer;
+        // `check_entry` compares the two. A change made outside the app
+        // between them must keep refusing the next undo.
+        if let UndoPending::Rewinding { undone } = &old.undo.pending
+            && !matches!(self.state.undo.pending, UndoPending::Rewinding { .. })
+            && let Some(top) = self.state.undo.entries.back().cloned()
+        {
+            use invoke_core::IndexEffect;
+            let now = self.observe().index;
+            let undone_seen = self.recorder.ops.get(&undone.point.op.0).cloned();
+            if let Some(undone_seen) = undone_seen
+                && let Some(undone_after) = undone_seen.after
+                && let Some(seen) = self.recorder.ops.get_mut(&top.point.op.0)
+                && let Some(after) = &mut seen.after
+            {
+                if undone_seen.before.index == after.index {
+                    match undone.point.index_effect {
+                        IndexEffect::Rewrites | IndexEffect::RestoreBytes => {}
+                        IndexEffect::Untouched => after.index = undone_after.index,
+                        IndexEffect::RewritesTree => after.index = now,
+                    }
+                }
+                let seen = seen.clone();
+                self.check_entry(&top, &seen);
+            }
+        }
         // `settle_rebase` (`step.rs:680-689`) also re-anchors `top.after_index`
         // when an aborted rebase had started on top of a current undo point.
         let rebase_reanchored =
@@ -1098,9 +1123,7 @@ impl App {
                     .is_some_and(|(prev, top)| {
                         prev.point.op == top.point.op && prev.after_index != top.after_index
                     });
-        if (rewound || rebase_reanchored)
-            && let Some(top) = self.state.undo.entries.back().cloned()
-        {
+        if rebase_reanchored && let Some(top) = self.state.undo.entries.back().cloned() {
             let after = self.observe();
             if let Some(seen) = self.recorder.ops.get_mut(&top.point.op.0)
                 && let Some(seen_after) = &mut seen.after
@@ -1109,6 +1132,14 @@ impl App {
                 let seen = seen.clone();
                 self.check_entry(&top, &seen);
             }
+        }
+    }
+
+    /// The id the app gives an observed index file.
+    fn app_id(&self, index: &RawIndex) -> invoke_core::IndexId {
+        match index {
+            RawIndex::Absent => invoke_core::IndexId::Absent,
+            RawIndex::File(bytes) => record::app_index_id(&self.scratch, bytes),
         }
     }
 
@@ -1152,10 +1183,7 @@ impl App {
                 ));
             }
         }
-        let id = match &after.index {
-            RawIndex::Absent => invoke_core::IndexId::Absent,
-            RawIndex::File(bytes) => record::app_index_id(&self.scratch, bytes),
-        };
+        let id = self.app_id(&after.index);
         if id != entry.after_index {
             fail(format!(
                 "after_index {:?}, observed index file has {id:?}",
@@ -1241,7 +1269,7 @@ impl App {
             UndoPending::Recording { .. } => 0,
             UndoPending::Taken { .. } => 1,
             UndoPending::Replaying { .. } => 2,
-            UndoPending::Idle | UndoPending::Settling { .. } | UndoPending::Rewinding => 3,
+            UndoPending::Idle | UndoPending::Settling { .. } | UndoPending::Rewinding { .. } => 3,
         };
         let pruned = commands.iter().any(|command| match command {
             Command::PruneUndo(ops) => ops.contains(&op),
@@ -1249,7 +1277,7 @@ impl App {
         });
         // Settle | Prune | Rewind | Restore | Keep, from what the step left.
         let settled = matches!(self.state.undo.pending, UndoPending::Settling { .. });
-        let rewound = matches!(self.state.undo.pending, UndoPending::Rewinding);
+        let rewound = matches!(self.state.undo.pending, UndoPending::Rewinding { .. });
         let restored = matches!(old.undo.pending, UndoPending::Replaying { .. })
             && matches!(self.state.undo.pending, UndoPending::Idle)
             && self.state.undo.entries.len() == old.undo.entries.len() + 1;

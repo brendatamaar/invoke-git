@@ -61,7 +61,10 @@ struct Twin {
     branch: &'static str,
     before: Oid,
     after: Oid,
+    before_index: IndexId,
     after_index: IndexId,
+    /// Saved before P18: only a tree of the index was kept.
+    tree_only: bool,
 }
 
 struct Sim {
@@ -72,6 +75,8 @@ struct Sim {
     replays: usize,
     pruned: BTreeSet<OpId>,
     law_8_checked: usize,
+    /// The index each snapshot saved, by the id it was answered with.
+    saved: BTreeMap<Oid, IndexId>,
 }
 
 #[derive(Clone, Debug)]
@@ -85,6 +90,9 @@ enum Step {
     ExternalIndex,
     Switch(usize),
     Lock(bool),
+    /// Every point so far turns into one saved before P18, as after an
+    /// update of the app.
+    OldPoints,
 }
 
 fn action() -> impl Strategy<Value = Step> {
@@ -95,6 +103,7 @@ fn action() -> impl Strategy<Value = Step> {
         1 => Just(Step::ExternalIndex),
         1 => (0..3usize).prop_map(Step::Switch),
         1 => any::<bool>().prop_map(Step::Lock),
+        1 => Just(Step::OldPoints),
     ]
 }
 
@@ -123,6 +132,7 @@ impl Sim {
             replays: 0,
             pruned: BTreeSet::new(),
             law_8_checked: 0,
+            saved: BTreeMap::new(),
         };
         sim.run(commands);
         sim
@@ -173,6 +183,7 @@ impl Sim {
                 assert_eq!(self.world.lock, LockState::Free, "snapshot while locked");
                 assert_eq!(point.index, self.world.index, "snapshot on a stale index");
                 let tree = oid(self.next());
+                self.saved.insert(tree.clone(), point.index);
                 Some(Event::UndoSnapshotTaken { op: point.op, tree })
             }
             Command::RunGit { op, expect, .. } => {
@@ -187,13 +198,16 @@ impl Sim {
                     self.world.refs[&ref_of(self.world.head)].clone(),
                 );
                 let after = oid(self.next());
+                let before_index = self.world.index.clone();
                 self.world.refs.insert(ref_of(branch), after.clone());
                 self.world.index = IndexId::Checksum(oid(self.next()));
                 self.twin.push(Twin {
                     branch,
                     before,
                     after,
+                    before_index,
                     after_index: self.world.index.clone(),
+                    tree_only: false,
                 });
                 if self.twin.len() > 50 {
                     self.twin.remove(0);
@@ -220,10 +234,22 @@ impl Sim {
                 // Law 8: the branch is exactly where it was before.
                 assert_eq!(self.world.refs[&ref_of(top.branch)], top.before);
                 self.law_8_checked += 1;
-                // Rebuilding the index from a tree gives it a new checksum.
-                self.world.index = IndexId::Checksum(oid(self.next()));
-                if let Some(below) = self.twin.last_mut() {
-                    below.after_index = self.world.index.clone();
+                if top.tree_only {
+                    // Rebuilding the index from a tree gives it a new
+                    // checksum. The operation below still owns it, unless
+                    // something changed the index between the two.
+                    assert_eq!(replay.index_effect, IndexEffect::RewritesTree);
+                    self.world.index = IndexId::Checksum(oid(self.next()));
+                    if let Some(below) = self.twin.last_mut()
+                        && below.after_index == top.before_index
+                    {
+                        below.after_index = self.world.index.clone();
+                    }
+                } else {
+                    // The index file comes back byte for byte.
+                    assert_eq!(replay.index_effect, IndexEffect::Rewrites);
+                    self.world.index = self.saved[&replay.tree].clone();
+                    assert_eq!(self.world.index, top.before_index);
                 }
                 self.replays += 1;
                 Some(Event::OpFinished(replay.op, OpOutcome::Succeeded))
@@ -305,6 +331,14 @@ impl Sim {
                     LockState::Free
                 };
                 self.announce();
+            }
+            Step::OldPoints => {
+                for entry in &mut self.state.undo.entries {
+                    entry.point.index_effect = IndexEffect::RewritesTree;
+                }
+                for twin in &mut self.twin {
+                    twin.tree_only = true;
+                }
             }
         }
     }
@@ -509,4 +543,50 @@ fn an_index_bytes_restore_never_plans_a_head_move() {
     stack.entries[0] = entry;
     let replay = undo::plan(&stack, &sim.world.disk(), OpId(78)).unwrap();
     assert_eq!((replay.head, replay.refs), (None, Vec::new()));
+}
+
+/// Law 8: two commits with an outside index change between them. Undoing the
+/// second puts the changed index back; undoing the first would drop the
+/// change, so it is refused, and stays refused. Also with old points.
+#[test]
+fn a_second_undo_never_drops_an_outside_index_change() {
+    for old in [false, true] {
+        let mut sim = Sim::new();
+        sim.apply(&Step::Commit { amend: false });
+        sim.apply(&Step::ExternalIndex);
+        sim.apply(&Step::Commit { amend: false });
+        if old {
+            sim.apply(&Step::OldPoints);
+        }
+        sim.apply(&Step::Undo);
+        assert_eq!(sim.replays, 1, "old points: {old}");
+        for _ in 0..2 {
+            sim.deliver(Event::UndoRequested);
+            assert_eq!(sim.replays, 1, "old points: {old}");
+            assert_eq!(
+                sim.state.notice,
+                Some(Notice::Refused {
+                    action: invoke_core::Action::Undo,
+                    reason: Refusal::Changed(UndoMoved::Index)
+                }),
+                "old points: {old}"
+            );
+        }
+    }
+}
+
+/// Old tree-only points: each undo builds a new index file, and the one below
+/// still runs as long as nothing changed the index outside the app.
+#[test]
+fn a_chain_of_old_points_still_undoes() {
+    let mut sim = Sim::new();
+    for _ in 0..4 {
+        sim.apply(&Step::Commit { amend: false });
+    }
+    sim.apply(&Step::OldPoints);
+    for _ in 0..4 {
+        sim.apply(&Step::Undo);
+        sim.check();
+    }
+    assert_eq!(sim.replays, 4);
 }

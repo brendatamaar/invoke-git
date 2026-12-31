@@ -64,7 +64,7 @@ fn nothing_is_taken_once_something_was_recorded() {
 
     // An operation in flight also means "not now".
     let mut busy = fresh();
-    busy.undo.pending = UndoPending::Rewinding;
+    busy.undo.pending = UndoPending::Rewinding { undone: entry(1) };
     let (busy, _) = step(busy, Event::UndoStackRestored(vec![entry(1)]));
     assert!(busy.undo.entries.is_empty());
 }
