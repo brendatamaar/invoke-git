@@ -77,8 +77,7 @@
 #          obs:Obs app:Class
 #          class (from GitArgs, mapping in record.rs, `match` without `_`):
 #            0 Plain        check, refs, stash, rebase, per-kind
-#            1 Staging      AddPaths/RestoreStagedPaths (acquire_index,
-#                           still_holds)
+#            1 Staging      AddPaths/RestoreStagedPaths (acquire, verify)
 #            2 Discard      DiscardPath (expect file vs found file)
 #            3 Commit       run_commit (acquire)
 #            4 Sequencer    run_one_on (check re-run)
@@ -162,7 +161,7 @@
 # - Phase `staged` is continue_gate's test: the stop has no commit waiting
 #   (RebasePause::NoCommit) and something is staged.
 # - R01 class 1 (Staging): the code takes `acquire` (HEAD and index) and
-#   `verify`, not acquire_index/still_holds (staging.rs write_paths);
+#   `verify`, not still_holds (staging.rs write_paths);
 #   REF.bend follows the code. The copy the snapshot saved (discard) and
 #   whether `index.lock` is still our file are not on the wire.
 # - R04: `success` and `takes_undo_point` are not on the wire. RUN accepts a

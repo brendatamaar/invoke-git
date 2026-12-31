@@ -4,8 +4,8 @@
 # here). Laws in ./LAWS.bend, proofs in ./PROOF.bend, runner ./RUN.bend.
 #
 # covers: crates/shell/src/precondition.rs (index_id, content_digest, check,
-#           check_values, check_index, IndexLock::acquire, acquire_index,
-#           take, still_holds, verify, check_refs, check_stash),
+#           check_values, check_index, IndexLock::acquire, take,
+#           still_holds, still_expects, verify, check_refs, check_stash),
 #         crates/shell/src/runner.rs (Job::execute, run_commit, run_one_on,
 #           landed),
 #         crates/shell/src/staging.rs (write_paths, write_patch),
@@ -29,7 +29,7 @@
 #         crates/core/src/state.rs (Phase::allows_local_writes),
 #         crates/core/src/event.rs (HeadTarget::of)
 # sync: 815faa7 (next_after_index: written later, from the code that
-#       added it, 2026-12-31)
+#       added it, 2026-12-31; the HEAD of CPatchIndex: from 3d74ed5)
 #
 # Abstractions (each one also named where it is used):
 # - every observed value is a Nat interned by the recorder: equal bytes,
@@ -437,10 +437,6 @@ def take(lock: Bool) -> Chk:
 def acquire(+eh: Head, +ei: Index, +o: Obs) -> List<&2, Chk>:
   [take(Obs.lock(o)), values(eh, ei, o)]
 
-# IndexLock::acquire_index = take, then check_index.
-def acquire_index(+ei: Index, +o: Obs) -> List<&2, Chk>:
-  [take(Obs.lock(o)), index_only(ei, o)]
-
 # ---------------------------------------------------------------- R01d
 
 def ours(is_ours: Bool) -> Chk:
@@ -451,6 +447,10 @@ def ours(is_ours: Bool) -> Chk:
 # takes our lock away, so the runner passes True.
 def still_holds(+is_ours: Bool, +ei: Index, +o: Obs) -> List<&2, Chk>:
   [ours(is_ours), index_only(ei, o)]
+
+# IndexLock::still_expects = ensure_ours, then check_values.
+def still_expects(+is_ours: Bool, +eh: Head, +ei: Index, +o: Obs) -> List<&2, Chk>:
+  [ours(is_ours), values(eh, ei, o)]
 
 # ---------------------------------------------------------------- R01e
 
@@ -629,8 +629,8 @@ def cat(a: List<&2, Chk>, b: List<&2, Chk>) -> List<&2, Chk>:
 # - Commit:    check, check_refs, check_stash, rebase::check, run_commit:
 #              acquire;
 # - Sequencer: as Plain, then run_one_on runs check again;
-# - PatchIndex:    StagingRunner::write_patch: acquire_index; after git,
-#                  still_holds (not through execute: no `check`);
+# - PatchIndex:    StagingRunner::write_patch: acquire; after git,
+#                  still_expects (not through execute: no `check`);
 # - PatchWorktree: DiscardRunner::apply_outcome: the lock, the index, the
 #                  file (not through execute).
 def Pre.head(+p: Pre) -> Head:
@@ -694,7 +694,7 @@ def r01_checks(c: Class, +p: Pre, +o: Obs) -> List<&2, Chk>:
     case CSequencer{}:
       cat(r01.front(p, o), r01.guard(p, o))
     case CPatchIndex{}:
-      cat(acquire_index(Pre.index(p), o), still_holds(True{}, Pre.index(p), o))
+      cat(r01.acquire(p, o), still_expects(True{}, Pre.head(p), Pre.index(p), o))
     case CPatchWorktree{}:
       cat([lock_free(Obs.lock(o)), index_only(Pre.index(p), o)], patch_file_ok(Pre.expect_file(p), Pre.found_file(p)))
 

@@ -620,3 +620,48 @@ fn r03d_canary_refuses_a_reanchor_over_an_outside_change() {
         );
     }
 }
+
+/// R01, a part staged or unstaged (class 5) and a part discarded (class 6)
+/// with `HEAD` on another commit than expected and the same index: only the
+/// first may be refused, and must be. The app's old answer (let it through)
+/// is the canary.
+#[test]
+fn r01_a_patch_to_the_index_needs_the_expected_head() {
+    if !cfg!(target_os = "linux") || harness::bend::bend_available().is_none() {
+        return;
+    }
+    let (refused, ran) = (0, 2);
+    // Branch 0 expected at commit 1 and found at `found`; index file 1.
+    let case = |class: u64, found: u64, app: u64| -> Vec<u64> {
+        let mut ns = vec![2, class, 0, 0, 1, 1, 1, 0]; // expected HEAD, index
+        ns.extend([0, 0]); // no refs, no stash
+        match class {
+            6 => ns.extend([1, 1, 7, 0, 1, 7, 0]), // the file as expected
+            _ => ns.push(0),
+        }
+        ns.push(0); // no rebase
+        ns.extend([0, 0, 0, found, 1, 1, 0]); // no lock, HEAD, index
+        ns.extend([0, 0, 0]); // clean, no refs, no stash
+        ns.push(app);
+        ns
+    };
+    let cases = [
+        case(5, 1, ran),
+        case(5, 2, refused),
+        case(5, 2, ran),
+        case(6, 2, ran),
+    ];
+    let run = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../specs/bend/decisions/RUN.bend");
+    let input = harness::record::frame(harness::record::MODE_DECISIONS, &cases);
+    let verdicts = harness::bend::run(&run, &input, cases.len());
+    use harness::bend::Verdict;
+    assert_eq!(verdicts[0], Verdict::Ok, "HEAD as expected");
+    assert_eq!(verdicts[1], Verdict::Ok, "HEAD moved, refused");
+    assert!(
+        matches!(verdicts[2], Verdict::Fail(_)),
+        "the canary got {:?}, not fail",
+        verdicts[2]
+    );
+    assert_eq!(verdicts[3], Verdict::Ok, "a discard ignores HEAD");
+}
