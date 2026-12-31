@@ -522,3 +522,97 @@ fn p21_failed_undo_snapshot_skips_index_patch() {
     );
     world.check_decisions();
 }
+
+/// WIRE kind 13 for index files named by a small number (0: absent): the
+/// index around the undone operation, the one the next point expected, the
+/// one read after the undo, and the app's answer.
+fn r03d_case(effect: u64, around: [u64; 4], app: u64) -> Vec<u64> {
+    let mut ns = vec![13, effect];
+    for index in around.into_iter().chain([app]) {
+        match index {
+            0 => ns.push(0),
+            body => ns.extend([1, body, 0]),
+        }
+    }
+    ns
+}
+
+fn r03d_verdicts(cases: &[Vec<u64>]) -> Option<Vec<harness::bend::Verdict>> {
+    if !cfg!(target_os = "linux") || harness::bend::bend_available().is_none() {
+        return None;
+    }
+    let run = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../specs/bend/decisions/RUN.bend");
+    let input = harness::record::frame(harness::record::MODE_DECISIONS, cases);
+    Some(harness::bend::run(&run, &input, cases.len()))
+}
+
+/// R03d: `undo::next_after_index` answers like the reference for every index
+/// effect and every way four index files can be equal or not. The harness
+/// never makes the points saved before P18, so they are only covered here.
+#[test]
+fn r03d_next_after_index_matches_the_reference() {
+    use invoke_core::{
+        HeadTarget, IndexEffect, IndexId, Oid, OpId, Reversal, Reversible, UndoEntry, UndoPoint,
+    };
+    let id = |index: u64| match index {
+        0 => IndexId::Absent,
+        body => IndexId::Checksum(Oid::from_hex(&format!("{body:040x}")).unwrap()),
+    };
+    let mut cases = Vec::new();
+    for effect in [
+        IndexEffect::Rewrites,
+        IndexEffect::RestoreBytes,
+        IndexEffect::Untouched,
+        IndexEffect::RewritesTree,
+    ] {
+        for n in 0..4u64.pow(4) {
+            let around = [n % 4, n / 4 % 4, n / 16 % 4, n / 64];
+            let [before, left, after, now] = around;
+            let undone = UndoEntry {
+                point: UndoPoint {
+                    op: OpId(1),
+                    label: String::new(),
+                    head: HeadTarget::Detached,
+                    refs: Vec::new(),
+                    index: id(before),
+                    index_effect: effect,
+                    reverse: Reversal::Refs,
+                },
+                tree: Oid::from_hex(&"a".repeat(40)).unwrap(),
+                after_refs: Vec::new(),
+                after_index: id(after),
+                after_head: HeadTarget::Detached,
+                reversible: Reversible::Yes,
+            };
+            let app = invoke_core::undo::next_after_index(&undone, &id(left), &id(now));
+            let app = (0..4).find(|index| id(*index) == app).unwrap();
+            cases.push(r03d_case(harness::record::effect(effect), around, app));
+        }
+    }
+    let Some(verdicts) = r03d_verdicts(&cases) else {
+        return;
+    };
+    for (case, verdict) in cases.iter().zip(verdicts) {
+        assert_eq!(verdict, harness::bend::Verdict::Ok, "{case:?}");
+    }
+}
+
+/// R03d canary: the old behaviour (the next point takes whatever index is on
+/// disk after an undo) is refused, for each effect.
+#[test]
+fn r03d_canary_refuses_a_reanchor_over_an_outside_change() {
+    // The next point left 1; outside made it 2 before the undone operation,
+    // which left 3; its undo put 2 back.
+    let cases: Vec<_> = (0..4).map(|e| r03d_case(e, [2, 1, 3, 2], 2)).collect();
+    let Some(verdicts) = r03d_verdicts(&cases) else {
+        return;
+    };
+    for (case, verdict) in cases.iter().zip(verdicts) {
+        assert_eq!(
+            verdict,
+            harness::bend::Verdict::Fail("R03d".into()),
+            "{case:?}"
+        );
+    }
+}

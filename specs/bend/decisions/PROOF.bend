@@ -723,6 +723,33 @@ def rebase_step_pass(+s: Nat, +t: Nat, +eo: R.Origin, +app_run: Bool, +found: Ma
 def Laws.rebase_check_pass(s, t, eo, app_run, o, h):
   rebase_step_pass(s, t, eo, app_run, R.phase_op(R.Obs.phase(o)), o, h)
 
+# ================================================================ R03d
+
+# `left` against itself is never "different".
+def same_clash(-T: Type, +i: R.Index, +h: {R.id_eq(R.index_id(i), R.index_id(i)) == False{} : Bool}) -> T:
+  absurd(T, true_ne_false(Equal.trans(Bool, True{}, R.id_eq(R.index_id(i), R.index_id(i)), False{}, Equal.sym(Bool, R.id_eq(R.index_id(i), R.index_id(i)), True{}, id_eq_refl(R.index_id(i))), h)))
+
+def next_of(+same: Bool, +e: R.Effect, +left: R.Index, +after: R.Index, +now: R.Index) -> R.Index:
+  Bool.pick(R.Index, same, R.next_after_index.moved(e, left, after, now), left)
+
+def reanchor_go(+same: Bool, +e: R.Effect, +left: R.Index, +after: R.Index, +now: R.Index, +h: {R.id_eq(R.index_id(next_of(same, e, left, after, now)), R.index_id(left)) == False{} : Bool}) -> {Bool.and(same, Laws.made_by_app(e, next_of(same, e, left, after, now), after, now)) == True{} : Bool}:
+  match same:
+    case False{}:
+      same_clash({False{} == True{} : Bool}, left, h)
+    case True{}:
+      match e:
+        case R.ERewrites{}:
+          same_clash({False{} == True{} : Bool}, left, h)
+        case R.ERestoreBytes{}:
+          same_clash({False{} == True{} : Bool}, left, h)
+        case R.EUntouched{}:
+          id_eq_refl(R.index_id(after))
+        case R.ERewritesTree{}:
+          id_eq_refl(R.index_id(now))
+
+def Laws.undo_keeps_outside_index_change(e, before, left, after, now, h):
+  reanchor_go(R.id_eq(R.index_id(before), R.index_id(left)), e, left, after, now, h)
+
 # ================================================================ R03c
 
 def mis_step_same(+same: Bool, +n: Nat, +rest: Maybe<&2, Nat>, +h: {Maybe.is_none(&2, Nat, R.ref_mismatch.step(same, n, rest)) == True{} : Bool}) -> {same == True{} : Bool}:

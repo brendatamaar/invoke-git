@@ -129,6 +129,13 @@
 #          request/args: closed enums of WriteRequest / GitArgs kinds,
 #          numbered in record.rs and REF.bend in the same order (the
 #          NonAtomic list is part of the law).
+# 13 R03d  effect:Effect before:Index left:Index after:Index now:Index
+#          app:Index
+#          An undo ran and another point is below it. effect, before and
+#          after belong to the undone operation; left is the index the next
+#          point expected, now the first one read after the undo, app the
+#          one the next point expects from then on (the observed index its
+#          id names).
 # 15 L15   the F3 diff Case7 layout (crates/diff/tests/conformance.rs),
 #          checked with specs/bend/diff/REF.bend `expected`.
 #
@@ -138,7 +145,7 @@
 #   R02 | R01a:lock | R01b:head | R01b:index | R01c | R01d | R01e:refs
 #   | R01e:stash | R01e:file | R05b:<step|origin-unreadable|origin|tip
 #   |patch|busy> | SNAP | R03a:<reason> | R03b:<check|stash|discard
-#   |head|flags|acquire|cas> | R03c | R04a | R04b | R04b:atomic | R05a
+#   |head|flags|acquire|cas> | R03c | R03d | R04a | R04b | R04b:atomic | R05a
 #   | R06a | R06b | R06c | R10 | L15
 # with `:accept` appended when the app ran where the reference refused,
 # e.g. `fail R01a:lock` = the app ran with index.lock held.
@@ -842,6 +849,9 @@ type C03b is Data:
 type C03c is Data:
   C03c{entry: R.UEntry, app_ok: Bool}
 
+type C03d is Data:
+  C03d{effect: R.Effect, before: R.Index, left: R.Index, after: R.Index, now: R.Index, app: R.Index}
+
 type C04 is Data:
   C04{cancel_sent: Bool, landed: Bool, conflicted: Bool, report: R.Report, pending: R.Pend, app: R.Fin}
 
@@ -877,6 +887,9 @@ def p_c03b(ns: List<&2, Nat>) -> Maybe<&2, Got<C03b>>:
 
 def p_c03c(ns: List<&2, Nat>) -> Maybe<&2, Got<C03c>>:
   pbind(R.UEntry, C03c, p_uentry(ns), e => r => pbind(Bool, C03c, p_bool(r), ok => r2 => Some{Got{C03c{e, ok}, r2}}))
+
+def p_c03d(ns: List<&2, Nat>) -> Maybe<&2, Got<C03d>>:
+  pbind(R.Effect, C03d, p_effect(ns), e => r => pbind(R.Index, C03d, p_index(r), b => r2 => pbind(R.Index, C03d, p_index(r2), l => r3 => pbind(R.Index, C03d, p_index(r3), af => r4 => pbind(R.Index, C03d, p_index(r4), n => r5 => pbind(R.Index, C03d, p_index(r5), a => r6 => Some{Got{C03d{e, b, l, af, n, a}, r6}}))))))
 
 def p_c04(ns: List<&2, Nat>) -> Maybe<&2, Got<C04>>:
   pbind(Bool, C04, p_bool(ns), c => r => pbind(Bool, C04, p_bool(r), l => r2 => pbind(Bool, C04, p_bool(r2), cf => r3 => pbind(R.Report, C04, p_report(r3), rp => r4 => pbind(R.Pend, C04, p_pend(r4), p => r5 => pbind(R.Fin, C04, p_fin(r5), a => r6 => Some{Got{C04{c, l, cf, rp, p, a}, r6}}))))))
@@ -1470,6 +1483,11 @@ def w_c03c(c: C03c) -> List<&2, Nat>:
     case C03c{e, ok}:
       List.append(&2, Nat, w_uentry(e), [w_bool(ok)])
 
+def w_c03d(c: C03d) -> List<&2, Nat>:
+  match c:
+    case C03d{e, b, l, af, n, a}:
+      w_effect(e) <> List.append(&2, Nat, w_index(b), List.append(&2, Nat, w_index(l), List.append(&2, Nat, w_index(af), List.append(&2, Nat, w_index(n), w_index(a)))))
+
 def w_c04(c: C04) -> List<&2, Nat>:
   match c:
     case C04{s, l, cf, r, p, a}:
@@ -1528,6 +1546,8 @@ def echo_case(ns: List<&2, Nat>) -> Maybe<&2, List<&2, Nat>>:
       Maybe.map(&2, C06c, List<&2, Nat>, c => 11n <> w_c06c(c), whole(C06c, p_c06c(t)))
     case Con{12n, t}:
       Maybe.map(&2, C10, List<&2, Nat>, c => 12n <> w_c10(c), whole(C10, p_c10(t)))
+    case Con{13n, t}:
+      Maybe.map(&2, C03d, List<&2, Nat>, c => 13n <> w_c03d(c), whole(C03d, p_c03d(t)))
     case Con{15n, t}:
       Maybe.map(&2, DW.Case7, List<&2, Nat>, c => 15n <> DW.w_case7(c), DW.whole(DW.Case7, DW.p_case7(t)))
     case _:
