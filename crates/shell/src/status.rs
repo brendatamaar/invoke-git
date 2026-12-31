@@ -42,11 +42,14 @@ pub(crate) fn read_status(repo: &gix::Repository) -> Result<StatusSnapshot, Stri
                 }
             }
             Item::IndexWorktree(item) => {
+                // The entry's own flag, not gix's `EntryStatus::IntentToAdd`:
+                // that one is only reported while the file is on disk.
                 if let WorktreeItem::Modification {
-                    rela_path,
-                    status: EntryStatus::IntentToAdd,
-                    ..
+                    rela_path, entry, ..
                 } = &item
+                    && entry
+                        .flags
+                        .contains(gix::index::entry::Flags::INTENT_TO_ADD)
                 {
                     intent_to_add.push(rela_path.to_owned());
                 }
@@ -60,8 +63,9 @@ pub(crate) fn read_status(repo: &gix::Repository) -> Result<StatusSnapshot, Stri
     // F5-2 (Law 11): an `intent-to-add` index entry is absent from the index
     // semantically. When `HEAD` already contains that path (e.g. after undo
     // restores an earlier index holding an ITA entry), `git status` reports
-    // `DA` (deleted HEAD->index, added index->worktree), whereas gix's
-    // tree-index diff treats the ITA entry as still present.
+    // `DA` (deleted HEAD->index, added index->worktree), or `DD` when the file
+    // is gone from disk too, whereas gix's tree-index diff treats the ITA
+    // entry as still present.
     if !intent_to_add.is_empty()
         && let Ok(head_tree) = repo.head_tree()
     {
