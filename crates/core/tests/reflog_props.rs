@@ -413,11 +413,13 @@ impl Sim {
                 if replay.index_effect == IndexEffect::Rewrites {
                     let saved = self.saved_trees[&replay.tree].clone();
                     assert_eq!(saved, expected.before_index, "law 8: saved tree mismatch");
-                    // Rebuilding from tree gives a new checksum (re-based on next read).
-                    self.world.index = IndexId::Checksum(self.next_id());
-                }
-                if let Some(prev) = self.twin.last_mut() {
-                    prev.after_index = self.world.index.clone();
+                    // The index file comes back byte for byte.
+                    self.world.index = saved;
+                } else if let Some(prev) = self.twin.last_mut()
+                    && prev.after_index == expected.before_index
+                {
+                    // Nothing changed the index between the two operations.
+                    prev.after_index = expected.after_index.clone();
                 }
                 // Law 8: HEAD (when touched) and every recorded ref restored exactly.
                 let touched_head =

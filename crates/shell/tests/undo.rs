@@ -358,7 +358,8 @@ fn undo_moves_no_other_branch() {
     assert_eq!(repo.observe(), before);
 }
 
-/// Several undos walk back through several operations and prune as they go.
+/// Several undos walk back through several operations and prune as they go,
+/// as long as only the app moved the index between them.
 #[test]
 fn chained_undos_walk_back_to_the_start() {
     let repo = seeded();
@@ -366,24 +367,48 @@ fn chained_undos_walk_back_to_the_start() {
     let start = repo.observe();
     repo.stage("a.txt", "two\n");
     driver.outside_change();
-    let one = repo.observe();
+    let staged = repo.observe();
     driver.commit("Second", false);
-    let two_staged = {
-        repo.stage("a.txt", "three\n");
-        driver.outside_change();
-        repo.observe()
-    };
+    let second = repo.observe();
+    driver.commit("Second, reworded", true);
+    let reworded = repo.observe();
+    driver.commit("Second, reworded again", true);
+    assert_eq!(repo.saved_refs().len(), 3);
+
+    for (left, before) in [(2, &reworded), (1, &second), (0, &staged)] {
+        driver.undo();
+        assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+        assert_eq!(&repo.observe(), before);
+        assert_eq!(repo.saved_refs().len(), left, "pruned with use");
+    }
+    assert_ne!(staged, start);
+    driver.undo();
+    assert_eq!(driver.refusal(), Some(Refusal::NothingToUndo));
+}
+
+/// Something was staged outside the app between two commits. The first undo
+/// brings it back; a second one would drop it, so it is refused.
+#[test]
+fn a_chained_undo_never_drops_what_was_staged_in_between() {
+    let repo = seeded();
+    let mut driver = Driver::open(&repo);
+    repo.stage("a.txt", "two\n");
+    driver.outside_change();
+    driver.commit("Second", false);
+    repo.stage("a.txt", "three\n");
+    driver.outside_change();
+    let staged_outside = repo.observe();
     driver.commit("Third", false);
     assert_eq!(repo.saved_refs().len(), 2);
 
     driver.undo();
-    assert_eq!(repo.observe(), two_staged);
+    assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+    assert_eq!(repo.observe(), staged_outside);
     driver.undo();
-    assert_eq!(repo.observe(), one);
-    assert_ne!(one, start);
-    assert!(repo.saved_refs().is_empty());
-    driver.undo();
-    assert_eq!(driver.refusal(), Some(Refusal::NothingToUndo));
+    assert_eq!(driver.refusal(), Some(Refusal::Changed(UndoMoved::Index)));
+    assert_eq!(repo.observe(), staged_outside, "nothing was overwritten");
+    assert_eq!(repo.git(&["show", ":a.txt"]), "three");
+    assert_eq!(repo.saved_refs().len(), 1, "the point stays");
 }
 
 /// The first commit of a repo: undo deletes the branch again.

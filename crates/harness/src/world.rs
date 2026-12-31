@@ -1686,6 +1686,24 @@ impl World {
             Outcome::Refused(_) => {}
             Outcome::Failed(failure) if failure.class == ErrorClass::PreconditionChanged => {}
             Outcome::Succeeded => {
+                // The twin puts the same old index back as the app, so the
+                // two agree afterwards even when both drop something staged
+                // outside: what is staged now must be what the undone
+                // operation left.
+                if let Some(entry) = self.stack.last()
+                    && matches!(
+                        entry.kind,
+                        Kind::Refs {
+                            index_dependent: true
+                        }
+                    )
+                    && entry.after.index_tree != now.index_tree
+                {
+                    panic!(
+                        "law 8: the app undid an operation over an index changed since:\n  left: {}\n  now:  {}",
+                        entry.after.index_tree, now.index_tree
+                    );
+                }
                 if let Err(refused) = self.undo_in_twin(&now) {
                     panic!(
                         "law 8/9: the app undid the operation but plain git refuses to restore HEAD: {refused}"

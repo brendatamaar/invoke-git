@@ -129,6 +129,7 @@ struct Twin {
     before_head: WHead,
     after_kind: Kind,
     rewrites: bool,
+    before_index: IndexId,
     after_index: IndexId,
 }
 
@@ -183,6 +184,8 @@ struct Sim {
     runs: usize,
     replays: usize,
     pruned: BTreeSet<OpId>,
+    /// The index each snapshot saved, by the id it was answered with.
+    saved: BTreeMap<Oid, IndexId>,
 }
 
 impl Sim {
@@ -211,6 +214,7 @@ impl Sim {
             runs: 0,
             replays: 0,
             pruned: BTreeSet::new(),
+            saved: BTreeMap::new(),
         };
         for command in commands {
             sim.exec(command);
@@ -247,6 +251,7 @@ impl Sim {
                 assert_eq!(self.world.lock, LockState::Free, "snapshot while locked");
                 assert_eq!(point.index, self.world.index, "snapshot on a stale index");
                 let tree = oid(self.next());
+                self.saved.insert(tree.clone(), point.index);
                 self.deliver(Event::UndoSnapshotTaken { op: point.op, tree });
             }
             Command::RunGit { op, args, expect } => {
@@ -314,10 +319,15 @@ impl Sim {
                     assert_eq!(self.world.head, head_before_replay, "HEAD was moved");
                 }
                 if replay.index_effect == IndexEffect::Rewrites {
-                    self.world.index = IndexId::Checksum(oid(self.next()));
-                }
-                if let Some(below) = self.twin.last_mut() {
-                    below.after_index = self.world.index.clone();
+                    // The index file comes back byte for byte.
+                    self.world.index = self.saved[&replay.tree].clone();
+                    assert_eq!(self.world.index, top.before_index);
+                } else if let Some(below) = self.twin.last_mut()
+                    && below.after_index == top.before_index
+                {
+                    // Nothing changed the index between the two operations,
+                    // so the file the undone one left is the app's own.
+                    below.after_index = top.after_index.clone();
                 }
                 self.replays += 1;
                 self.deliver(Event::OpFinished(replay.op, OpOutcome::Succeeded));
@@ -424,7 +434,9 @@ impl Sim {
                 panic!("unexpected command in the branch simulation: {args:?}")
             }
         }
-        if rewrites {
+        // `git switch` may write the index file (cache-tree, stat data) even
+        // when the commit, and so every staged entry, stays the same.
+        if rewrites || self.world.head != before.head {
             self.world.index = IndexId::Checksum(oid(self.next()));
         }
         // Law 9: refs that changed are exactly the targeted ones.
@@ -445,6 +457,7 @@ impl Sim {
             before_head: before.head.clone(),
             after_kind: self.world.kind(),
             rewrites,
+            before_index: before.index.clone(),
             after_index: self.world.index.clone(),
         });
         if self.twin.len() > 50 {

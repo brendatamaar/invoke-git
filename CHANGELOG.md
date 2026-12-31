@@ -14,6 +14,12 @@ a `-beta.N` suffix marks a pre-release.
 - **Review before push** (`Always` / `Smart` / `Required only`) and
   **Protected branches** settings in Settings → Git.
 
+### Fixed
+- Undoing twice no longer drops something staged outside the app (a `git add`
+  in a terminal or editor) between the two operations. The second undo is now
+  refused with "index changed", as the first already was. Any outside command
+  that rewrites the index refuses it too, even a plain refresh.
+
 ## [0.3.0-beta.1]
 
 First public beta, Windows x64 (portable folder, unsigned).

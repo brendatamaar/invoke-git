@@ -163,10 +163,9 @@ pub enum UndoPending {
     Settling { point: UndoPoint, tree: Oid },
     /// An undo is running with this entry taken off the stack.
     Replaying { entry: UndoEntry },
-    /// An undo succeeded; the next fresh read re-bases the new top entry's
-    /// index id (the index was rebuilt from a tree, so its checksum differs
-    /// from what the earlier operation left).
-    Rewinding,
+    /// The undo of `undone` succeeded; the next fresh read decides which
+    /// index the new top entry expects ([`next_after_index`]).
+    Rewinding { undone: UndoEntry },
 }
 
 /// Ref and index restore, with everything the shell must check first.
@@ -365,6 +364,34 @@ pub fn plan(undo: &UndoStack, disk: &DiskState, op: OpId) -> Result<UndoReplay, 
         stash: None,
         discard: None,
     })
+}
+
+/// The index the next undo point expects once `undone` was undone: `left` is
+/// the one its own operation left, `now` the one on disk after the undo.
+///
+/// A change made outside the app must keep refusing the next undo, which
+/// would drop it (law 8). So `left` stays, unless `undone` had started on it
+/// (nothing changed the index between the two operations) and the app itself
+/// moved the index on from there:
+/// - `Untouched`: git may rewrite the index file without changing what is
+///   staged (`git switch` to a branch on the same commit). The next point
+///   expects the file `undone` left, whatever is on disk now. The undo
+///   normally leaves that file alone too. Going back to a detached `HEAD` is
+///   a checkout, which may refresh it; the next undo is then refused, which
+///   loses nothing;
+/// - `RewritesTree` (saved before P18): the undo built a new index file from
+///   a tree, so its id is only known from disk.
+///
+/// Any other undo puts the index file back byte for byte, which is `left`.
+pub fn next_after_index(undone: &UndoEntry, left: &IndexId, now: &IndexId) -> IndexId {
+    if undone.point.index != *left {
+        return left.clone();
+    }
+    match undone.point.index_effect {
+        IndexEffect::Rewrites | IndexEffect::RestoreBytes => left.clone(),
+        IndexEffect::Untouched => undone.after_index.clone(),
+        IndexEffect::RewritesTree => now.clone(),
+    }
 }
 
 /// Undo of a discard touches one worktree file and nothing in `.git`, so no

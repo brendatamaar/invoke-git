@@ -1,0 +1,246 @@
+//! Sequences that once failed, kept as fixed regression tests: the real core
+//! and shell on one repo, plain git on the twin.
+
+use harness::app::{Outcome, Outside};
+use harness::content::{Change, Eol};
+use harness::transition::{BranchSel, Pick, Transition as T};
+use harness::world::World;
+use invoke_core::{Refusal, UndoMoved};
+
+fn run(steps: Vec<T>) -> World {
+    let mut world = World::new();
+    for step in steps {
+        world.step(step);
+    }
+    world
+}
+
+fn write(file: usize, text: &str) -> T {
+    T::WriteFile {
+        file,
+        change: Change::Whole {
+            lines: vec![text.into()],
+            eol: Eol::Lf,
+            final_newline: true,
+        },
+    }
+}
+
+fn commit(text: &str) -> Vec<T> {
+    vec![
+        write(0, text),
+        T::Stage {
+            file: 0,
+            pick: Pick::File,
+        },
+        T::Commit {
+            message: text.into(),
+            amend: false,
+        },
+    ]
+}
+
+/// `git add a.txt` in a terminal, of new bytes (the first byte becomes `#`).
+/// The app's write around it is refused, so only the outside action lands.
+fn outside_stage() -> T {
+    T::InWindow {
+        write: Box::new(T::StashSave {
+            include_untracked: false,
+            message: String::new(),
+        }),
+        outside: Outside::RestageSameSize,
+        before_snapshot: false,
+    }
+}
+
+fn staged(world: &World) -> String {
+    world.app.repo.git(&["show", ":a.txt"]).text()
+}
+
+/// The commit `commit("two")` made is undone only over the index it left.
+/// `between` are app actions after the outside `git add`, the last of which
+/// the first undo reverses; the second undo must then be refused.
+fn second_undo_is_refused(between: Vec<T>) {
+    let mut steps = commit("two");
+    steps.push(outside_stage());
+    steps.extend(between);
+    steps.push(T::Undo);
+    let mut world = run(steps);
+    assert_eq!(world.app.outcome(), Outcome::Succeeded, "the first undo");
+    let head = world.app.repo.git(&["rev-parse", "HEAD"]).text();
+    let kept = staged(&world);
+    assert!(
+        kept.starts_with('#'),
+        "the outside stage is there: {kept:?}"
+    );
+
+    world.step(T::Undo);
+    assert_eq!(
+        world.app.outcome(),
+        Outcome::Refused(Refusal::Changed(UndoMoved::Index)),
+        "the second undo"
+    );
+    assert_eq!(staged(&world), kept, "the outside stage was dropped");
+    assert_eq!(world.app.repo.git(&["rev-parse", "HEAD"]).text(), head);
+    world.check_decisions();
+}
+
+/// Law 8: undoing an unstage puts the outside `git add` back; undoing the
+/// commit below it would then drop what was staged in the terminal.
+#[test]
+fn a_second_undo_is_refused_after_an_outside_stage() {
+    second_undo_is_refused(vec![
+        T::Unstage {
+            file: 0,
+            pick: Pick::File,
+        },
+        write(0, "newer edit, not staged"),
+    ]);
+}
+
+/// The same with a discard in between, whose undo never touches the index.
+#[test]
+fn a_second_undo_is_refused_after_an_outside_stage_and_a_discard() {
+    second_undo_is_refused(vec![
+        write(1, "junk"),
+        T::Discard {
+            file: 1,
+            pick: Pick::File,
+        },
+    ]);
+}
+
+/// The shape the model-based harness found: both branch tips have the same
+/// tree, and the operation below is a branch switch.
+#[test]
+fn a_second_undo_is_refused_over_a_branch_switch() {
+    let mut world = run(vec![
+        T::InWindow {
+            write: Box::new(T::CreateBranch {
+                name: 2,
+                switch: false,
+                start_back: false,
+            }),
+            outside: Outside::OutsideCommit,
+            before_snapshot: false,
+        },
+        T::CreateBranch {
+            name: 1,
+            switch: true,
+            start_back: true,
+        },
+        outside_stage(),
+        T::Unstage {
+            file: 0,
+            pick: Pick::File,
+        },
+        T::Undo,
+        T::Undo,
+    ]);
+    assert_eq!(
+        world.app.outcome(),
+        Outcome::Refused(Refusal::Changed(UndoMoved::Index))
+    );
+    world.step(T::Undo);
+    world.check_decisions();
+}
+
+/// Every operation of `steps` is undone, newest first.
+fn undoes_to_the_end(steps: Vec<T>, points: usize) {
+    let mut world = run(steps);
+    assert_eq!(world.app.state.undo.entries.len(), points);
+    for left in (0..points).rev() {
+        world.step(T::Undo);
+        assert_eq!(world.app.outcome(), Outcome::Succeeded, "{left} left");
+        assert_eq!(world.app.state.undo.entries.len(), left);
+    }
+    world.check_decisions();
+}
+
+/// With nothing changed outside the app, undo walks back through every
+/// operation, a discard and a new branch included.
+#[test]
+fn a_chain_of_undos_runs_to_the_end() {
+    let mut steps = commit("two");
+    steps.extend([
+        write(0, "three"),
+        T::Stage {
+            file: 0,
+            pick: Pick::File,
+        },
+        T::Unstage {
+            file: 0,
+            pick: Pick::File,
+        },
+        write(1, "junk"),
+        T::Discard {
+            file: 1,
+            pick: Pick::File,
+        },
+        T::CreateBranch {
+            name: 1,
+            switch: true,
+            start_back: false,
+        },
+    ]);
+    undoes_to_the_end(steps, 6);
+}
+
+/// `git switch` to a branch on the same commit writes the index file again
+/// (cache-tree) with the same entries. That is the app's own change: the
+/// stage below is still undone.
+#[test]
+fn a_stage_below_a_switch_on_the_same_commit_is_undone() {
+    let steps = vec![
+        T::CreateBranch {
+            name: 1,
+            switch: false,
+            start_back: false,
+        },
+        write(0, "two"),
+        T::Stage {
+            file: 0,
+            pick: Pick::File,
+        },
+        T::SwitchBranch {
+            name: BranchSel::Existing(0),
+        },
+    ];
+    undoes_to_the_end(steps, 3);
+}
+
+/// The same switch, with an outside `git add` right before or after it: the
+/// stage below is not undone over it.
+#[test]
+fn a_stage_below_a_switch_is_not_undone_over_an_outside_stage() {
+    for before_switch in [true, false] {
+        let switch = T::CreateBranch {
+            name: 1,
+            switch: true,
+            start_back: false,
+        };
+        let mut steps = vec![
+            write(1, "two"),
+            T::Stage {
+                file: 1,
+                pick: Pick::File,
+            },
+        ];
+        steps.extend(if before_switch {
+            [outside_stage(), switch]
+        } else {
+            [switch, outside_stage()]
+        });
+        steps.push(T::Undo);
+        let mut world = run(steps);
+        assert_eq!(world.app.outcome(), Outcome::Succeeded, "undo the switch");
+        world.step(T::Undo);
+        assert_eq!(
+            world.app.outcome(),
+            Outcome::Refused(Refusal::Changed(UndoMoved::Index)),
+            "outside stage before the switch: {before_switch}"
+        );
+        assert!(staged(&world).starts_with('#'));
+        world.check_decisions();
+    }
+}
