@@ -1492,19 +1492,16 @@ impl World {
                 && !self.twin_obs.has_unmerged()
                 && self.twin.paths.git_dir.join("rebase-merge").is_dir()
             {
-                let before_skip =
-                    fs::read_to_string(self.twin.paths.git_dir.join("rebase-merge/msgnum")).ok();
+                let before_skip = self.twin_rebase_position();
                 // Git can stop at an empty resolution. Skip it to exercise
                 // the rest of the plan rather than retrying the same step.
                 let outcome = self.request(Event::SkipRequested, locked);
                 run = self.twin_git(&TwinOp::git(&["-c", "core.editor=:", "rebase", "--skip"]));
                 Self::compare_rebase_result(&outcome, &run);
                 self.refresh_twin();
-                let after_skip =
-                    fs::read_to_string(self.twin.paths.git_dir.join("rebase-merge/msgnum")).ok();
                 if !run.ok
                     && self.twin.paths.git_dir.join("rebase-merge").is_dir()
-                    && before_skip == after_skip
+                    && before_skip == self.twin_rebase_position()
                 {
                     // An untracked worktree file can block both `--continue`
                     // and `--skip` at the same step (Nightly 2026-12-03);
@@ -1554,6 +1551,15 @@ impl World {
             );
             self.check();
         }
+    }
+
+    /// Where a paused rebase of the twin is: the commits still to replay and
+    /// the one it stopped at. Not the step number (`msgnum`): git puts a
+    /// commit it could not replay back on the todo list and counts it again,
+    /// so that number rises without any progress.
+    fn twin_rebase_position(&self) -> (Option<String>, Option<String>) {
+        let read = |name: &str| fs::read_to_string(self.twin.paths.git_dir.join(name)).ok();
+        (read("rebase-merge/git-rebase-todo"), read("REBASE_HEAD"))
     }
 
     fn compare_rebase_result(outcome: &Outcome, run: &Run) {

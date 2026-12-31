@@ -3,9 +3,10 @@
 
 use harness::app::{Outcome, Outside};
 use harness::content::{Change, Eol};
-use harness::transition::{BranchSel, Pick, Transition as T};
+use harness::transition::{BranchSel, Pick, RebaseEnd, RebaseShape, ReplayEnd, Transition as T};
 use harness::world::World;
 use invoke_core::{Refusal, UndoMoved};
+use std::path::Path;
 
 fn run(steps: Vec<T>) -> World {
     let mut world = World::new();
@@ -243,4 +244,31 @@ fn a_stage_below_a_switch_is_not_undone_over_an_outside_stage() {
         assert!(staged(&world).starts_with('#'));
         world.check_decisions();
     }
+}
+
+/// An untracked `a.txt` blocks the replay of a commit that adds it: git puts
+/// the commit back on the todo list and counts one step more on every
+/// `--continue` and `--skip`, so the step number moves while nothing does.
+/// The driver has to see that and abort; the app does what git does.
+#[test]
+fn a_rebase_blocked_by_an_untracked_file_is_seen_as_stuck() {
+    let editor = Path::new(env!("CARGO_BIN_EXE_harness-rebase-editor"));
+    let mut world = World::with_rebase_editor(Some(editor));
+    for (commit, revert) in [(0, true), (1, false), (2, true)] {
+        world.step(T::Replay {
+            commit,
+            revert,
+            end: ReplayEnd::OutsideAbort {
+                then_continue: false,
+            },
+        });
+    }
+    world.step(write(0, "untracked"));
+    world.step(T::InteractiveRebase {
+        count: 3,
+        shape: RebaseShape::Squash,
+        end: RebaseEnd::Continue,
+    });
+    assert_eq!(world.app.outcome(), Outcome::Succeeded, "the abort");
+    world.check_decisions();
 }
