@@ -328,4 +328,29 @@ module refresh_vs_user_witnesses {
     and core.ended.length() == 1
     and lastEnded(Commit, Ended(Failed(PreconditionChanged)))
     and core.undo == UIdle and log.length() == 0
+
+  // ---- #21 m1_patch_stage_acquire_outside_head (A1, R01, Rule 4) --------------------
+  // An outside git moves HEAD and leaves the index as it was after a
+  // PatchStage was dispatched: IndexLock::acquire refuses, nothing is written.
+  pure val S_m1_patch_stage_acquire_outside_head = [
+    "userPatchStage", "shUndoSnap", "coreUndoSnapshotTaken",
+    "outsideLock", "outsideRelease", "shAcquire", "coreOpFinished",
+  ]
+  def pre_m1_patch_stage_acquire_outside_head(k: int): bool =
+    if (k == 0) settledIdle
+    else if (k == 1) startedWrite(PatchStage)
+    else if (k == 2) shell[0].undoEvt and shell[0].phase == Acquire
+    else if (k == 5) disk.lock == Free and disk.idx.ver == shell[0].curVer
+      and disk.head == disk.hiHead and disk.head != shell[0].curHead
+    else if (k == 6) pcDone and disk.lock == Free and disk.idx.ver == shell[0].curVer
+      and disk.head != shell[0].curHead and not(shell[0].held)
+    else true
+  action stepW_m1_patch_stage_acquire_outside_head = scriptStep(
+    S_m1_patch_stage_acquire_outside_head,
+    pre_m1_patch_stage_acquire_outside_head(replayIdx))
+  val w_m1_patch_stage_acquire_outside_head =
+    replayIdx == S_m1_patch_stage_acquire_outside_head.length()
+    and core.ended.length() == 1
+    and lastEnded(PatchStage, Ended(Failed(PreconditionChanged)))
+    and log.length() == 0
 }

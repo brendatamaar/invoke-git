@@ -12,7 +12,7 @@ Read `specs/BRIEF.md` first. A **model** is a Quint spec of policies and interle
   - `notices_core.qnt` (Model 5 core) — notice & retry queue rules (`R14`, `R23`–`R26`) at the `core::step` boundary.
   - `notices.qnt` (Model 5 full) — core + `crates/app` banner & hover lifecycle (P20 `C1`–`C4`; UI trace validation on Windows).
 - **Trace validation wrappers (`specs/quint/trace/`):** 1:1 TLA+ wrappers (`RefreshTrace`, `FetchTrace`, `CancelTrace`, `RebaseFlowTrace`, `NoticesCoreTrace` `.tla` + `.cfg`) mapping each NDJSON trace label to exactly one model action (`OTHER -> FALSE`). `RefreshTrace.tla` uses a bisimulation-preserving `VIEW TraceView` (dropping ghost/invariant-only fields, derived `vers`/`heads`, `step`-only bounds, and `quiescent`-only `watch`) so multi-hundred-step traces finish in seconds; `CancelTrace.tla` allows a bounded unobserved-git closure (`gitStep`/`gitFails`/`gitDies`) between observed core/shell steps.
-- **Model-to-code replay (`specs/quint/replay/`):** 5 witness modules (`*_witnesses.qnt`, importing the models unchanged with parity-checked `act` tables) and 20 regression ITF traces (`traces/<model>/<case>.itf.json`) extracted by `cargo xtask replay-extract` and replayed on real `core` + `shell` by `cargo test -p harness --test model_replay` on every push.
+- **Model-to-code replay (`specs/quint/replay/`):** 5 witness modules (`*_witnesses.qnt`, importing the models unchanged with parity-checked `act` tables) and 21 regression ITF traces (`traces/<model>/<case>.itf.json`) extracted by `cargo xtask replay-extract` and replayed on real `core` + `shell` by `cargo test -p harness --test model_replay` on every push.
 - **Exploratory models (`specs/quint/explore/`):**
   - `explore/{a-queue,b-phases,c-notices,f5-trace-spike}/` — frozen historical archives from F1 exploratory formalization and the F5 Bagian 1 spike (not in CI, not maintained).
 
@@ -39,7 +39,7 @@ cargo xtask quint-verify --model cancel
 quint typecheck <file>.qnt
 quint run --invariant allInvariants --max-samples 10000 --max-steps 30 <file>.qnt
 
-# F6 model-to-code replay: re-extract 20 regression traces or sample fresh traces
+# F6 model-to-code replay: re-extract 21 regression traces or sample fresh traces
 cargo xtask replay-extract
 cargo xtask replay-fresh --samples 10
 cargo test -p harness --test model_replay

@@ -122,8 +122,9 @@ const fn case(model: &'static str, id: &'static str, seed: u64) -> Case {
     Case { model, id, seed }
 }
 
-/// The 20 cases of docs/phases/F6-model-to-code-replay.md §1, in its order.
-const CASES: [Case; 20] = [
+/// The 20 cases of docs/phases/F6-model-to-code-replay.md §1, in its order,
+/// then the later ones.
+const CASES: [Case; 21] = [
     case("refresh_vs_user", "m1_check_to_acquire_outside_index", 1),
     case(
         "refresh_vs_user",
@@ -184,6 +185,7 @@ const CASES: [Case; 20] = [
         "m5_double_collision_surfaces_notice_no_third_try",
         1,
     ),
+    case("refresh_vs_user", "m1_patch_stage_acquire_outside_head", 1),
 ];
 
 // ---- command line ---------------------------------------------------------------
@@ -891,11 +893,11 @@ mod tests {
     }
 
     #[test]
-    fn manifest_lists_the_twenty_design_cases() {
+    fn manifest_lists_every_design_case() {
         let ids: BTreeSet<&str> = CASES.iter().map(|c| c.id).collect();
-        assert_eq!(ids.len(), 20, "case ids are unique");
+        assert_eq!(ids.len(), 21, "case ids are unique");
         for (model, count) in [
-            ("refresh_vs_user", 9),
+            ("refresh_vs_user", 10),
             ("fetch_vs_local", 3),
             ("cancel", 3),
             ("rebase_flow", 3),
