@@ -7,6 +7,8 @@
 //! - `FetchRequested` + `PushRequested` lease rejection & acceptance (Model 2 & Model 5)
 //! - killable vs non-killable cancel & queued cancel (Model 1, Model 3, Model 5)
 //! - `RebaseCancelRequested` in `Editing` & `Queued`, plus edit/abort flow (Model 4)
+//! - undo back to a detached `HEAD` on the same commit, and the undo below it
+//!   (Model 1)
 //! - real `ReadFailed` -> `RefreshRequested` recovery & `NoticeDismissed` (Model 1 & Model 5)
 
 use std::fs;
@@ -15,7 +17,7 @@ use std::path::Path;
 use harness::app::{Outcome, Outside, Window};
 use harness::content::{Change, Eol};
 use harness::trace::OutsideKind;
-use harness::transition::Transition;
+use harness::transition::{BranchSel, Pick, Target, Transition};
 use harness::world::World;
 use invoke_core::{
     Area, BranchName, ErrorClass, Event, FileAction, FileRequest, Notice, Oid, OpOutcome, PullMode,
@@ -338,4 +340,49 @@ fn read_failed_sets_notice_and_fresh_read_clears_it() {
     ));
     world.app.deliver(Event::NoticeDismissed);
     assert!(world.app.state.notice.is_none());
+}
+
+/// The undo of a branch made at, or switched to on, the commit of a detached
+/// `HEAD` checks that commit out again, detached. The stage below it is undone
+/// after that. Generated sequences reach this only by chance.
+#[test]
+fn undo_back_to_a_detached_head_on_the_same_commit() {
+    for create in [true, false] {
+        let mut world = World::new();
+        world.step(Transition::CreateBranch {
+            name: 1,
+            switch: false,
+            start_back: false,
+        });
+        world.step(Transition::OutsideCheckout {
+            target: Target::Detach,
+        });
+        world.step(Transition::WriteFile {
+            file: 0,
+            change: whole("staged below the switch"),
+        });
+        world.step(Transition::Stage {
+            file: 0,
+            pick: Pick::File,
+        });
+        world.step(if create {
+            Transition::CreateBranch {
+                name: 2,
+                switch: true,
+                start_back: false,
+            }
+        } else {
+            Transition::SwitchBranch {
+                name: BranchSel::Existing(0),
+            }
+        });
+        assert_eq!(world.app.outcome(), Outcome::Succeeded, "the switch");
+        for undone in ["the switch", "the stage"] {
+            world.step(Transition::Undo);
+            assert_eq!(world.app.outcome(), Outcome::Succeeded, "undo {undone}");
+            let head = world.app.repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]);
+            assert_eq!(head.text().trim(), "HEAD", "detached again");
+        }
+        world.check_decisions();
+    }
 }

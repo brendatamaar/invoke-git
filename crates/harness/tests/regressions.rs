@@ -2,8 +2,10 @@
 //! and shell on one repo, plain git on the twin.
 
 use harness::app::{Outcome, Outside};
-use harness::content::{Change, Eol};
-use harness::transition::{BranchSel, Pick, RebaseEnd, RebaseShape, ReplayEnd, Transition as T};
+use harness::content::{Change, Eol, FILES};
+use harness::transition::{
+    BranchSel, Pick, RebaseEnd, RebaseShape, ReplayEnd, Target, Transition as T,
+};
 use harness::world::World;
 use invoke_core::{Refusal, UndoMoved};
 use std::path::Path;
@@ -243,6 +245,121 @@ fn a_stage_below_a_switch_is_not_undone_over_an_outside_stage() {
         );
         assert!(staged(&world).starts_with('#'));
         world.check_decisions();
+    }
+}
+
+/// Detached `HEAD`, a file staged in the app, then a branch on the same commit
+/// (made there, or switched to). `between` happens before the undo of that,
+/// which has to go through.
+fn undone_to_a_detached_head(create: bool, between: impl Fn(&mut World)) -> World {
+    let mut steps = commit("two");
+    if !create {
+        steps.push(T::CreateBranch {
+            name: 1,
+            switch: false,
+            start_back: false,
+        });
+    }
+    steps.extend([
+        T::OutsideCheckout {
+            target: Target::Detach,
+        },
+        write(1, "staged in the app"),
+        T::Stage {
+            file: 1,
+            pick: Pick::File,
+        },
+        if create {
+            T::CreateBranch {
+                name: 2,
+                switch: true,
+                start_back: false,
+            }
+        } else {
+            T::SwitchBranch {
+                name: BranchSel::Existing(0),
+            }
+        },
+    ]);
+    let mut world = run(steps);
+    assert_eq!(world.app.outcome(), Outcome::Succeeded, "the switch");
+    between(&mut world);
+    world.step(T::Undo);
+    assert_eq!(world.app.outcome(), Outcome::Succeeded, "undo the switch");
+    let head = world.app.repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]);
+    assert_eq!(head.text().trim(), "HEAD", "detached again");
+    world
+}
+
+/// The undo of the stage below is refused, and changes nothing: not `HEAD`,
+/// not the index file, not the files.
+fn next_undo_is_refused(world: &mut World) {
+    let seen = |world: &World| {
+        let repo = &world.app.repo;
+        let index = std::fs::read(repo.paths.git_dir.join("index")).unwrap();
+        let files = ["a.txt", FILES[1]].map(|path| repo.read(path));
+        (index, files, repo.git(&["rev-parse", "HEAD"]).text())
+    };
+    let before = seen(world);
+    world.step(T::Undo);
+    assert_eq!(
+        world.app.outcome(),
+        Outcome::Refused(Refusal::Changed(UndoMoved::Index))
+    );
+    assert!(seen(world) == before, "a refused undo changed something");
+    let app_stage = world
+        .app
+        .repo
+        .git(&["show", &format!(":{}", FILES[1])])
+        .text();
+    assert_eq!(app_stage.trim(), "staged in the app");
+    world.check_decisions();
+}
+
+/// With no change outside, the stage below is undone from a detached `HEAD`
+/// too.
+#[test]
+fn a_stage_below_a_switch_from_a_detached_head_is_undone() {
+    for create in [true, false] {
+        let mut world = undone_to_a_detached_head(create, |_| {});
+        world.step(T::Undo);
+        assert_eq!(world.app.outcome(), Outcome::Succeeded, "create: {create}");
+        let staged = world.app.repo.git(&["diff", "--cached", "--name-only"]);
+        assert_eq!(staged.text(), "", "the stage is undone");
+        world.check_decisions();
+    }
+}
+
+/// A tracked file saved again unchanged: going back to the detached `HEAD` is
+/// a checkout, which refreshes the index file, so the next undo is refused
+/// although nothing was staged outside. A limit, and a safe one: nothing is
+/// lost.
+#[test]
+fn a_save_before_an_undo_to_a_detached_head_refuses_the_next_undo() {
+    for create in [true, false] {
+        let mut world = undone_to_a_detached_head(create, |world| {
+            let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+            std::fs::File::options()
+                .write(true)
+                .open(world.app.repo.full("a.txt"))
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+            world.step(T::Refresh);
+        });
+        next_undo_is_refused(&mut world);
+    }
+}
+
+/// The same with a real `git add` outside: refused, and that stage is kept.
+#[test]
+fn an_outside_stage_is_kept_after_an_undo_to_a_detached_head() {
+    for create in [true, false] {
+        let mut world = undone_to_a_detached_head(create, |world| {
+            world.step(outside_stage());
+        });
+        next_undo_is_refused(&mut world);
+        assert!(staged(&world).starts_with('#'), "the outside stage is kept");
     }
 }
 
