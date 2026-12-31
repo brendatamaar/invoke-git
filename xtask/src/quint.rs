@@ -24,6 +24,10 @@ const QUINT_VERSION: &str = "0.25.1";
 const APALACHE_VERSION: &str = "0.47.2";
 const APALACHE_JAR_SHA256: &str =
     "1b8b509aa52bc75ebc125e22227574742daeb20db569e54878c8c007e7229805";
+/// Thread stack of the Apalache JVM. The recursive passes of Apalache overflow
+/// the 1 MB default on `rebase_flow.qnt`, and Quint then reports only
+/// `13 INTERNAL`. 2 MB is enough today; the rest is headroom.
+const APALACHE_THREAD_STACK: &str = "-Xss16m";
 
 const TLC_JAR_NAME: &str = "tla2tools-1.8.0-ee917f6.jar";
 const TLC_JAR_URL: &str = "https://github.com/brendatamaar/invoke-git/releases/download/tools-tlc-ee917f6/tla2tools-1.8.0-ee917f6.jar";
@@ -278,6 +282,7 @@ pub fn quint_verify(only_model: Option<&str>) -> Result<(), String> {
             ])
             .current_dir(&root)
             .env("PATH", &tools.path_env)
+            .env("JVM_ARGS", apalache_jvm_args(env::var_os("JVM_ARGS")))
             .status()
             .map_err(|e| format!("run quint verify for {} failed: {e}", target.name))?;
         let secs = t0.elapsed().as_secs_f64();
@@ -472,6 +477,20 @@ pub(crate) fn check_quint_version(quint: &Path, path_env: &OsString) -> Result<(
         ));
     }
     Ok(())
+}
+
+/// `JVM_ARGS` for the Apalache server that Quint starts. Only the `apalache-mc`
+/// launcher reads it, so other JVMs (TLC) keep their defaults. The caller's own
+/// arguments, including a stack size, win.
+fn apalache_jvm_args(inherited: Option<OsString>) -> OsString {
+    let mut args = inherited.unwrap_or_default();
+    if !args.to_string_lossy().contains("-Xss") {
+        if !args.is_empty() {
+            args.push(" ");
+        }
+        args.push(APALACHE_THREAD_STACK);
+    }
+    args
 }
 
 fn check_java_17() -> Result<(), String> {
@@ -736,6 +755,7 @@ fn validate_model(
             ])
             .current_dir(&build_dir)
             .env("PATH", &tools.path_env)
+            .env("JVM_ARGS", apalache_jvm_args(env::var_os("JVM_ARGS")))
             .output()
             .map_err(|e| format!("quint compile for {} failed: {e}", target.name))?;
         let compile_secs = t0.elapsed().as_secs_f64();
@@ -880,4 +900,17 @@ fn validate_model(
 
     let _ = fs::remove_dir_all(&build_dir);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apalache_gets_a_larger_stack_unless_the_caller_sets_one() {
+        let args = |inherited: Option<&str>| apalache_jvm_args(inherited.map(OsString::from));
+        assert_eq!(args(None), "-Xss16m");
+        assert_eq!(args(Some("-Xmx2g")), "-Xmx2g -Xss16m");
+        assert_eq!(args(Some("-Xss32m -Xmx2g")), "-Xss32m -Xmx2g");
+    }
 }
