@@ -1100,7 +1100,9 @@ impl App {
                 && let Some(after) = &mut seen.after
             {
                 let left = after.index.clone();
-                if undone_seen.before.index == left {
+                // Compared by id, as the app and the reference do.
+                let started = app_id(&self.scratch, &undone_seen.before.index);
+                if started == app_id(&self.scratch, &left) {
                     match undone.point.index_effect {
                         IndexEffect::Rewrites | IndexEffect::RestoreBytes => {}
                         IndexEffect::Untouched => after.index = undone_after.index.clone(),
@@ -1114,7 +1116,7 @@ impl App {
                 let around = [&undone_seen.before.index, &left, &undone_after.index, &now];
                 let app = around
                     .into_iter()
-                    .find(|index| self.app_id(index) == top.after_index)
+                    .find(|index| app_id(&self.scratch, index) == top.after_index)
                     .unwrap_or_else(|| {
                         panic!(
                             "abstraction: the next undo point expects {:?}, which was never observed",
@@ -1153,14 +1155,6 @@ impl App {
                 let seen = seen.clone();
                 self.check_entry(&top, &seen);
             }
-        }
-    }
-
-    /// The id the app gives an observed index file.
-    fn app_id(&self, index: &RawIndex) -> invoke_core::IndexId {
-        match index {
-            RawIndex::Absent => invoke_core::IndexId::Absent,
-            RawIndex::File(bytes) => record::app_index_id(&self.scratch, bytes),
         }
     }
 
@@ -1204,7 +1198,7 @@ impl App {
                 ));
             }
         }
-        let id = self.app_id(&after.index);
+        let id = app_id(&self.scratch, &after.index);
         if id != entry.after_index {
             fail(format!(
                 "after_index {:?}, observed index file has {id:?}",
@@ -1670,4 +1664,12 @@ fn app_head(enc: &mut Enc<'_>, head: &Head) {
         Head::Detached(oid) => enc.n(1).oid(oid.as_hex()),
         Head::Unborn(name) => enc.n(2).branch(&name.0),
     };
+}
+
+/// The id the app gives an observed index file.
+fn app_id(scratch: &Path, index: &RawIndex) -> invoke_core::IndexId {
+    match index {
+        RawIndex::Absent => invoke_core::IndexId::Absent,
+        RawIndex::File(bytes) => record::app_index_id(scratch, bytes),
+    }
 }
