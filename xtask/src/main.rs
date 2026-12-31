@@ -268,7 +268,89 @@ fn run(step: &str, command: &mut Command) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
+    use proptest::sample::{select, subsequence};
+
     use super::*;
+
+    const NAMES: [&str; 6] = ["core", "harness", "diff", "ui", "shell", "app"];
+
+    /// Some of `NAMES` in any order, each with up to five tests from a pool
+    /// small enough that names repeat within and across packages, plus the
+    /// names of the excluded packages.
+    fn workspace() -> impl Strategy<Value = (Vec<metadata::Package<'static>>, Vec<&'static str>)> {
+        let tests = proptest::collection::vec(select(&["a", "b", "c", "d", "e", "f"][..]), 0..=5);
+        let packages = subsequence(NAMES.to_vec(), 0..=NAMES.len())
+            .prop_shuffle()
+            .prop_flat_map(move |names| {
+                let tests = proptest::collection::vec(tests.clone(), names.len());
+                (Just(names), tests)
+            })
+            .prop_map(|(names, tests)| {
+                let packages = names.into_iter().zip(tests);
+                packages
+                    .map(|(name, tests)| metadata::Package { name, tests })
+                    .collect()
+            });
+        (packages, subsequence(NAMES.to_vec(), 0..=NAMES.len()))
+    }
+
+    fn group_of(package: &str) -> usize {
+        match package {
+            "shell" => 1,
+            "harness" => 2,
+            _ => 0,
+        }
+    }
+
+    proptest! {
+        /// Nothing is lost or run twice: every name of a selected package is
+        /// in exactly one group.
+        #[test]
+        fn every_selected_test_is_in_exactly_one_group((packages, excluded) in workspace()) {
+            let groups = test_groups(&packages, |name| excluded.contains(&name));
+            for package in packages.iter().filter(|p| !excluded.contains(&p.name)) {
+                for test in &package.tests {
+                    let count = groups.iter().flatten().filter(|name| *name == test).count();
+                    prop_assert_eq!(count, 1, "{} of {}", test, package.name);
+                }
+            }
+        }
+
+        /// Nothing appears that no selected package has: neither names of
+        /// excluded packages only, nor names that were not in the input.
+        #[test]
+        fn only_tests_of_selected_packages_appear((packages, excluded) in workspace()) {
+            let selected: BTreeSet<_> = packages
+                .iter()
+                .filter(|p| !excluded.contains(&p.name))
+                .flat_map(|p| p.tests.iter().copied())
+                .collect();
+            for name in test_groups(&packages, |name| excluded.contains(&name)).iter().flatten() {
+                prop_assert!(selected.contains(name), "{} was not selected", name);
+            }
+        }
+
+        /// A test runs in the first group that has a package with that name,
+        /// so a slow package's test leaves its own group only for an earlier
+        /// one (where `--test <name>` runs it too).
+        #[test]
+        fn a_test_is_in_the_earliest_group_that_has_it((packages, excluded) in workspace()) {
+            let groups = test_groups(&packages, |name| excluded.contains(&name));
+            for (index, group) in groups.iter().enumerate() {
+                for name in group {
+                    let earliest = packages
+                        .iter()
+                        .filter(|p| !excluded.contains(&p.name) && p.tests.contains(name))
+                        .map(|p| group_of(p.name))
+                        .min();
+                    prop_assert_eq!(Some(index), earliest, "{}", name);
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_test_target_of_a_selected_package_lands_in_exactly_one_group() {
