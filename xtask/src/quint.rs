@@ -481,14 +481,13 @@ pub(crate) fn check_quint_version(quint: &Path, path_env: &OsString) -> Result<(
 
 /// `JVM_ARGS` for the Apalache server that Quint starts. Only the `apalache-mc`
 /// launcher reads it, so other JVMs (TLC) keep their defaults. The caller's own
-/// arguments, including a stack size, win.
+/// arguments come last: of two stack sizes (`-Xss` or `-XX:ThreadStackSize=`)
+/// the JVM uses the later one.
 fn apalache_jvm_args(inherited: Option<OsString>) -> OsString {
-    let mut args = inherited.unwrap_or_default();
-    if !args.to_string_lossy().contains("-Xss") {
-        if !args.is_empty() {
-            args.push(" ");
-        }
-        args.push(APALACHE_THREAD_STACK);
+    let mut args = OsString::from(APALACHE_THREAD_STACK);
+    if let Some(inherited) = inherited.filter(|inherited| !inherited.is_empty()) {
+        args.push(" ");
+        args.push(inherited);
     }
     args
 }
@@ -909,10 +908,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn apalache_gets_a_larger_stack_unless_the_caller_sets_one() {
+    fn apalache_gets_a_larger_stack_and_the_callers_arguments_win() {
         let args = |inherited: Option<&str>| apalache_jvm_args(inherited.map(OsString::from));
         assert_eq!(args(None), "-Xss16m");
-        assert_eq!(args(Some("-Xmx2g")), "-Xmx2g -Xss16m");
-        assert_eq!(args(Some("-Xss32m -Xmx2g")), "-Xss32m -Xmx2g");
+        assert_eq!(args(Some("")), "-Xss16m");
+        assert_eq!(args(Some("-Xmx2g")), "-Xss16m -Xmx2g");
+        // The JVM uses the last stack size it is given, in either spelling.
+        for own in ["-Xss32m", "-XX:ThreadStackSize=32768"] {
+            assert_eq!(args(Some(own)), format!("-Xss16m {own}").as_str());
+        }
     }
 }
