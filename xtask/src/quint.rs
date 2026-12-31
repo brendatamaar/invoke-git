@@ -606,6 +606,8 @@ fn generate_traces(root: &Path, trace_dir: &Path) -> Result<(), String> {
             "decision_conformance",
             "--test",
             "trace_conformance",
+            "--test",
+            "trace_empty_continue",
         ])
         .env("INVOKE_TRACE_DIR", trace_dir);
     if env::var_os("CARGO_BUILD_JOBS").is_none() {
