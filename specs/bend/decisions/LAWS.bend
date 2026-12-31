@@ -216,6 +216,9 @@ law prechecks_sequencer:
   for +h: {R.execute_prechecks(R.CSequencer{}, R.Pre{eh, ei, er, es, ef, ff, rb}, o) == R.Pass{} : R.Chk}
   {Bool.and(R.is_pass(R.lock_free(R.Obs.lock(o))), Bool.and(R.is_pass(R.values(eh, ei, o)), Bool.and(R.is_pass(R.refs_ok(er, o)), Bool.and(R.is_pass(R.stash_ok(es, o)), R.all_pass(R.rebase_check(rb, o)))))) == True{} : Bool}
 
+# A patch made from a diff needs the HEAD the diff was made from as well as
+# the index: an unstage patch is made from HEAD, and a commit elsewhere can
+# leave the index as it was.
 law prechecks_patch_index:
   for +eh: R.Head
   for +ei: R.Index
@@ -226,7 +229,7 @@ law prechecks_patch_index:
   for +rb: R.Rebase
   for +o: R.Obs
   for +h: {R.execute_prechecks(R.CPatchIndex{}, R.Pre{eh, ei, er, es, ef, ff, rb}, o) == R.Pass{} : R.Chk}
-  {Bool.and(R.is_pass(R.take(R.Obs.lock(o))), R.is_pass(R.index_only(ei, o))) == True{} : Bool}
+  {Bool.and(R.is_pass(R.take(R.Obs.lock(o))), R.is_pass(R.values(eh, ei, o))) == True{} : Bool}
 
 law prechecks_patch_worktree:
   for +eh: R.Head

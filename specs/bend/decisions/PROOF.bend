@@ -639,9 +639,9 @@ def Laws.prechecks_sequencer(eh, ei, er, es, ef, ff, rb, o, h):
 def Laws.prechecks_patch_index(eh, ei, er, es, ef, ff, rb, o, h):
   +a = Laws.first_pass_all(R.r01_checks(R.CPatchIndex{}, R.Pre{eh, ei, er, es, ef, ff, rb}, o), h)
   +tk = R.is_pass(R.take(R.Obs.lock(o)))
-  +io = R.is_pass(R.index_only(ei, o))
-  +rest = Bool.and(R.is_pass(R.ours(True{})), Bool.and(io, True{}))
-  and_t(tk, io, and_l(tk, Bool.and(io, rest), a), and_l(io, rest, and_r(tk, Bool.and(io, rest), a)))
+  +v = R.is_pass(R.values(eh, ei, o))
+  +rest = Bool.and(R.is_pass(R.ours(True{})), Bool.and(v, True{}))
+  and_t(tk, v, and_l(tk, Bool.and(v, rest), a), and_l(v, rest, and_r(tk, Bool.and(v, rest), a)))
 
 def Laws.prechecks_patch_worktree(eh, ei, er, es, ef, ff, rb, o, h):
   +a = Laws.first_pass_all(R.r01_checks(R.CPatchWorktree{}, R.Pre{eh, ei, er, es, ef, ff, rb}, o), h)
