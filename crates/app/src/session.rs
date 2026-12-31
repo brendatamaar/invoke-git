@@ -302,11 +302,7 @@ impl RepoSession {
                     })
                     .detach();
             }
-            Command::ApplyPatchToIndex {
-                op,
-                patch,
-                expect_index,
-            } => {
+            Command::ApplyPatchToIndex { op, patch, expect } => {
                 let (staging, skip) = (self.staging.clone(), self.skip.clone());
                 cx.background_executor()
                     .spawn(async move {
@@ -316,7 +312,7 @@ impl RepoSession {
                         if skip.lock().is_ok_and(|mut skip| skip.remove(&op)) {
                             return;
                         }
-                        let _ = events.send(staging.apply(op, &patch, &expect_index));
+                        let _ = events.send(staging.apply(op, &patch, &expect));
                     })
                     .detach();
             }

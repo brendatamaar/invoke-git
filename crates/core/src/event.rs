@@ -290,10 +290,12 @@ pub enum Command {
         read: ReadId,
         scope: ReadScope,
     },
+    /// Task 11: apply the patch to the index (`git apply --cached`). Refused
+    /// unless `HEAD` and the index are still `expect`.
     ApplyPatchToIndex {
         op: OpId,
         patch: Patch,
-        expect_index: IndexId,
+        expect: Expect,
     },
     /// Task 13: apply the patch to the worktree file `path` (`git apply`,
     /// no `--index`). Refused unless the index is `expect_index` and the

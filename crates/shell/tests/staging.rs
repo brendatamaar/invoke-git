@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use diff::{DiffOptions, Direction, Mode, PatchSpec, Pick, build_patch, diff_text};
 use invoke_core::{
-    Action, ChangeSet, Command as Cmd, ErrorClass, Event, FileChange, IndexId, Notice, OpOutcome,
+    Action, ChangeSet, Command as Cmd, ErrorClass, Event, Expect, FileChange, Notice, OpOutcome,
     Patch, Refusal, RepoId, RepoPath, RepoState, Selection, StageRequest, open, step,
 };
 use proptest::prelude::*;
@@ -172,11 +172,9 @@ impl<'a> Driver<'a> {
             Cmd::SnapshotForUndo(point) => match self.undo.snapshot(&point) {
                 Snapshotted::Taken(event) | Snapshotted::Failed(event) => self.deliver(event),
             },
-            Cmd::ApplyPatchToIndex {
-                op,
-                patch,
-                expect_index,
-            } => self.deliver(self.staging.apply(op, &patch, &expect_index)),
+            Cmd::ApplyPatchToIndex { op, patch, expect } => {
+                self.deliver(self.staging.apply(op, &patch, &expect))
+            }
             Cmd::ReplayUndo(replay) => self.deliver(self.undo.replay(&replay)),
             Cmd::RunGit { op, args, expect } => {
                 let runner =
@@ -246,7 +244,7 @@ impl<'a> Driver<'a> {
         path: &str,
         direction: Direction,
         choice: &Choice,
-    ) -> Option<(Source, IndexId, String)> {
+    ) -> Option<(Source, Expect, String)> {
         build_for(&self.repo.paths, path, direction, choice)
     }
 
@@ -278,7 +276,7 @@ fn build_for(
     path: &str,
     direction: Direction,
     choice: &Choice,
-) -> Option<(Source, IndexId, String)> {
+) -> Option<(Source, Expect, String)> {
     let source = source_of(direction);
     let inputs = load_inputs(paths, &RepoPath(path.into()), source).unwrap();
     let diff = diff_text(
@@ -310,7 +308,7 @@ fn build_for(
         Ok(None) | Err(diff::PatchError::UnexpressibleSelection) => return None,
         Err(err) => panic!("unexpected patch error: {err:?}"),
     };
-    Some((source, inputs.based_on, patch))
+    Some((source, inputs.expect(), patch))
 }
 
 /// Law 4 and 5 for one file: stage the first hunk until nothing is left.
@@ -564,6 +562,210 @@ fn the_runner_refuses_when_the_index_or_lock_changed() {
     assert_eq!(repo.index_bytes("f.txt").unwrap(), b"a\nb\n");
 }
 
+// ---- HEAD moved, the index did not --------------------------------------
+
+/// `f.txt` with a staged change of line 1 and an unstaged one of line 9.
+/// The index holds its cached trees, so a `git commit` leaves the index file
+/// as it is.
+fn half_staged() -> TempRepo {
+    let repo = TempRepo::new();
+    let text = |first: &str, last: &str| format!("{first}\n2\n3\n4\n5\n6\n7\n8\n{last}\n");
+    repo.write("f.txt", &text("1", "9"));
+    repo.commit_all("base");
+    repo.write("f.txt", &text("one", "9"));
+    repo.git(&["add", "f.txt"]);
+    repo.write("f.txt", &text("one", "nine"));
+    repo.git(&["write-tree"]);
+    repo
+}
+
+/// Runs git, which must move `HEAD` and leave the index id alone.
+fn move_head_only(repo: &TempRepo, args: &[&str]) {
+    let before = shell::precondition::current(&repo.paths).unwrap();
+    repo.git(args);
+    let after = shell::precondition::current(&repo.paths).unwrap();
+    assert_ne!(after.head, before.head, "{args:?}");
+    assert_eq!(after.index, before.index, "{args:?}");
+}
+
+/// A request built from the diff on screen, to be sent later.
+fn line_request(repo: &TempRepo, direction: Direction) -> Event {
+    // Every line of the first hunk.
+    let inputs = load_inputs(&repo.paths, &RepoPath("f.txt".into()), source_of(direction)).unwrap();
+    let diff = diff_text(
+        inputs.old.unwrap_or_default(),
+        inputs.new.unwrap_or_default(),
+        &DiffOptions::default(),
+    );
+    let lines = (0..diff.hunks[0].lines.len()).collect::<Vec<_>>();
+    let choice = Choice::Lines { hunk: 0, lines };
+    let (_, based_on, patch) = build_for(&repo.paths, "f.txt", direction, &choice).unwrap();
+    let request = StageRequest {
+        selection: Selection::Hunk {
+            path: RepoPath("f.txt".into()),
+            hunk: 0,
+        },
+        patch: Patch(patch),
+        based_on,
+    };
+    match direction {
+        Direction::Stage => Event::StageRequested(request),
+        Direction::Unstage => Event::UnstageRequested(request),
+        Direction::Discard => unreachable!(),
+    }
+}
+
+/// The ways another process moves `HEAD` and leaves the index file alone.
+const HEAD_MOVES: [&[&str]; 4] = [
+    &["commit", "-q", "-m", "outside"],
+    &["commit", "-q", "--allow-empty", "--only", "-m", "empty"],
+    &["switch", "-q", "-c", "other"],
+    &["checkout", "-q", "--detach"],
+];
+
+/// The app has read the new `HEAD`, but the diff on screen is older: the
+/// core refuses, and nothing is written.
+#[test]
+fn lines_picked_before_head_moved_are_refused_both_ways() {
+    for outside in HEAD_MOVES {
+        for direction in [Direction::Stage, Direction::Unstage] {
+            let repo = half_staged();
+            let mut driver = Driver::open(&repo);
+            let request = line_request(&repo, direction);
+            move_head_only(&repo, outside);
+            driver.outside_change();
+            let before = repo.index_entries();
+            driver.deliver(request);
+            assert!(
+                matches!(
+                    driver.state.notice,
+                    Some(Notice::Refused {
+                        reason: Refusal::StaleDiff,
+                        ..
+                    })
+                ),
+                "{outside:?} {direction:?}: {:?}",
+                driver.state.notice
+            );
+            assert_eq!(repo.index_entries(), before, "{outside:?} {direction:?}");
+        }
+    }
+}
+
+/// The app has not read the new `HEAD` yet: the core lets the request
+/// through and the shell refuses it, before git runs.
+#[test]
+fn lines_are_refused_by_the_shell_when_head_moved_unseen() {
+    for outside in HEAD_MOVES {
+        for direction in [Direction::Stage, Direction::Unstage] {
+            let repo = half_staged();
+            let request = line_request(&repo, direction);
+            let (Event::StageRequested(request) | Event::UnstageRequested(request)) = request
+            else {
+                unreachable!()
+            };
+            move_head_only(&repo, outside);
+            let before = repo.index_entries();
+            let runner = StagingRunner::new(Git::detect("git").unwrap(), repo.paths.clone())
+                .with_env(repo.env.clone());
+            let event = runner.apply(invoke_core::OpId(1), &request.patch, &request.based_on);
+            let Event::OpFinished(_, OpOutcome::Failed(failure)) = event else {
+                panic!("{outside:?} {direction:?}: {event:?}");
+            };
+            assert_eq!(failure.class, ErrorClass::PreconditionChanged);
+            assert!(failure.details.contains("HEAD moved"), "{failure:?}");
+            assert_eq!(repo.index_entries(), before);
+            assert!(!repo.paths.git_dir.join("index.lock").exists());
+        }
+    }
+}
+
+/// Refused, then the diff is read again, then the same click works.
+#[test]
+fn a_refused_line_request_works_once_the_diff_is_read_again() {
+    // Stage: the unstaged change of line 9 is still there after the commit.
+    let repo = half_staged();
+    let mut driver = Driver::open(&repo);
+    let stale = line_request(&repo, Direction::Stage);
+    move_head_only(&repo, &["commit", "-q", "-m", "outside"]);
+    driver.outside_change();
+    driver.deliver(stale);
+    assert!(matches!(driver.state.notice, Some(Notice::Refused { .. })));
+    driver.deliver(Event::RefreshRequested);
+    driver.deliver(line_request(&repo, Direction::Stage));
+    assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+    assert_eq!(
+        repo.index_bytes("f.txt"),
+        Some(repo.worktree_bytes("f.txt"))
+    );
+
+    // Unstage: `reset --soft` moves HEAD back over a commit, so what that
+    // commit held is staged again and there is something to unstage.
+    let repo = half_staged();
+    let base = repo.git(&["show", "HEAD:f.txt"]);
+    repo.git(&["commit", "-q", "-m", "second"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "third"]);
+    repo.git(&["reset", "-q", "--soft", "HEAD~2"]);
+    let mut driver = Driver::open(&repo);
+    let stale = line_request(&repo, Direction::Unstage);
+    move_head_only(&repo, &["switch", "-q", "-c", "other"]);
+    driver.outside_change();
+    driver.deliver(stale);
+    assert!(matches!(driver.state.notice, Some(Notice::Refused { .. })));
+    driver.deliver(Event::RefreshRequested);
+    driver.deliver(line_request(&repo, Direction::Unstage));
+    assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+    assert_eq!(repo.git(&["show", ":f.txt"]), base);
+}
+
+/// Nothing moved: lines go in and out as before, also after a read of the
+/// same state.
+#[test]
+fn lines_are_staged_and_unstaged_when_head_did_not_move() {
+    for direction in [Direction::Stage, Direction::Unstage] {
+        let repo = half_staged();
+        let mut driver = Driver::open(&repo);
+        let request = line_request(&repo, direction);
+        driver.outside_change();
+        let before = repo.index_entries();
+        driver.deliver(request);
+        assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+        assert_ne!(repo.index_entries(), before, "{direction:?}");
+    }
+}
+
+/// On an unborn branch the expected `HEAD` is the branch's name: lines are
+/// staged and unstaged, and refused once the first commit is made elsewhere.
+#[test]
+fn lines_on_an_unborn_branch() {
+    for direction in [Direction::Stage, Direction::Unstage] {
+        let repo = TempRepo::new();
+        repo.write("f.txt", "1\n2\n");
+        repo.git(&["add", "f.txt"]);
+        repo.write("f.txt", "1\n2\n3\n");
+        repo.git(&["write-tree"]);
+        let mut driver = Driver::open(&repo);
+        let stale = line_request(&repo, direction);
+        let before = repo.index_entries();
+        driver.deliver(line_request(&repo, direction));
+        assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+        assert_ne!(repo.index_entries(), before, "{direction:?}");
+
+        driver.deliver(Event::UndoRequested);
+        assert_eq!(repo.index_entries(), before, "{direction:?}: undone");
+        repo.git(&["write-tree"]);
+        move_head_only(&repo, &["commit", "-q", "-m", "first"]);
+        driver.outside_change();
+        driver.deliver(stale);
+        assert!(
+            matches!(driver.state.notice, Some(Notice::Refused { .. })),
+            "{direction:?}: {:?}",
+            driver.state.notice
+        );
+        assert_eq!(repo.index_entries(), before);
+    }
+}
+
 #[test]
 fn a_patch_that_does_not_fit_fails_the_check_and_leaves_the_index_alone() {
     let repo = TempRepo::new();
@@ -574,7 +776,7 @@ fn a_patch_that_does_not_fit_fails_the_check_and_leaves_the_index_alone() {
     let current = shell::precondition::current(&repo.paths).unwrap();
     let bad =
         "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n a\n-WRONG\n+c\n";
-    let event = runner.apply(invoke_core::OpId(1), &Patch(bad.into()), &current.index);
+    let event = runner.apply(invoke_core::OpId(1), &Patch(bad.into()), &current);
     let Event::OpFinished(_, OpOutcome::Failed(failure)) = event else {
         panic!("{event:?}");
     };
@@ -1312,6 +1514,37 @@ fn a_hunk_stage_holds_the_lock_so_an_outside_add_cannot_land_under_it() {
     let entries = repo.index_entries();
     assert!(!entries.contains("b.txt"), "{entries}");
     assert_eq!(repo.index_bytes("a.txt").unwrap(), b"one\nTWO\n");
+}
+
+/// `index.lock` does not keep `git update-ref` from moving `HEAD` while our
+/// patch runs: the check before the install sees it.
+#[test]
+#[cfg(unix)]
+fn a_head_that_moves_under_the_lock_is_seen_before_the_install() {
+    for direction in [Direction::Stage, Direction::Unstage] {
+        let repo = half_staged();
+        repo.git(&["commit", "-q", "--allow-empty", "--only", "-m", "second"]);
+        let request = line_request(&repo, direction);
+        let (Event::StageRequested(request) | Event::UnstageRequested(request)) = request else {
+            unreachable!()
+        };
+        let (git, log) = git_with_outside(&repo, "apply", "git update-ref HEAD HEAD~1");
+        let runner = StagingRunner::new(git, repo.paths.clone()).with_env(repo.env.clone());
+        let before = fs::read(repo.paths.git_dir.join("index")).unwrap();
+
+        let event = runner.apply(invoke_core::OpId(1), &request.patch, &request.based_on);
+
+        let log = fs::read_to_string(log).unwrap();
+        assert!(log.contains("exit=0"), "HEAD did not move: {log}");
+        let Event::OpFinished(_, OpOutcome::Failed(failure)) = event else {
+            panic!("{direction:?}: {event:?}");
+        };
+        assert_eq!(failure.class, ErrorClass::PreconditionChanged);
+        assert!(failure.details.contains("HEAD moved"), "{failure:?}");
+        let after = fs::read(repo.paths.git_dir.join("index")).unwrap();
+        assert_eq!(after, before, "{direction:?}");
+        assert!(!repo.paths.git_dir.join("index.lock").exists());
+    }
 }
 
 /// F1 `A5` (replay R7): a process that writes the index without taking

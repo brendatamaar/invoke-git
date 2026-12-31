@@ -33,6 +33,14 @@ fn disk(index: IndexId, lock: LockState) -> DiskState {
     }
 }
 
+/// `index` under the `HEAD` of [`disk`].
+fn expect(index: IndexId) -> Expect {
+    Expect {
+        head: disk(index.clone(), LockState::Free).head,
+        index,
+    }
+}
+
 fn request(path: &str, based_on: IndexId) -> StageRequest {
     StageRequest {
         selection: Selection::Lines {
@@ -41,7 +49,7 @@ fn request(path: &str, based_on: IndexId) -> StageRequest {
             lines: vec![1, 2, 3],
         },
         patch: Patch("diff --git a/f b/f\n".into()),
-        based_on,
+        based_on: expect(based_on),
     }
 }
 
@@ -81,7 +89,7 @@ fn stage_snapshots_then_applies_with_the_expected_index() {
             Command::ApplyPatchToIndex {
                 op,
                 patch: Patch("diff --git a/f b/f\n".into()),
-                expect_index: index('b'),
+                expect: expect(index('b')),
             },
         ]
     );
@@ -116,6 +124,124 @@ fn a_patch_from_an_older_index_is_refused_and_nothing_runs() {
             reason: Refusal::StaleDiff
         })
     );
+}
+
+/// The ways `HEAD` can differ from [`disk`]'s while the index does not.
+fn moved_heads() -> Vec<Head> {
+    let (main, other) = (BranchName("main".into()), BranchName("other".into()));
+    vec![
+        // A commit elsewhere.
+        Head::Branch {
+            name: main.clone(),
+            oid: hex('f'),
+        },
+        // A switch to another branch on the same commit.
+        Head::Branch {
+            name: other,
+            oid: hex('a'),
+        },
+        // The same commit, detached.
+        Head::Detached(hex('a')),
+        Head::Unborn(main),
+    ]
+}
+
+/// A disk with the index `b` and another `HEAD` than [`disk`]'s.
+fn head_moved(head: Head) -> DiskState {
+    DiskState {
+        head,
+        ..disk(index('b'), LockState::Free)
+    }
+}
+
+/// A commit elsewhere can leave the index file as it was: a part staged or
+/// unstaged from the diff before it is refused all the same, and one from
+/// the diff read again runs.
+#[test]
+fn a_patch_from_an_older_head_is_refused_until_the_diff_is_read_again() {
+    for head in moved_heads() {
+        for (action, event) in [
+            (
+                Action::Stage,
+                Event::StageRequested as fn(StageRequest) -> Event,
+            ),
+            (Action::Unstage, Event::UnstageRequested),
+        ] {
+            let state = ready(head_moved(head.clone()));
+            let mut stale = request("a", index('b'));
+            assert!(!state.patch_is_current(&stale.based_on), "{head:?}");
+            let (state, commands) = step(state, event(stale.clone()));
+            assert!(commands.is_empty(), "{head:?}: {commands:?}");
+            assert!(state.ops.running.is_none() && state.ops.queued.is_empty());
+            let reason = Refusal::StaleDiff;
+            assert_eq!(state.notice, Some(Notice::Refused { action, reason }));
+
+            stale.based_on.head = head.clone();
+            assert!(state.patch_is_current(&stale.based_on), "{head:?}");
+            let (_, commands) = step(state, event(stale.clone()));
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    Command::ApplyPatchToIndex { expect, .. } if *expect == stale.based_on
+                )),
+                "{head:?}: {commands:?}"
+            );
+        }
+    }
+}
+
+/// `HEAD` moves while the request waits in the queue.
+#[test]
+fn a_queued_stage_checks_the_head_it_will_really_run_on() {
+    for head in moved_heads() {
+        let state = ready(disk(index('b'), LockState::HeldByOther));
+        let (state, _) = step(state, Event::StageRequested(request("a", index('b'))));
+        assert_eq!(state.ops.queued.len(), 1);
+        let (state, commands) = step(state, Event::RefreshRequested);
+        let read = read_asked(&commands).expect("a read");
+        let disk = head_moved(head);
+        let (state, commands) = step(state, Event::StateRead { read, disk });
+        assert!(commands.is_empty(), "{commands:?}");
+        assert_eq!(
+            state.notice,
+            Some(Notice::Refused {
+                action: Action::Stage,
+                reason: Refusal::StaleDiff
+            })
+        );
+    }
+}
+
+/// A discard's diff is index to worktree: `HEAD` is no side of it, so a
+/// `HEAD` that moved neither makes that diff old nor refuses the discard.
+#[test]
+fn a_discard_does_not_depend_on_head() {
+    for head in moved_heads() {
+        let state = ready(head_moved(head));
+        assert!(state.diff_is_current(&index('b')));
+        let StageRequest {
+            selection, patch, ..
+        } = request("a", index('b'));
+        let (_, commands) = step(
+            state,
+            Event::DiscardRequested(DiscardRequest {
+                selection,
+                patch,
+                based_on: index('b'),
+                expect_file: Some(hex('e')),
+            }),
+        );
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [
+                    Command::SnapshotForUndo(_),
+                    Command::ApplyPatchToWorktree { .. }
+                ]
+            ),
+            "{commands:?}"
+        );
+    }
 }
 
 #[test]
@@ -279,7 +405,7 @@ proptest! {
         if based_on == disk_index {
             let applied = commands.iter().any(|c| matches!(
                 c,
-                Command::ApplyPatchToIndex { expect_index, .. } if *expect_index == disk_index
+                Command::ApplyPatchToIndex { expect, .. } if expect.index == disk_index
             ));
             prop_assert!(applied, "{:?}", commands);
         } else {
@@ -645,7 +771,7 @@ fn user_step() -> impl Strategy<Value = UserStep> {
 
 proptest! {
     /// F1 `A4`, `progressIfQuiet`: when hunk clicks wait for
-    /// `diff_is_current`, as the app does, our own writes never make a
+    /// `patch_is_current`, as the app does, our own writes never make a
     /// hunk stage fail as stale, and every click that is let through runs.
     #[test]
     fn gated_hunk_clicks_are_never_refused_as_stale(
@@ -657,7 +783,7 @@ proptest! {
         let mut read = None;
         for user in steps {
             let event = match user {
-                UserStep::Hunk if state.diff_is_current(&on_screen) => {
+                UserStep::Hunk if state.patch_is_current(&expect(on_screen.clone())) => {
                     Event::StageRequested(request("a", on_screen.clone()))
                 }
                 UserStep::Hunk => continue,

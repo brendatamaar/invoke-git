@@ -515,22 +515,19 @@ impl App {
                     }
                 }
             }
-            Command::ApplyPatchToIndex {
-                op,
-                patch,
-                expect_index,
-            } => {
+            Command::ApplyPatchToIndex { op, patch, expect } => {
                 if self.skip.remove(&op) {
                     return;
                 }
                 let planned = self.planned_for(op);
-                self.check_expect_index(&planned.index, &expect_index, "ApplyPatchToIndex");
+                self.check_expect_head(&planned.head, &expect.head, "ApplyPatchToIndex");
+                self.check_expect_index(&planned.index, &expect.index, "ApplyPatchToIndex");
                 self.before_shell(op, planned, None, |app, obs, planned| {
                     app.precheck_patch(5, planned, obs, None)
                 });
                 let done = {
                     let _probe = self.trace.enter_shell();
-                    self.staging.apply(op, &patch, &expect_index)
+                    self.staging.apply(op, &patch, &expect)
                 };
                 self.deliver_finished(done);
             }
@@ -864,7 +861,7 @@ impl App {
 
     /// `ApplyPatchToIndex` (class 5) and `ApplyPatchToWorktree` (class 6)
     /// in the R01 layout: no ref, stash or rebase input; the expected
-    /// `HEAD` is the one planned on (only the index is compared).
+    /// `HEAD` is the one planned on (class 6 compares only the index).
     fn precheck_patch(
         &mut self,
         class: u64,

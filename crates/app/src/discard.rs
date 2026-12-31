@@ -281,6 +281,7 @@ mod tests {
     fn inputs(old: bool, new: bool) -> InputsMeta {
         InputsMeta {
             based_on: IndexId::Absent,
+            head: invoke_core::Head::Unborn(invoke_core::BranchName("main".into())),
             executable: false,
             old_exists: old,
             new_exists: new,

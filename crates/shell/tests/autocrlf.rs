@@ -210,7 +210,7 @@ fn repo_setting_real_git_stages_the_line_into_an_lf_index() {
     let patch = build_patch(&text, &spec, &Pick::File).unwrap().unwrap();
     let runner = StagingRunner::new(Git::detect("git").unwrap(), fixture.paths.clone())
         .with_env(fixture.env.clone());
-    match runner.apply(OpId(1), &Patch(patch), &inputs.based_on) {
+    match runner.apply(OpId(1), &Patch(patch), &inputs.expect()) {
         Event::OpFinished(_, OpOutcome::Succeeded) => {}
         other => panic!("staging failed: {other:?}"),
     }

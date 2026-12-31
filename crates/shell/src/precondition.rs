@@ -198,8 +198,8 @@ fn check_values(paths: &RepoPaths, expect: &Expect) -> Result<(), Failure> {
     Ok(())
 }
 
-/// [`check_values`] for a write that depends on the index only (a patch
-/// applied with `--cached`): `HEAD` is not compared.
+/// [`check_values`] without `HEAD`, for a write whose own git run moves it
+/// (a commit) or that only asks whether the index moved.
 fn check_index(paths: &RepoPaths, expect: &IndexId) -> Result<(), Failure> {
     let found = current(paths).map_err(|error| Failure {
         class: ErrorClass::Bug,
@@ -286,29 +286,6 @@ impl IndexLock {
         Ok(lock)
     }
 
-    /// [`IndexLock::acquire`] for a write that depends on the index only.
-    pub(crate) fn acquire_index(paths: &RepoPaths, expect: &IndexId) -> Result<Self, Failure> {
-        #[cfg_attr(not(feature = "trace-probe"), allow(unused_mut))]
-        let mut lock = match Self::take(paths) {
-            Ok(lock) => lock,
-            Err(failure) => {
-                probe_emit!(crate::probe::ShellStep::LockAcquire { ok: false });
-                return Err(failure);
-            }
-        };
-        if let Err(failure) = check_index(paths, expect) {
-            probe_emit!(crate::probe::ShellStep::LockAcquire { ok: false });
-            drop(lock);
-            return Err(failure);
-        }
-        #[cfg(feature = "trace-probe")]
-        {
-            lock.emit_release = true;
-        }
-        probe_emit!(crate::probe::ShellStep::LockAcquire { ok: true });
-        Ok(lock)
-    }
-
     fn take(paths: &RepoPaths) -> Result<Self, Failure> {
         let path = paths.git_dir.join("index.lock");
         let file = create_lock_file(&path).map_err(|error| Failure {
@@ -346,6 +323,22 @@ impl IndexLock {
         let result = self
             .ensure_ours(None)
             .and_then(|()| check_index(paths, expect));
+        probe_emit!(crate::probe::ShellStep::LockVerify { ok: result.is_ok() });
+        result
+    }
+
+    /// [`IndexLock::still_holds`] for a write that also depends on `HEAD` (a
+    /// patch made from a diff). `index.lock` does not keep other processes
+    /// from moving `HEAD` (`git update-ref`, `git symbolic-ref`), so this
+    /// runs as late as it can.
+    pub(crate) fn still_expects(
+        &mut self,
+        paths: &RepoPaths,
+        expect: &Expect,
+    ) -> Result<(), Failure> {
+        let result = self
+            .ensure_ours(None)
+            .and_then(|()| check_values(paths, expect));
         probe_emit!(crate::probe::ShellStep::LockVerify { ok: result.is_ok() });
         result
     }

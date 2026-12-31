@@ -4,7 +4,7 @@ use std::fmt;
 
 use crate::advanced::{SubmoduleOp, WorktreeCheckout, WorktreeTarget};
 use crate::conflict::{Operation, ResolveChoice, Side};
-use crate::event::{HeadTarget, RefValue};
+use crate::event::{Expect, HeadTarget, RefValue};
 use crate::ids::{BranchName, IndexId, Oid, RefName, RepoPath, TagName};
 use crate::message::CommitMessage;
 use crate::reflog::ResetMode;
@@ -741,15 +741,17 @@ pub struct Patch(pub String);
 /// A stage or unstage the user asked for (task 11).
 ///
 /// The UI builds the patch from the diff it shows, so the core carries it
-/// and never needs file contents. `based_on` is the index id the diff was
-/// computed against: the write is refused, and the diff must be refreshed,
-/// unless the index on disk is still exactly that one (rule 5).
+/// and never needs file contents. `based_on` is the `HEAD` and index id the
+/// diff was computed against: the write is refused, and the diff must be
+/// refreshed, unless disk still has exactly those (rule 5). The index id
+/// alone does not say what `HEAD` is: a `git commit` elsewhere can leave the
+/// index file as it was, and an unstage patch is made from `HEAD`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageRequest {
     /// What was selected; names the undo point and the notice.
     pub selection: Selection,
     pub patch: Patch,
-    pub based_on: IndexId,
+    pub based_on: Expect,
 }
 
 /// A whole-file action, independent of the contents shown in the text diff.

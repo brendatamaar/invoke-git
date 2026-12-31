@@ -174,7 +174,10 @@ fn event(request: Request) -> Event {
         Request::Stage => Event::StageRequested(StageRequest {
             selection: Selection::File(RepoPath("u.txt".into())),
             patch: Patch("diff --git a/u.txt b/u.txt\n".into()),
-            based_on: index(),
+            based_on: Expect {
+                head: disk(Phase::Clean).head,
+                index: index(),
+            },
         }),
         Request::Discard => Event::DiscardRequested(DiscardRequest {
             selection: Selection::Lines {

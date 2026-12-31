@@ -110,6 +110,8 @@ pub enum StageMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputsMeta {
     pub based_on: invoke_core::IndexId,
+    /// What `HEAD` was when the sides were read.
+    pub head: invoke_core::Head,
     pub executable: bool,
     pub old_exists: bool,
     pub new_exists: bool,
