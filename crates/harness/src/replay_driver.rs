@@ -34,7 +34,7 @@ use shell::probe::{self, RunTag, ShellStep, StepHook};
 
 use crate::app::App;
 use crate::content;
-use crate::gitdir::{RepoDir, Root};
+use crate::gitdir::{RepoDir, Root, write_script};
 use crate::itf::{self, Itf, ItfTrace};
 use crate::replay::{self, Action, M1, M2, M3, M4, M5, Model, ReplayError, ReplayMode, TraceStep};
 use crate::trace::{OutsideKind, OutsideMark, observe_for_trace};
@@ -668,15 +668,13 @@ impl<'t> Driver<'t> {
                 let seq = twin.paths.git_dir.join("twin-todo");
                 fs::write(&seq, script).expect("write twin rebase todo");
                 let editor = twin.paths.git_dir.join("twin-seq-editor.sh");
-                fs::write(
+                write_script(
                     &editor,
                     format!(
                         "#!/bin/sh\ncp '{}' \"$1\"\n",
                         seq.to_string_lossy().replace('\\', "/")
                     ),
-                )
-                .expect("write twin seq editor");
-                make_executable(&editor);
+                );
                 let _ = twin.git_with_env(
                     &["rebase", "-i", &upstream],
                     &[(
@@ -1632,15 +1630,13 @@ impl<'t> Driver<'t> {
                     let seq = dir.paths.git_dir.join("outside-todo");
                     fs::write(&seq, script).expect("write outside todo");
                     let editor = dir.paths.git_dir.join("outside-seq-editor.sh");
-                    fs::write(
+                    write_script(
                         &editor,
                         format!(
                             "#!/bin/sh\ncp '{}' \"$1\"\n",
                             seq.to_string_lossy().replace('\\', "/")
                         ),
-                    )
-                    .expect("write outside seq editor");
-                    make_executable(&editor);
+                    );
                     let res = dir.git_with_env(
                         &["rebase", "-i", "main"],
                         &[(
@@ -1910,8 +1906,7 @@ impl<'t> Driver<'t> {
                 } else {
                     fs::create_dir_all(&hooks).expect("hooks dir");
                     let hook = hooks.join("pre-commit");
-                    fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("failing pre-commit hook");
-                    make_executable(&hook);
+                    write_script(&hook, "#!/bin/sh\nexit 1\n");
                     cleanup.push(hook);
                 }
             }
@@ -1924,8 +1919,7 @@ impl<'t> Driver<'t> {
             "Cancelled" => {
                 fs::create_dir_all(&hooks).expect("hooks dir");
                 let hook = hooks.join("pre-commit");
-                fs::write(&hook, "#!/bin/sh\nsleep 20\n").expect("slow hook");
-                make_executable(&hook);
+                write_script(&hook, "#!/bin/sh\nsleep 20\n");
                 cleanup.push(hook);
             }
             "Rejected" => {
@@ -2125,16 +2119,6 @@ fn prepare_init(
     Ok(())
 }
 
-pub(crate) fn make_executable(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod hook");
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-}
-
 fn clone_helper(root: &Path, remote: &str, name: &str) -> RepoDir {
     let dir = RepoDir::init(root, name);
     assert!(dir.git(&["remote", "add", "origin", remote]).ok);
@@ -2282,6 +2266,5 @@ pub(crate) fn install_cancel_hooks(app: &RepoDir, landed: bool, killable: bool) 
         )
     };
     let hook = hooks.join(name);
-    fs::write(&hook, body).expect("write hook");
-    make_executable(&hook);
+    write_script(&hook, body);
 }

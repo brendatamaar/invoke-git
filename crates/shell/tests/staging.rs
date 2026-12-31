@@ -7,6 +7,8 @@
 //! law 6 (stage then unstage restores the index), and checks the status
 //! read. Task 24 will fold these into the model-based harness.
 
+mod common;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
@@ -1248,7 +1250,6 @@ fn hunk_stage_undo_keeps_intent_to_add_and_skip_worktree_entries() {
 /// What it printed, and its exit code, go to the returned log file.
 #[cfg(unix)]
 fn git_with_outside(repo: &TempRepo, trigger: &str, outside: &str) -> (Git, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let real = Command::new("sh")
         .args(["-c", "command -v git"])
         .output()
@@ -1257,7 +1258,7 @@ fn git_with_outside(repo: &TempRepo, trigger: &str, outside: &str) -> (Git, Path
     let mark = repo.root.join("outside-ran");
     let log = repo.root.join("outside.log");
     let script = repo.root.join("git-wrapper");
-    fs::write(
+    common::write_script(
         &script,
         format!(
             "#!/bin/sh\n\
@@ -1274,9 +1275,7 @@ fn git_with_outside(repo: &TempRepo, trigger: &str, outside: &str) -> (Git, Path
             log = log.display(),
             workdir = repo.paths.workdir.display(),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     (Git::detect(&script).unwrap(), log)
 }
 

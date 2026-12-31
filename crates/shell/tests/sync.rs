@@ -3,6 +3,8 @@
 //! shut out. Two clones share the remote: `alice` is the repo under test
 //! and `bob` is the teammate who moves the remote.
 
+mod common;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -486,7 +488,7 @@ fn cancel_mid_fetch_leaves_the_repo_unchanged() {
         slow.join("started"),
         slow.join("finished"),
     );
-    fs::write(
+    common::write_script(
         &hook,
         format!(
             "#!/bin/sh\nif [ -f '{}' ]; then\ntouch '{}'\nsleep 3\ntouch '{}'\nfi\nexec \"$@\"\n",
@@ -494,13 +496,7 @@ fn cancel_mid_fetch_leaves_the_repo_unchanged() {
             started.display(),
             finished.display()
         ),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     let hook_path = hook.to_string_lossy().replace('\\', "/");
     let fx = Fixture::new(&format!("[uploadpack]\n\tpackObjectsHook = {hook_path}\n"));
     fx.commit(&fx.bob, "b.txt", "bob\n", "bob 1");
@@ -566,18 +562,12 @@ fn slow_hook(repo: &Path, name: &str, condition: &str) -> PathBuf {
     let started = repo.join(".git").join("hook-started");
     let hook = repo.join(".git").join("hooks").join(name);
     let marker = started.to_string_lossy().replace('\\', "/");
-    fs::write(
+    common::write_script(
         &hook,
         format!(
             "#!/bin/sh\nif [ ! -f '{marker}' ] && {condition}; then\ntouch '{marker}'\nsleep 2\nfi\nexit 0\n"
         ),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     started
 }
 

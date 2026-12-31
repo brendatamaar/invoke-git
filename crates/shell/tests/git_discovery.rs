@@ -2,6 +2,8 @@
 //! bundled MinGit is only a fallback; with neither the error says so.
 //! Nothing here touches the network or a real repository.
 
+mod common;
+
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -247,19 +249,16 @@ echo git version {version}
 
 #[cfg(unix)]
 fn fake_git(dir: &Path, name: &str, version: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(dir).unwrap();
     let path = dir.join(name);
-    fs::write(
+    common::write_script(
         &path,
         format!(
             "#!/bin/sh
 echo 'git version {version}'
 "
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     path
 }
 

@@ -4,6 +4,8 @@
 //! for these operations and law 8 (undo restores every ref, HEAD and the
 //! index) for create, switch, rename and delete.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
@@ -1058,9 +1060,8 @@ fn a_failed_replay_puts_head_back() {
 /// process landing at exactly that point of an undo. `outside` must succeed.
 #[cfg(unix)]
 fn git_with_outside(repo: &TempRepo, trigger: &str, outside: &str) -> Git {
-    use std::os::unix::fs::PermissionsExt;
     let script = repo.root.join("git-wrapper");
-    fs::write(
+    common::write_script(
         &script,
         format!(
             "#!/bin/sh\n\
@@ -1080,9 +1081,7 @@ fn git_with_outside(repo: &TempRepo, trigger: &str, outside: &str) -> Git {
             mark = repo.root.join("outside-ran").display(),
             workdir = repo.paths.workdir.display(),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     Git::detect(&script).unwrap()
 }
 

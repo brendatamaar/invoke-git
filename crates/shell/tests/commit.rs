@@ -5,6 +5,8 @@
 //! (nothing runs while the lock is held) are checked at their edges here;
 //! their owning tests stay in `undo.rs` and the model-based harness.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
@@ -139,12 +141,7 @@ impl TempRepo {
         let hooks = self.paths.git_dir.join("hooks");
         fs::create_dir_all(&hooks).unwrap();
         let hook = hooks.join(name);
-        fs::write(&hook, format!("#!/bin/sh\n{body}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        common::write_script(&hook, format!("#!/bin/sh\n{body}\n"));
     }
 
     fn merge_head_exists(&self) -> bool {
@@ -741,7 +738,6 @@ fn a_commit_waits_for_the_lock() {
 /// the git and the file that logs what `outside` printed and its exit code.
 #[cfg(unix)]
 fn git_with_outside(repo: &TempRepo, outside: &str) -> (Git, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let real = Command::new("sh")
         .args(["-c", "command -v git"])
         .output()
@@ -750,7 +746,7 @@ fn git_with_outside(repo: &TempRepo, outside: &str) -> (Git, PathBuf) {
     let mark = repo.root.join("outside-ran");
     let log = repo.root.join("outside.log");
     let script = repo.root.join("git-wrapper");
-    fs::write(
+    common::write_script(
         &script,
         format!(
             "#!/bin/sh\n\
@@ -767,9 +763,7 @@ fn git_with_outside(repo: &TempRepo, outside: &str) -> (Git, PathBuf) {
             log = log.display(),
             workdir = repo.paths.workdir.display(),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     (Git::detect(&script).unwrap(), log)
 }
 

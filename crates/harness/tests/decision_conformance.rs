@@ -261,21 +261,18 @@ fn r10_pull_is_never_killed_on_cancel() {
 fn r04_cancel_after_commit_lands_reports_succeeded_and_keeps_undo() {
     use harness::content::{Change, Eol};
     use invoke_core::Event;
-    use std::os::unix::fs::PermissionsExt;
 
     let mut world = World::new();
     let marker = world.app.repo.paths.git_dir.join("in-post-commit");
     let hook = world.app.repo.paths.git_dir.join("hooks/post-commit");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
+    harness::gitdir::write_script(
         &hook,
         format!(
             "#!/bin/sh\ntouch {}\nsleep 2\n",
             harness::gitdir::quote(&marker.display().to_string())
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     world.step(Transition::WriteFile {
         file: 0,

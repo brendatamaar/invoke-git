@@ -7,6 +7,8 @@
 //! selected lines) and the discard part of law 8 (undo restores the exact
 //! bytes). The pure side of law 7 is in `crates/diff/tests/patch.rs`.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
@@ -1910,8 +1912,6 @@ fn p19_e5_discarding_eof_removal_with_unselected_additions_leaves_worktree_uncha
 #[cfg(unix)]
 #[test]
 fn f5_1_concurrent_worktree_edit_during_patch_discard_is_precondition_changed() {
-    use std::os::unix::fs::PermissionsExt;
-
     let repo = TempRepo::new();
     repo.write("a.txt", "line1\nline2\n");
     repo.commit_all("base");
@@ -1921,15 +1921,13 @@ fn f5_1_concurrent_worktree_edit_during_patch_discard_is_precondition_changed() 
     // `CheckValues` passed and right before `git apply --check` runs.
     let wrapper = repo.root.join("git-race.sh");
     let target = repo.paths.workdir.join("a.txt");
-    fs::write(
+    common::write_script(
         &wrapper,
         format!(
             "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--check\" ]; then\n    printf 'completely\\ndifferent\\n' > '{}'\n  fi\ndone\nexec git \"$@\"\n",
             target.to_string_lossy()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let git = Git::detect(&wrapper).unwrap();
     let mut driver = Driver::open(&repo);
