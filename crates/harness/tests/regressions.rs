@@ -389,3 +389,35 @@ fn a_rebase_blocked_by_an_untracked_file_is_seen_as_stuck() {
     assert_eq!(world.app.outcome(), Outcome::Succeeded, "the abort");
     world.check_decisions();
 }
+
+/// The app unstages while a terminal commits what was staged. The
+/// intent-to-add entry keeps `git commit` from rewriting the index file, so
+/// only `HEAD` says that the diff the patch came from is old; applied, the
+/// patch would stage a reversal of the new commit.
+#[test]
+fn an_unstage_is_refused_when_an_outside_commit_left_the_index_alone() {
+    let world = run(vec![
+        outside_stage(),
+        T::OutsideIntentToAdd,
+        T::InWindow {
+            write: Box::new(T::Unstage {
+                file: 0,
+                pick: Pick::File,
+            }),
+            outside: Outside::OutsideCommit,
+            before_snapshot: false,
+        },
+    ]);
+    assert!(
+        matches!(
+            world.app.outcome(),
+            Outcome::Failed(failure)
+                if failure.class == invoke_core::ErrorClass::PreconditionChanged
+        ),
+        "{:?}",
+        world.app.outcome()
+    );
+    let staged = world.app.repo.git(&["diff", "--cached", "--stat"]).text();
+    assert_eq!(staged, "", "a reversal of the outside commit is staged");
+    world.check_decisions();
+}
