@@ -37,7 +37,7 @@ Nondeterministic values that the state does not show are also checked on `mbt::n
 The commands run on Linux and need only the Quint CLI `0.25.1` (on `PATH` or `~/.local/node22/bin`). No Java, Apalache or TLC is needed. Every `quint` call runs under `timeout`. On other systems the commands print `SKIPPED` unless `INVOKE_TRACE=required` is set.
 
 ```bash
-# Re-extract all 20 regression traces (about 3 minutes), one model, or one case.
+# Re-extract all 21 regression traces (about 3 minutes), one model, or one case.
 cargo xtask replay-extract
 cargo xtask replay-extract --model cancel
 cargo xtask replay-extract --case m4_sequencer_recheck_catches_outside_change
@@ -55,7 +55,7 @@ cargo xtask replay-fresh --model notices_core --samples 25
 
 After changing a model or a witness module, run `cargo xtask replay-extract` and then `cargo test -p xtask`. The test checks the `act`/`step` parity and the committed traces against the contract above.
 
-## The 20 regression cases
+## The 21 regression cases
 
 | # | Model | Case | Steps |
 |---|---|---|---|
@@ -79,6 +79,7 @@ After changing a model or a witness module, run `cargo xtask replay-extract` and
 | 18 | `rebase_flow` | `m4_sequencer_recheck_catches_outside_change` | 15 |
 | 19 | `notices_core` | `m5_read_failed_clears_on_fresh_keeps_other_errors` | 7 |
 | 20 | `notices_core` | `m5_double_collision_surfaces_notice_no_third_try` | 8 |
+| 21 | `refresh_vs_user` | `m1_patch_stage_acquire_outside_head` | 7 |
 
 Each case's scenario is in the comment above its `S_<id>` in the witness module.
 
