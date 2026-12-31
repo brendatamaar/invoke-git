@@ -19,6 +19,8 @@ a `-beta.N` suffix marks a pre-release.
   in a terminal or editor) between the two operations. The second undo is now
   refused with "index changed", as the first already was. Any outside command
   that rewrites the index refuses it too, even a plain refresh.
+- A staged deletion is shown when the file was added again with `git add -N`
+  and is also gone from disk (`git status` shows `DD`).
 
 ## [0.3.0-beta.1]
 

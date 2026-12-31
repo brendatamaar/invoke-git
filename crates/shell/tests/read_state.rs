@@ -951,3 +951,29 @@ fn f5_2_intent_to_add_over_head_path_reports_deleted_and_added() {
     assert_eq!(entry.staged, Some(invoke_core::FileChange::Deleted));
     assert_eq!(entry.unstaged, Some(invoke_core::FileChange::Added));
 }
+
+/// The same entry with the file also gone from disk: git reports `DD`. The
+/// worktree half is then "deleted", not "intent to add", so the staged half
+/// has to come from the index entry's own flag.
+#[test]
+fn an_intent_to_add_entry_over_a_head_path_is_deleted_on_both_sides_without_its_file() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("ita-over-head-gone");
+    repo.commit_file("x.txt", "base\n", "base");
+    repo.git(&["rm", "-q", "--cached", "--", "x.txt"]);
+    repo.git(&["add", "-N", "--", "x.txt"]);
+    fs::remove_file(repo.paths().workdir.join("x.txt")).unwrap();
+
+    let porcelain = repo.git(&["status", "--porcelain=v1"]);
+    assert_eq!(porcelain.trim_end(), "DD x.txt", "the git oracle");
+
+    let disk = repo.read();
+    let entries: Vec<_> = disk
+        .status
+        .entries
+        .iter()
+        .map(|e| (e.path.0.as_str(), e.staged.clone(), e.unstaged.clone()))
+        .collect();
+    let deleted = Some(invoke_core::FileChange::Deleted);
+    assert_eq!(entries, [("x.txt", deleted.clone(), deleted)]);
+}
