@@ -1,8 +1,9 @@
 //! Deterministic Model 4 traces for `--continue` when the conflict was
 //! resolved to exactly what HEAD already has (`rebase_flow.qnt`, `KContinue`).
 //!
-//! - Cherry-pick and revert: git refuses to make the empty commit, exits 1 and
-//!   stays paused; only skip or abort ends it.
+//! - Cherry-pick and revert: git does not make the empty commit by itself; it
+//!   exits 1 and stays paused. Skip, abort or `git commit --allow-empty` ends
+//!   it; the test aborts, the only one of these the app offers here.
 //! - Merge: git makes the merge commit, so that outcome stays a success.
 //!
 //! `cargo xtask trace-check` records these runs and TLC checks them against
@@ -52,7 +53,8 @@ fn resolve_to_head_and_continue(world: &mut World) -> Outcome {
     app.request(Event::ContinueRequested)
 }
 
-/// Three commits on one line; replaying the middle one conflicts.
+/// Commits `one`, `two` and `three` to the same line, then picks `one` or
+/// reverts `two` on top of `three`. Both conflict.
 fn stays_paused(revert: bool, marker: &str) {
     let mut world = World::new();
     for text in ["one", "two", "three"] {
@@ -60,7 +62,6 @@ fn stays_paused(revert: bool, marker: &str) {
     }
     let git = |world: &World, rev: &str| world.app.repo.git(&["rev-parse", "-q", "--verify", rev]);
     let head = git(&world, "HEAD").text();
-    // Reverting `two`, or picking `one`, on top of `three` conflicts.
     let target = if revert { "HEAD~1" } else { "HEAD~2" };
     let oid = Oid::from_hex(&git(&world, target).text()).expect("a commit id");
     let started = world.app.request(if revert {
