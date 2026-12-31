@@ -47,4 +47,6 @@ cargo test -p harness --test model_replay
 
 Calibrated `cargo xtask quint-verify` bounds (`xtask/src/quint.rs`): `refresh_vs_user` 2 steps, `fetch_vs_local` 10 steps, `cancel` 10 steps, `rebase_flow` 3 steps, `notices_core` 6 steps, `notices` 6 steps.
 
+`cargo xtask` starts Apalache with `JVM_ARGS=-Xss16m`: `rebase_flow` overflows the 1 MB default thread stack, which Quint reports only as `13 INTERNAL`. Set the same variable when you run `quint verify` or `quint compile --target tlaplus` by hand on that model.
+
 `quint compile --target tlaplus` and `quint verify` share Apalache's server on port `8822`, so `cargo xtask` acquires an exclusive lock file and runs them sequentially. On non-Linux hosts, `cargo xtask quint-check` prints `SKIPPED` unless `INVOKE_TRACE=required`.
