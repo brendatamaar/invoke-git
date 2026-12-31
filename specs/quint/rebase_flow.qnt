@@ -18,7 +18,8 @@
 //   crates/shell/src/rebase.rs: check, is_sequencer;
 //   crates/shell/src/read.rs: read_markers, rebase_origin.
 // sync: 815faa7 (promoted from explore/rebase_flow.qnt in P22 per DECISIONS.md 2026-12-08:
-//       B-R3 non-IndexLock Push window accepted as trade-off; kept as strict_law10NoPushWhileRebasing)
+//       B-R3 non-IndexLock Push window accepted as trade-off; kept as strict_law10NoPushWhileRebasing);
+//       KContinue updated 2026-12-31 to git's empty cherry-pick/revert (DECISIONS.md)
 //
 // Model 4 (F5, updated from explore/b-phases/rebase_flow.qnt against main e5a0795 / P17).
 //
@@ -530,6 +531,10 @@ module rebase_flow {
           else ({ ...clean, ver: d.ver + 1 }, OSucceeded, 0)
         | KContinue =>
           if (d.phase == DClean or d.conflict) (d, OFailed, 0)
+          // The resolution left nothing to commit: git refuses the empty pick or
+          // revert and stays paused (DECISIONS.md 2026-12-31). A merge commits.
+          else if (replayStops and (d.phase == DCherryPick or d.phase == DRevert))
+            (d, OFailed, 0)
           else if (d.phase == DMerging or d.phase == DCherryPick or d.phase == DRevert)
             ({ ...clean, ver: d.ver + 1 }, OSucceeded, 0)
           else
