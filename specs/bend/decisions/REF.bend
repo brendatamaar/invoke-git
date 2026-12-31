@@ -17,9 +17,10 @@
 #         crates/shell/src/git.rs (invocation: GitArgs::Push),
 #         crates/core/src/undo.rs (UndoStack::top, plan, plan_stash_store,
 #           plan_discard, head_restore, current_value, ref_mismatch,
-#           UndoEntry::well_formed, Reversal::reversible),
+#           UndoEntry::well_formed, Reversal::reversible, next_after_index),
 #         crates/core/src/undo_codec.rs (decode: well_formed),
-#         crates/core/src/step.rs (finish_undo, cancel, request_push,
+#         crates/core/src/step.rs (finish_undo, settle_undo (Rewinding),
+#           cancel, request_push,
 #           checked_out, still_on, dispatch WriteRequest::Push),
 #         crates/core/src/conflict.rs (Phase::operation, check_operation,
 #           continue_gate, plan_continue, plan_skip, plan_abort,
@@ -27,7 +28,8 @@
 #         crates/core/src/ops.rs (WriteRequest::may_kill, GitArgs::may_kill),
 #         crates/core/src/state.rs (Phase::allows_local_writes),
 #         crates/core/src/event.rs (HeadTarget::of)
-# sync: 815faa7
+# sync: 815faa7 (next_after_index: written later, from the code that
+#       added it, 2026-12-31)
 #
 # Abstractions (each one also named where it is used):
 # - every observed value is a Nat interned by the recorder: equal bytes,
@@ -1126,6 +1128,28 @@ def replay_checks(+rs: List<&2, Restore>, +hr: Maybe<&2, HRest>, +eff: Effect, +
 
 def undo_replay(+rs: List<&2, Restore>, +hr: Maybe<&2, HRest>, +eff: Effect, +eh: Head, +ei: Index, +st: Maybe<&2, Maybe<&2, Nat>>, +d: DiscardAt, +flags: Bool, +o: Obs) -> Chk:
   first(replay_checks(rs, hr, eff, eh, ei, st, d, flags, o))
+
+# ---------------------------------------------------------------- R03d
+
+# The index the app itself moved on to when the undone operation started on
+# the one the next point left, by the undone operation's index effect.
+def next_after_index.moved(e: Effect, left: Index, after: Index, now: Index) -> Index:
+  match e:
+    case ERewrites{}:
+      left
+    case ERestoreBytes{}:
+      left
+    case EUntouched{}:
+      after
+    case ERewritesTree{}:
+      now
+
+# crates/core/src/undo.rs next_after_index, called by step.rs settle_undo
+# (Rewinding): the index the next undo point expects after an undo. `before`
+# and `after` are the index around the undone operation, `left` the one the
+# next point expects so far, `now` the first one read after the undo.
+def next_after_index(e: Effect, before: Index, +left: Index, after: Index, now: Index) -> Index:
+  Bool.pick(Index, id_eq(index_id(before), index_id(left)), next_after_index.moved(e, left, after, now), left)
 
 # ---------------------------------------------------------------- R03c
 

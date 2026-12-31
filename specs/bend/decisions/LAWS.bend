@@ -453,6 +453,39 @@ law replay_flags_refuse:
   for +hc: {R.is_pass(R.first(R.check(eh, ei, o))) == True{} : Bool}
   {R.undo_replay(rs, hr, R.ERewritesTree{}, eh, ei, None{}, R.NoDiscard{}, True{}, o) == R.Refuse{R.XFlags{}} : R.Chk}
 
+# An index the app itself put there: the one an operation that leaves the
+# staged entries alone left, or the one the undo of a point saved before P18
+# rebuilt from a tree. The undo of the first kind normally leaves the index
+# file alone; a checkout to a detached HEAD may refresh it, and then the next
+# undo is refused, which is safe.
+def made_by_app(e: R.Effect, next: R.Index, after: R.Index, now: R.Index) -> Bool:
+  match e:
+    case R.ERewrites{}:
+      False{}
+    case R.ERestoreBytes{}:
+      False{}
+    case R.EUntouched{}:
+      R.id_eq(R.index_id(next), R.index_id(after))
+    case R.ERewritesTree{}:
+      R.id_eq(R.index_id(next), R.index_id(now))
+
+# R03d undo_keeps_outside_index_change: an undo never re-anchors the next
+# undo point over an index change made outside the app. When the index the
+# next point expects changes at all, the undone operation had started on the
+# index the next point left (nothing changed it between the two), and the new
+# one is an index the app itself made. With undo_overwrites_nothing, a change
+# made outside refuses the next undo instead of being dropped by it.
+# One step: a change that lands between an app write and the read that
+# follows it is an interleaving, not visible here.
+law undo_keeps_outside_index_change:
+  for +e: R.Effect
+  for +before: R.Index
+  for +left: R.Index
+  for +after: R.Index
+  for +now: R.Index
+  for +h: {R.id_eq(R.index_id(R.next_after_index(e, before, left, after, now)), R.index_id(left)) == False{} : Bool}
+  {Bool.and(R.id_eq(R.index_id(before), R.index_id(left)), made_by_app(e, R.next_after_index(e, before, left, after, now), after, now)) == True{} : Bool}
+
 # R03c: decode accepts only well-formed entries: after_refs name the
 # recorded refs in order, ...
 law well_formed_names:

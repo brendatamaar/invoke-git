@@ -292,6 +292,11 @@ def v03c(c: W.C03c) -> V:
     case W.C03c{e, ok}:
       guardv(R.bool_eq(ok, R.entry_ok(e)), "R03c", VOk{})
 
+def v03d(c: W.C03d) -> V:
+  match c:
+    case W.C03d{e, b, +l, af, n, a}:
+      guardv(R.id_eq(R.index_id(R.next_after_index(e, b, l, af, n)), R.index_id(a)), "R03d", VOk{})
+
 # ================================================================ R04
 
 def report_eq(a: R.Report, b: R.Report) -> Bool:
@@ -611,6 +616,8 @@ def verdict(c: List<&2, Nat>) -> V:
       read(~W.C06c, ~v06c, W.whole(W.C06c, W.p_c06c(t)))
     case Con{12n, t}:
       read(~W.C10, ~v10, W.whole(W.C10, W.p_c10(t)))
+    case Con{13n, t}:
+      read(~W.C03d, ~v03d, W.whole(W.C03d, W.p_c03d(t)))
     case Con{15n, t}:
       read(~DW.Case7, ~l15, DW.whole(DW.Case7, DW.p_case7(t)))
     case _:

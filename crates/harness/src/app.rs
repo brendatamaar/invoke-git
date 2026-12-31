@@ -1099,15 +1099,36 @@ impl App {
                 && let Some(seen) = self.recorder.ops.get_mut(&top.point.op.0)
                 && let Some(after) = &mut seen.after
             {
-                if undone_seen.before.index == after.index {
+                let left = after.index.clone();
+                if undone_seen.before.index == left {
                     match undone.point.index_effect {
                         IndexEffect::Rewrites | IndexEffect::RestoreBytes => {}
-                        IndexEffect::Untouched => after.index = undone_after.index,
-                        IndexEffect::RewritesTree => after.index = now,
+                        IndexEffect::Untouched => after.index = undone_after.index.clone(),
+                        IndexEffect::RewritesTree => after.index = now.clone(),
                     }
                 }
                 let seen = seen.clone();
                 self.check_entry(&top, &seen);
+                // R03d: Bend judges the same decision. The app's answer goes
+                // in as the observed index file its id names.
+                let around = [&undone_seen.before.index, &left, &undone_after.index, &now];
+                let app = around
+                    .into_iter()
+                    .find(|index| self.app_id(index) == top.after_index)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "abstraction: the next undo point expects {:?}, which was never observed",
+                            top.after_index
+                        )
+                    });
+                let mut enc = Enc::new(13, &mut self.recorder.interner);
+                enc.n(record::effect(undone.point.index_effect));
+                for index in around {
+                    enc.index(index);
+                }
+                enc.index(app);
+                let ns = enc.ns;
+                self.recorder.push(ns, "R03d next_after_index");
             }
         }
         // `settle_rebase` (`step.rs:680-689`) also re-anchors `top.after_index`
