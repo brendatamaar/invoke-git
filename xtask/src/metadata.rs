@@ -110,7 +110,56 @@ fn take_value(input: &str) -> Option<(&str, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
     use super::*;
+
+    proptest! {
+        /// Rendered metadata reads back as the same packages and `test`
+        /// targets, whatever else the document holds.
+        #[test]
+        fn rendered_metadata_reads_back(
+            packages in vec(
+                ("[a-z][a-z0-9_-]{0,8}", vec(
+                    (select(&["lib", "bin", "test", "bench", "example"][..]), "[a-z][a-z0-9_]{0,8}"),
+                    0..5,
+                )),
+                1..5,
+            ),
+            // Structural characters inside a string must not end a value.
+            noise in "[ -~]{0,12}",
+            space in "[ \n]{0,2}",
+        ) {
+            let noise = noise.replace('\\', "\\\\").replace('"', "\\\"");
+            let comma = format!("{space},{space}");
+            let render = |(name, targets): &(String, Vec<(&str, String)>)| {
+                let targets = targets
+                    .iter()
+                    .map(|(kind, name)| {
+                        format!(r#"{{"doc":"{noise}","kind":["{kind}"],"name":"{name}"}}"#)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(&comma);
+                format!(r#"{{"about":"{noise}","targets":[{space}{targets}{space}],"name":"{name}"}}"#)
+            };
+            let rendered = packages.iter().map(render).collect::<Vec<_>>().join(&comma);
+            let json = format!(r#"{{"x":["{noise}",1],"packages":[{rendered}{space}],"version":1}}"#);
+            let expected = packages
+                .iter()
+                .map(|(name, targets)| Package {
+                    name,
+                    tests: targets
+                        .iter()
+                        .filter(|(kind, _)| *kind == "test")
+                        .map(|(_, name)| name.as_str())
+                        .collect(),
+                })
+                .collect::<Vec<_>>();
+            prop_assert_eq!(super::packages(&json), Some(expected));
+        }
+    }
 
     #[test]
     fn reads_package_names_and_only_their_integration_tests() {
