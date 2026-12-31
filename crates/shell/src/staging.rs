@@ -45,8 +45,8 @@ impl StagingRunner {
     /// Runs `Command::ApplyPatchToIndex`: the `OpFinished` for `op`.
     ///
     /// The worktree is never touched: `--cached` only writes the index.
-    pub fn apply(&self, op: OpId, patch: &Patch, expect_index: &IndexId) -> Event {
-        Event::OpFinished(op, self.apply_outcome(patch, expect_index))
+    pub fn apply(&self, op: OpId, patch: &Patch, expect: &Expect) -> Event {
+        Event::OpFinished(op, self.apply_outcome(patch, expect))
     }
 
     /// Run whole-file Git staging of `paths` against a private index, in one
@@ -265,8 +265,8 @@ impl StagingRunner {
         lock.replace(&self.paths.git_dir, &bytes, modified)
     }
 
-    fn apply_outcome(&self, patch: &Patch, expect_index: &IndexId) -> OpOutcome {
-        match self.write_patch(patch, expect_index) {
+    fn apply_outcome(&self, patch: &Patch, expect: &Expect) -> OpOutcome {
+        match self.write_patch(patch, expect) {
             Ok(()) => OpOutcome::Succeeded,
             Err(failure) => OpOutcome::Failed(failure),
         }
@@ -277,16 +277,22 @@ impl StagingRunner {
     /// copy, as [`Self::write_paths`] does. No other process can write the
     /// index between the check and the install, so the patch never lands on
     /// an index the user did not see (F1 `A1`).
-    fn write_patch(&self, patch: &Patch, expect_index: &IndexId) -> Result<(), Failure> {
+    ///
+    /// `HEAD` is checked with the index, both times: a commit elsewhere can
+    /// leave the index file as it was, and the patch would then stage a
+    /// reversal of that commit. The lock keeps `git commit` out, but not a
+    /// process that moves `HEAD` without it (`git update-ref`), so a move
+    /// after the last check and before the install goes unseen.
+    fn write_patch(&self, patch: &Patch, expect: &Expect) -> Result<(), Failure> {
         let environment = |what: &str, error: std::io::Error| Failure {
             class: ErrorClass::Environment,
             details: format!("{what}: {error}"),
         };
-        let mut lock = precondition::IndexLock::acquire_index(&self.paths, expect_index)?;
+        let mut lock = precondition::IndexLock::acquire(&self.paths, expect)?;
         let scratch = precondition::ScratchDir::for_index(&self.paths)
             .map_err(|error| environment("create private index", error))?;
         let copy = scratch.0.join("index");
-        precondition::copy_index(&self.paths, expect_index, &copy)
+        precondition::copy_index(&self.paths, &expect.index, &copy)
             .map_err(|error| environment("copy index", error))?;
         // Same flags both times, as `git add -p` does. `nowarn` keeps CRLF
         // lines from producing whitespace warnings (or errors, when the
@@ -319,7 +325,7 @@ impl StagingRunner {
                 // F1 `A5`: a patch that does not apply on an index someone
                 // else changed (a process that ignores `index.lock`, or one
                 // that took our lock away) is a collision, not our bug.
-                lock.still_holds(&self.paths, expect_index)?;
+                lock.still_expects(&self.paths, expect)?;
                 // The copy is the index the user saw, and only git wrote
                 // it: a patch that does not fit is one we built wrong.
                 return Err(Failure {
@@ -330,7 +336,7 @@ impl StagingRunner {
         }
         let (bytes, modified) =
             precondition::read_copy(&copy).map_err(|error| environment("read index", error))?;
-        lock.still_holds(&self.paths, expect_index)?;
+        lock.still_expects(&self.paths, expect)?;
         lock.replace(&self.paths.git_dir, &bytes, modified)
     }
 }
@@ -356,16 +362,28 @@ pub struct DiffInputs {
     /// filters), or `None` when the new side does not exist. A discard
     /// carries it as `expect_file` (task 13).
     pub new_blob: Option<Oid>,
-    /// The index id the sides were read under; a stage built from them
+    /// The index id the sides were read under; a request built from them
     /// carries it as `based_on`.
     pub based_on: IndexId,
+    /// What `HEAD` was then; a stage or unstage carries it too.
+    pub head: Head,
+}
+
+impl DiffInputs {
+    /// What a stage or unstage built from these sides expects on disk.
+    pub fn expect(&self) -> Expect {
+        Expect {
+            head: self.head.clone(),
+            index: self.based_on.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputsError {
     /// A file change that cannot be expressed as a line patch.
     NotText(String),
-    /// The index moved while it was read; read again.
+    /// `HEAD` or the index moved while they were read; read again.
     Moved,
     Read(String),
 }
@@ -383,6 +401,7 @@ pub fn load_inputs(
     let id = |at: &Path| {
         precondition::index_id(at, hash_len).map_err(|e| InputsError::Read(format!("index: {e}")))
     };
+    let head = precondition::read_head(&repo).map_err(read)?;
     let before = id(&index_path)?;
 
     let index_side = read_index_side(&repo, path)?;
@@ -391,7 +410,7 @@ pub fn load_inputs(
         Source::HeadToIndex => (read_head_side(&repo, path)?, index_side.clone()),
     };
 
-    if id(&index_path)? != before {
+    if id(&index_path)? != before || precondition::read_head(&repo).map_err(read)? != head {
         return Err(InputsError::Moved);
     }
     if let (Some(old), Some(new)) = (&old, &new)
@@ -416,6 +435,7 @@ pub fn load_inputs(
         new_blob,
         executable,
         based_on: before,
+        head,
     })
 }
 

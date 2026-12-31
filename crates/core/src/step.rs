@@ -942,15 +942,16 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                     expect,
                 });
             }
-            // Task 11. The patch was built from a diff of one index; if the
-            // index on disk is another, the diff is stale and nothing runs.
+            // Task 11. The patch was built from a diff of one `HEAD` and one
+            // index; if either on disk is another, the diff is stale and
+            // nothing runs.
             WriteRequest::Stage(stage) | WriteRequest::Unstage(stage) => {
                 let (action, verb) = if matches!(request, WriteRequest::Stage(_)) {
                     (Action::Stage, "Stage")
                 } else {
                     (Action::Unstage, "Unstage")
                 };
-                if stage.based_on != expect.index {
+                if stage.based_on != expect {
                     refuse_because(state, action, Refusal::StaleDiff);
                     continue;
                 }
@@ -972,7 +973,7 @@ fn dispatch(state: &mut RepoState, commands: &mut Vec<Command>) {
                 commands.push(Command::ApplyPatchToIndex {
                     op: id,
                     patch: stage.patch.clone(),
-                    expect_index: expect.index.clone(),
+                    expect,
                 });
             }
             // Task 13. Refused in a merge, rebase, cherry-pick or revert, like

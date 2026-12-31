@@ -1052,6 +1052,31 @@ fn gix_sha1() -> gix::hash::Kind {
 
 // ---- refusals -----------------------------------------------------------
 
+/// The diff of a discard is index to worktree, so a commit elsewhere that
+/// leaves the index file as it was does not make it old (staging or
+/// unstaging a part is refused then).
+#[test]
+fn a_part_is_discarded_after_a_commit_that_left_the_index_alone() {
+    let repo = TempRepo::new();
+    repo.write("f.txt", "a\nb\n");
+    repo.commit_all("base");
+    repo.write("f.txt", "a\nB\n");
+    repo.git(&["add", "f.txt"]);
+    repo.git(&["write-tree"]);
+    repo.write("f.txt", "a\nB\nc\n");
+    let mut driver = Driver::open(&repo);
+    let request = build_request(&repo.paths, "f.txt", &Choice::Hunk(0)).unwrap();
+    let before = shell::precondition::current(&repo.paths).unwrap();
+    repo.git(&["commit", "-q", "-m", "outside"]);
+    let after = shell::precondition::current(&repo.paths).unwrap();
+    assert_ne!(after.head, before.head);
+    assert_eq!(after.index, before.index);
+    driver.outside_change();
+    driver.deliver(Event::DiscardRequested(request));
+    assert_eq!(driver.last_outcome(), Some(OpOutcome::Succeeded));
+    assert_eq!(repo.worktree_bytes("f.txt").unwrap(), b"a\nB\n");
+}
+
 #[test]
 fn a_patch_built_before_the_index_moved_is_refused_and_changes_nothing() {
     let repo = TempRepo::new();

@@ -21,6 +21,10 @@ a `-beta.N` suffix marks a pre-release.
   that rewrites the index refuses it too, even a plain refresh.
 - A staged deletion is shown when the file was added again with `git add -N`
   and is also gone from disk (`git status` shows `DD`).
+- Staging or unstaging a hunk or lines is refused when `HEAD` moved after the
+  diff was shown (a commit or a branch switch in a terminal), even when that
+  left the index as it was. Before, unstaging could stage a reversal of the
+  new commit. The app says so and reads the diff again.
 
 ## [0.3.0-beta.1]
 

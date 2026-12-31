@@ -56,7 +56,7 @@ pub enum Phase {
 
 pub enum Event {
     // from the UI
-    StageRequested(StageRequest),   // selection (for labels) + the patch the UI built + the index id the diff was made against
+    StageRequested(StageRequest),   // selection (for labels) + the patch the UI built + the HEAD and index id the diff was made against
     UnstageRequested(StageRequest),
     CommitRequested { message: String, amend: bool },
     PushRequested { force_with_lease: bool },

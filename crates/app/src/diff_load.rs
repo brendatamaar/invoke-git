@@ -29,6 +29,7 @@ fn source_of(section: Section) -> Source {
 fn meta(inputs: &DiffInputs) -> InputsMeta {
     InputsMeta {
         based_on: inputs.based_on.clone(),
+        head: inputs.head.clone(),
         executable: inputs.executable,
         old_exists: inputs.old.is_some(),
         new_exists: inputs.new.is_some(),
@@ -36,8 +37,8 @@ fn meta(inputs: &DiffInputs) -> InputsMeta {
     }
 }
 
-/// Reads the sides, retrying a few times when the index moves while they are
-/// read (a burst of changes ends quickly).
+/// Reads the sides, retrying a few times when `HEAD` or the index moves while
+/// they are read (a burst of changes ends quickly).
 fn read(paths: &RepoPaths, path: &RepoPath, section: Section) -> Result<DiffInputs, InputsError> {
     for _ in 0..3 {
         match load_inputs(paths, path, source_of(section)) {

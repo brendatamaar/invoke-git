@@ -879,7 +879,7 @@ impl World {
         let request = StageRequest {
             selection: selection.clone(),
             patch: Patch(patch.clone()),
-            based_on: inputs.based_on.clone(),
+            based_on: inputs.expect(),
         };
         // Plain git has a command for a whole file; hunks and lines go in as
         // the same patch (git has no other way to stage part of a file).
@@ -913,7 +913,7 @@ impl World {
                 Direction::Discard => Event::DiscardRequested(DiscardRequest {
                     selection: request.selection,
                     patch: request.patch,
-                    based_on: request.based_on,
+                    based_on: inputs.based_on.clone(),
                     expect_file: inputs.new_blob.clone(),
                 }),
             },

@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 
 use crate::advanced::{AdvancedSnapshot, LfsRefusal, SubmoduleRefusal, WorktreeRefusal};
 use crate::conflict::ConflictRefusal;
+use crate::event::Expect;
 use crate::ids::{
     BranchName, IndexId, NameProblem, Oid, OpId, ReadId, RefName, RepoId, RepoPath, TagName,
 };
@@ -477,7 +478,7 @@ pub enum Refusal {
     },
     NothingToUndo,
     /// Task 11: the diff the patch was built from is older than the index
-    /// on disk. Refresh the diff and select again.
+    /// (or, to stage or unstage a part of a file, `HEAD`) on disk. Refresh the diff and select again.
     StaleDiff,
     /// Task 11: the selection produced no change to apply.
     NothingSelected,
@@ -653,8 +654,9 @@ impl RepoState {
         }
     }
 
-    /// F1 `A4`: whether a hunk, line or discard request built from a diff
-    /// read under `based_on` would run on that same index. Nothing of ours
+    /// F1 `A4`: whether a discard request built from a diff read under
+    /// `based_on` would run on that same index (`HEAD` is no side of that
+    /// diff). To stage or unstage, ask [`Self::patch_is_current`]. Nothing of ours
     /// is running or waiting (each may rewrite the index first), the newest
     /// read has landed, and its index is `based_on`.
     ///
@@ -669,5 +671,14 @@ impl RepoState {
             && self
                 .fresh_disk()
                 .is_some_and(|disk| disk.index == *based_on)
+    }
+
+    /// [`Self::diff_is_current`] for a hunk or lines to stage or unstage,
+    /// which also need the `HEAD` the diff was read under.
+    pub fn patch_is_current(&self, based_on: &Expect) -> bool {
+        self.diff_is_current(&based_on.index)
+            && self
+                .fresh_disk()
+                .is_some_and(|disk| disk.head == based_on.head)
     }
 }

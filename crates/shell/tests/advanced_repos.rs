@@ -502,7 +502,7 @@ fn lfs_detection_works_for_pointer_downloaded_and_missing_without_git_lfs() {
 
     let git = Git::detect("git").unwrap();
     let staging = StagingRunner::new(git, paths.clone()).with_env(sb.env.clone());
-    let event = staging.apply(OpId(1), &Patch(patch), &inputs.based_on);
+    let event = staging.apply(OpId(1), &Patch(patch), &inputs.expect());
     assert!(
         matches!(
             event,

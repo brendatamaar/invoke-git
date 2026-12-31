@@ -33,6 +33,11 @@ fn head() -> impl Strategy<Value = Head> {
     ]
 }
 
+/// The usual `HEAD` of `disk()` and of a stage request, so they often match.
+fn usual_head() -> Head {
+    Head::Unborn(BranchName("main".into()))
+}
+
 fn conflicts() -> impl Strategy<Value = Conflicts> {
     let kind = prop_oneof![
         Just(ConflictKind::BothModified),
@@ -134,7 +139,8 @@ fn disk() -> impl Strategy<Value = DiskState> {
             })
             .collect::<Vec<_>>()
     });
-    (head(), phase(), index, status, refs, stashes, lock).prop_map(
+    let head = prop_oneof![1 => Just(usual_head()), 1 => head()];
+    (head, phase(), index, status, refs, stashes, lock).prop_map(
         |(head, phase, index, status, refs, stashes, lock)| DiskState {
             head,
             phase,
@@ -185,18 +191,19 @@ fn selection() -> impl Strategy<Value = Selection> {
 }
 
 /// Task 11: a stage request. The patch is opaque text to the core (an
-/// empty one is refused); `based_on` is usually `Absent`, which is also
-/// the usual index of `disk()`, so about half the requests match.
+/// empty one is refused); `based_on` is usually the usual `HEAD` and index
+/// (`Absent`) of `disk()`, so many requests match.
 fn stage_request() -> impl Strategy<Value = StageRequest> {
     (
         selection(),
         prop_oneof![Just(String::new()), "[ -~]{1,12}"],
+        prop_oneof![6 => Just(usual_head()), 1 => head()],
         prop_oneof![3 => Just(IndexId::Absent), 1 => oid().prop_map(IndexId::Checksum)],
     )
-        .prop_map(|(selection, patch, based_on)| StageRequest {
+        .prop_map(|(selection, patch, head, index)| StageRequest {
             selection,
             patch: Patch(patch),
-            based_on,
+            based_on: Expect { head, index },
         })
 }
 
@@ -447,9 +454,10 @@ proptest! {
                             );
                         }
                     }
-                    Command::ApplyPatchToIndex { op, expect_index, .. } => {
+                    Command::ApplyPatchToIndex { op, expect, .. } => {
                         prop_assert_eq!(*op, running.id);
-                        prop_assert_eq!(expect_index, &disk.index);
+                        prop_assert_eq!(&expect.head, &disk.head);
+                        prop_assert_eq!(&expect.index, &disk.index);
                     }
                     _ => unreachable!(),
                 }

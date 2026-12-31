@@ -1,12 +1,12 @@
 //! From a selection in the diff viewer to a stage or unstage request. The
 //! patch comes from the pure `diff::build_patch`; the request also carries
-//! the index id the diff was made against, so the core refuses it when the
-//! index moved (rule 5).
+//! the `HEAD` and index id the diff was made against, so the core refuses it
+//! when either moved (rule 5).
 
 use diff::{Direction, Mode, PatchSpec, Pick, TextDiff, build_patch};
 use invoke_core::{
-    DiscardRequest, Event, FileAction, FileRequest, FilesRequest, IndexAction, IndexId, Patch,
-    RepoPath, Selection, StageRequest,
+    DiscardRequest, Event, Expect, FileAction, FileRequest, FilesRequest, IndexAction, IndexId,
+    Patch, RepoPath, Selection, StageRequest,
 };
 use ui::{InputsMeta, Section};
 
@@ -47,6 +47,15 @@ pub fn file_request(section: Section, path: RepoPath, based_on: IndexId) -> Even
         action,
         based_on,
     })
+}
+
+/// What disk must still hold for a stage or unstage of the diff that was made
+/// from `inputs`.
+pub fn expected(inputs: &InputsMeta) -> Expect {
+    Expect {
+        head: inputs.head.clone(),
+        index: inputs.based_on.clone(),
+    }
 }
 
 /// What a selection of a diff turns into: the patch and the selection that
@@ -127,7 +136,7 @@ pub fn request(
     let request = StageRequest {
         selection,
         patch,
-        based_on: inputs.based_on.clone(),
+        based_on: expected(inputs),
     };
     Some(match section {
         Section::Unstaged => Event::StageRequested(request),
@@ -138,13 +147,14 @@ pub fn request(
 #[cfg(test)]
 mod tests {
     use diff::{DiffOptions, diff_text};
-    use invoke_core::{IndexId, Oid};
+    use invoke_core::{BranchName, Head, IndexId, Oid};
 
     use super::*;
 
     fn inputs() -> InputsMeta {
         InputsMeta {
             based_on: IndexId::Absent,
+            head: Head::Unborn(BranchName("main".into())),
             executable: false,
             old_exists: true,
             new_exists: true,
@@ -166,8 +176,9 @@ mod tests {
     }
 
     #[test]
-    fn the_request_names_the_index_it_was_made_against() {
+    fn the_request_names_the_head_and_index_it_was_made_against() {
         let mut meta = inputs();
+        meta.head = Head::Detached(Oid::from_hex(&"12".repeat(20)).unwrap());
         meta.based_on = IndexId::Checksum(Oid::from_hex(&"ab".repeat(20)).unwrap());
         let path = RepoPath("f.txt".into());
         let Some(Event::StageRequested(request)) =
@@ -175,7 +186,8 @@ mod tests {
         else {
             panic!("a stage request")
         };
-        assert_eq!(request.based_on, meta.based_on);
+        assert_eq!(request.based_on.index, meta.based_on);
+        assert_eq!(request.based_on.head, meta.head);
     }
 
     #[test]

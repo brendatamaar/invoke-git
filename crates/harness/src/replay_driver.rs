@@ -26,9 +26,9 @@ use std::time::{Duration, SystemTime};
 
 use invoke_core::event::ALL_AREAS;
 use invoke_core::{
-    BranchName, ChangeSet, Command, Event, FileAction, FileRequest, IndexId, Oid, OpOutcome, Patch,
-    PullMode, RebaseAction, RebasePlan, RemoteBranch, RepoPath, Selection, StageRequest,
-    WriteRequest,
+    BranchName, ChangeSet, Command, Event, Expect, FileAction, FileRequest, IndexId, Oid,
+    OpOutcome, Patch, PullMode, RebaseAction, RebasePlan, RemoteBranch, RepoPath, Selection,
+    StageRequest, WriteRequest,
 };
 use shell::probe::{self, RunTag, ShellStep, StepHook};
 
@@ -1038,11 +1038,19 @@ impl<'t> Driver<'t> {
                     ));
                 }
                 self.m1_needs_undo(k, act)?;
-                let based_on = if stale {
-                    IndexId::Absent
-                } else {
-                    self.snapshot_index()
-                };
+                let mut based_on = self
+                    .app
+                    .state
+                    .snapshot
+                    .disk()
+                    .map(|disk| Expect {
+                        head: disk.head.clone(),
+                        index: disk.index.clone(),
+                    })
+                    .expect("a snapshot: the request waits for one");
+                if stale {
+                    based_on.index = IndexId::Absent;
+                }
                 let text = format!("replay patch edit {}\n", self.next_unique());
                 self.app.repo.write(content::FILES[0], &text);
                 self.twin.write(content::FILES[0], &text);
