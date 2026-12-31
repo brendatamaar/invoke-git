@@ -10,14 +10,14 @@
 //     enqueue, request_read, dispatch (the refusal loop, the `based_on`
 //     checks with the `ops.retry` exemption, SnapshotForUndo + write command)
 //   crates/core/src/state.rs: OpQueue (running, queued, retry, lock_removal),
-//     Freshness, RepoState::fresh_disk, RepoState::diff_is_current (as the
-//     `gated` ghost)
+//     Freshness, RepoState::fresh_disk, RepoState::diff_is_current and
+//     patch_is_current (as the `gated` ghost)
 //   crates/shell/src/read.rs: read_state (HEAD and index first, lock last)
 //   crates/shell/src/undo.rs: UndoRunner::try_snapshot, UndoRunner::replay
 //     (replay_outcome)
 //   crates/shell/src/precondition.rs: check, check_values, check_refs,
-//     check_stash, IndexLock::{acquire, acquire_index, verify, still_holds,
-//     replace, ensure_ours}, Drop for IndexLock, remove_index_lock
+//     check_stash, IndexLock::{acquire, verify, still_holds,
+//     still_expects, replace, ensure_ours}, Drop for IndexLock, remove_index_lock
 //   crates/shell/src/runner.rs: Job::execute, run_commit, run_one_on (the
 //     sequencer recheck, killed -> landed ? Succeeded : Cancelled)
 //   crates/shell/src/staging.rs: StagingRunner::write_paths, write_patch
@@ -25,7 +25,8 @@
 //   crates/shell/src/rebase.rs: check (sequencer arm only), is_sequencer
 //   crates/app/src/session.rs: exec_all (the undo snapshot gates the write;
 //     a failed snapshot skips it and reports OpFinished(PreconditionChanged))
-// sync: 815faa7
+// sync: 815faa7 (PatchStage HEAD guard in shAcquire and shVerify: written later,
+//   from the code of 3d74ed5; the rest was not checked again)
 //
 // Model 1 of docs/spec/verification.md: refresh vs user action, written
 // from main e5a0795 (after P15a, P15b, P17, P21) for F5 Bagian 2
@@ -113,7 +114,7 @@ module refresh_vs_user {
   // A queued op. Ghosts: `origin`/`attempt` follow a request through its
   // retry; `seenA`/`seenB`/`seenWt` are what the user saw; `outAtRequest`
   // counts outside events up to the read the request's snapshot came from;
-  // `gated` is RepoState::diff_is_current / the app's `settled` gate at
+  // `gated` is RepoState::patch_is_current / the app's `settled` gate at
   // request time. The rest is what the request asks the shell to do.
   type Op = {
     id: int, origin: int, attempt: int, kind: Kind,
@@ -720,10 +721,10 @@ module refresh_vs_user {
     | _ => GitRun   // FileStage, Commit, DiscardPath
   }
 
-  // precondition.rs `IndexLock::acquire` / `acquire_index` (write_paths,
+  // precondition.rs `IndexLock::acquire` (write_paths,
   // write_patch, run_commit, discard_path, replay): `create_new`
   // index.lock (AlreadyExists -> PreconditionChanged, nothing held), then
-  // the value check (`check_index` for a patch); a mismatch drops the lock.
+  // the value check (HEAD and index); a mismatch drops the lock.
   action shAcquire = all {
     shell.length() == 1,
     val r = shell[0]
@@ -732,7 +733,7 @@ module refresh_vs_user {
       if (disk.lock != Free) shellOnly(at(r, Done(pc)), disk, watch, log, false)
       else {
         val d = { ...disk, lock: Ours }
-        val ok = disk.idx.ver == r.curVer and (r.op.kind == PatchStage or disk.head == r.curHead)
+        val ok = disk.idx.ver == r.curVer and disk.head == r.curHead
         if (ok) shellOnly({ ...r, phase: afterAcquire(r.op.kind), held: true }, d, true, log, true)
         else shellOnly(at(r, Done(pc)), disk, true, log, false)
       },
@@ -874,9 +875,10 @@ module refresh_vs_user {
   }
 
   // precondition.rs `IndexLock::verify` (= check_values: HEAD and index;
-  // write_paths, discard_path) or `still_holds` (our lock file still at
-  // `index.lock`, index id unchanged; write_patch, run_commit, and after a
-  // failed git run in write_paths/write_patch). discard_path also runs
+  // write_paths, discard_path), `still_holds` (our lock file still at
+  // `index.lock`, index id unchanged; run_commit, and after a failed git run
+  // in write_paths) or `still_expects` (`still_holds` and HEAD unchanged;
+  // write_patch, also after a failed git run). discard_path also runs
   // `locate`, which is part of `shWorktreeInstall` here.
   action shVerify = all {
     shell.length() == 1,
@@ -904,10 +906,10 @@ module refresh_vs_user {
         else if (moved) shellOnly(at(r, Release(Succeeded)), disk, watch, log, false)
         else shellOnly(at(r, Install), disk, watch, log, true)
       } else {
-        // still_holds: FileStage after a failed run, PatchStage.
+        // still_holds: FileStage after a failed run; still_expects: PatchStage.
         nondet env = Bool.oneOf()
         if (not(ours)) shellOnly(at(r, Done(pc)), disk, watch, log, false)
-        else if (moved) shellOnly(at(r, Release(pc)), disk, watch, log, false)
+        else if (moved or (k == PatchStage and disk.head != r.curHead)) shellOnly(at(r, Release(pc)), disk, watch, log, false)
         else if (not(afterFail)) shellOnly(at(r, Install), disk, watch, log, true)
         else if (k == PatchStage) shellOnly(at(r, Release(Failed(Bug))), disk, watch, log, true)
         else shellOnly(at(r, Release(Failed(if (env) Environment else Expected))), disk, watch, log, true)
