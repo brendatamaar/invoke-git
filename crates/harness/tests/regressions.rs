@@ -111,7 +111,7 @@ fn a_second_undo_is_refused_after_an_outside_stage_and_a_discard() {
     ]);
 }
 
-/// The shape the model-based harness found: both branch tips have the same
+/// The shape the model-based test found: both branch tips have the same
 /// tree, and the operation below is a branch switch.
 #[test]
 fn a_second_undo_is_refused_over_a_branch_switch() {

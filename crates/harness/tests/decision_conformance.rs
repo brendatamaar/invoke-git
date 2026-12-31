@@ -538,9 +538,12 @@ fn r03d_case(effect: u64, around: [u64; 4], app: u64) -> Vec<u64> {
 }
 
 fn r03d_verdicts(cases: &[Vec<u64>]) -> Option<Vec<harness::bend::Verdict>> {
-    if !cfg!(target_os = "linux") || harness::bend::bend_available().is_none() {
+    if !cfg!(target_os = "linux") {
+        println!("SKIPPED: R03d: the Bend checks run on Linux only");
         return None;
     }
+    // Prints its own skip line when Bend is missing or turned off.
+    harness::bend::bend_available()?;
     let run = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../specs/bend/decisions/RUN.bend");
     let input = harness::record::frame(harness::record::MODE_DECISIONS, cases);
@@ -548,8 +551,9 @@ fn r03d_verdicts(cases: &[Vec<u64>]) -> Option<Vec<harness::bend::Verdict>> {
 }
 
 /// R03d: `undo::next_after_index` answers like the reference for every index
-/// effect and every way four index files can be equal or not. The harness
-/// never makes the points saved before P18, so they are only covered here.
+/// effect and every way four index files can be equal or not. Generated
+/// sequences never make the points saved before P18, so only this test and
+/// `undo_props` cover them.
 #[test]
 fn r03d_next_after_index_matches_the_reference() {
     use invoke_core::{
