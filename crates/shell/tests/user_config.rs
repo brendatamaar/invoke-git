@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::process::Command;
+use std::time::{Duration, UNIX_EPOCH};
 
 use invoke_core::{FileChange, RepoPath};
 use shell::precondition::RepoPaths;
@@ -51,6 +52,15 @@ fn the_users_autocrlf_is_ignored_by_default_and_honoured_when_asked() {
     git(&workdir, &["commit", "-q", "-m", "c"]);
     fs::write(workdir.join("a.txt"), b"one\r\ntwo\r\nthree\r\n").unwrap();
     assert_eq!(git(&workdir, &["status", "--porcelain"]), "");
+    // That `git status` may have saved the file's new time in the index. A
+    // file whose size and time match the index is not read again, by git or
+    // by us, whatever the config says now. So give it a time that is not in
+    // the index: both reads below then compare the content.
+    fs::File::options()
+        .write(true)
+        .open(workdir.join("a.txt"))
+        .and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000)))
+        .unwrap();
 
     let paths = RepoPaths {
         git_dir: workdir.join(".git"),
