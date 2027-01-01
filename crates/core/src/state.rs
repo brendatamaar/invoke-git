@@ -674,11 +674,40 @@ impl RepoState {
     }
 
     /// [`Self::diff_is_current`] for a hunk or lines to stage or unstage,
-    /// which also need the `HEAD` the diff was read under.
-    pub fn patch_is_current(&self, based_on: &Expect) -> bool {
-        self.diff_is_current(&based_on.index)
-            && self
-                .fresh_disk()
-                .is_some_and(|disk| disk.head == based_on.head)
+    /// which also need the `HEAD` the diff was read under. `based_on` is
+    /// `None` while no diff that can be staged is loaded. [`PatchBasis::Busy`]
+    /// comes first: our own work says nothing about the diff.
+    pub fn patch_basis(&self, based_on: Option<&Expect>) -> PatchBasis {
+        if self.ops.running.is_some() || !self.ops.queued.is_empty() {
+            return PatchBasis::Busy;
+        }
+        match (self.fresh_disk(), based_on) {
+            (Some(disk), Some(based_on))
+                if disk.index == based_on.index && disk.head == based_on.head =>
+            {
+                PatchBasis::Current
+            }
+            _ => PatchBasis::Older,
+        }
     }
+
+    /// [`Self::patch_basis`] is [`PatchBasis::Current`].
+    pub fn patch_is_current(&self, based_on: &Expect) -> bool {
+        self.patch_basis(Some(based_on)) == PatchBasis::Current
+    }
+}
+
+/// Whether a hunk or lines can be staged or unstaged from the diff on screen
+/// ([`RepoState::patch_basis`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatchBasis {
+    /// It is what the next write would run on.
+    Current,
+    /// A write of ours runs or waits. The diff need not be old; the click
+    /// waits.
+    Busy,
+    /// Nothing of ours runs, but `HEAD` or the index is not the diff's, or
+    /// the newest read has not landed. The user is told, and the repo is
+    /// read again.
+    Older,
 }

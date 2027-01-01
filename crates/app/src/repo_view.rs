@@ -14,9 +14,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 use invoke_core::{
-    Action, BranchName, DEFAULT_DIRECT_PUSH_MAX_COMMITS, Event, FileChange, Notice, OpId, Phase,
-    PushReviewContext, ReadId, RebasePause, RebaseState, Refusal, RepoPath, ReviewReason, Snapshot,
-    StatusSnapshot, Tracking, parse_protected_branches, review_required,
+    Action, BranchName, DEFAULT_DIRECT_PUSH_MAX_COMMITS, Event, Expect, FileChange, Notice, OpId,
+    PatchBasis, Phase, PushReviewContext, ReadId, RebasePause, RebaseState, Refusal, RepoPath,
+    ReviewReason, Snapshot, StatusSnapshot, Tracking, parse_protected_branches, review_required,
 };
 use tokens::{
     DIALOG, RADIUS_LG, RADIUS_MD, RADIUS_SM, ROW_LIST, SIDEBAR, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
@@ -1012,28 +1012,36 @@ impl RepoView {
         state.ops.running.is_none() && state.ops.queued.is_empty() && state.fresh_disk().is_some()
     }
 
-    /// The diff on screen is of the index the next write would run on:
-    /// nothing of ours (core or file queue) is running or waiting, and the
-    /// newest read has the diff's index (F1 `A4`). To stage or unstage a
-    /// part, `HEAD` must be the diff's too; a discard does not depend on it.
-    fn diff_is_current(&self, discard: bool, cx: &Context<Self>) -> bool {
-        let Some(based_on) = self
-            .diff
-            .read(cx)
-            .data()
-            .and_then(|data| data.inputs.as_ref())
-            .map(staging::expected)
-        else {
-            return false;
-        };
-        let state = &self.session.read(cx).state;
-        matches!(self.bulk, Bulk::Idle)
-            && self.queue.is_empty()
-            && if discard {
+    /// Something of the app's own (a bulk action or the file queue) is still
+    /// to be sent to the core.
+    fn files_waiting(&self) -> bool {
+        !matches!(self.bulk, Bulk::Idle) || !self.queue.is_empty()
+    }
+
+    /// What `HEAD` and the index were when the diff on screen was read.
+    fn diff_expects(&self, cx: &Context<Self>) -> Option<Expect> {
+        let data = self.diff.read(cx).data()?;
+        data.inputs.as_ref().map(staging::expected)
+    }
+
+    /// The diff on screen is of the index a discard would run on: nothing of
+    /// ours (core or file queue) is running or waiting, and the newest read
+    /// has the diff's index (F1 `A4`). `HEAD` is no side of that diff.
+    fn diff_is_current(&self, cx: &Context<Self>) -> bool {
+        !self.files_waiting()
+            && self.diff_expects(cx).is_some_and(|based_on| {
+                let state = &self.session.read(cx).state;
                 state.diff_is_current(&based_on.index)
-            } else {
-                state.patch_is_current(&based_on)
-            }
+            })
+    }
+
+    /// Whether a part can be staged or unstaged from the diff on screen.
+    fn patch_basis(&self, cx: &Context<Self>) -> PatchBasis {
+        if self.files_waiting() {
+            return PatchBasis::Busy;
+        }
+        let based_on = self.diff_expects(cx);
+        self.session.read(cx).state.patch_basis(based_on.as_ref())
     }
 
     /// The session moved. Only a new read can change the list or the diff.
@@ -1382,11 +1390,24 @@ impl RepoView {
             return;
         }
         // F1 `A4`: a hunk or line acts on the diff on screen. While one of
-        // our writes runs, waits, or is not yet read back, or once `HEAD` or
-        // the index moved, that diff is older than what the request would
-        // run on, and the core would refuse it as stale.
-        if !self.diff_is_current(discard, cx) {
-            if !discard {
+        // our writes runs or waits, the click waits too. Once `HEAD` or the
+        // index moved, or a read is still to land, the core would refuse the
+        // request as stale.
+        if discard {
+            if self.diff_is_current(cx) {
+                self.ask_to_discard(&path, &part, cx);
+            } else {
+                cx.notify();
+            }
+            return;
+        }
+        match self.patch_basis(cx) {
+            PatchBasis::Current => {}
+            PatchBasis::Busy => {
+                cx.notify();
+                return;
+            }
+            PatchBasis::Older => {
                 // Say so, and read again: every new read loads the diff
                 // again (`session_changed`), so the next click can succeed.
                 self.deliver(Event::RefreshRequested, cx);
@@ -1398,13 +1419,9 @@ impl RepoView {
                     reason: Refusal::StaleDiff,
                 })
                 .map(|message| message.text);
+                cx.notify();
+                return;
             }
-            cx.notify();
-            return;
-        }
-        if discard {
-            self.ask_to_discard(&path, &part, cx);
-            return;
         }
         let request = {
             let view = self.diff.read(cx);
