@@ -9,14 +9,14 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use invoke_core::{
-    ErrorClass, Event, Failure, Head, HeadRestore, HeadTarget, IndexEffect, Oid, OpId, OpOutcome,
-    Reversal, StashRestore, UndoPoint, UndoReplay,
+    BranchName, ErrorClass, Event, Failure, Head, HeadRestore, HeadTarget, IndexEffect, Oid, OpId,
+    OpOutcome, RestoreRef, Reversal, StashRestore, UndoPoint, UndoReplay,
 };
 
 use crate::classify::classify;
@@ -324,9 +324,47 @@ impl UndoRunner {
             }
         }
         let zero = "0".repeat(replay.tree.as_hex().len());
+        let placed = match self.head_after_move(replay) {
+            Ok(placed) => placed,
+            Err(details) => return failed(ErrorClass::Bug, details),
+        };
+        // Another process may switch to a branch this transaction deletes
+        // after `HEAD` was moved or checked, which would leave `HEAD` unborn.
+        // `verify HEAD` makes git refuse that, and lock `HEAD` until the
+        // commit. It cannot stand beside an item of the branch `HEAD` is on,
+        // so it replaces an unchanged one: `restore_refs` checks under that
+        // lock that `HEAD` is still on this branch, at the same commit.
+        let (head_name, head_oid) = match &placed {
+            Head::Branch { name, oid } => (name.to_ref().0, Some(oid)),
+            Head::Unborn(name) => (name.to_ref().0, None),
+            Head::Detached(oid) => ("HEAD".to_owned(), Some(oid)),
+        };
+        let is_head = |item: &RestoreRef| item.name.0 == "HEAD" || item.name.0 == head_name;
+        let head_item = replay.refs.iter().find(|item| is_head(item));
+        let head_changes = head_item.is_some_and(|item| item.expect != item.restore);
+        let head_oid = head_item.map_or(head_oid, |item| item.expect.as_ref());
         let transaction = |restore: bool| {
             let mut script = String::from("start\n");
+            if restore && !head_changes {
+                let oid = head_oid.map_or(zero.clone(), |oid| oid.to_string());
+                script.push_str(&format!("option no-deref\nverify HEAD {oid}\n"));
+            }
             for item in &replay.refs {
+                if restore && is_head(item) {
+                    if !head_changes {
+                        continue;
+                    }
+                    // A rename's undo makes the branch the unborn `HEAD` is
+                    // on, so `HEAD` cannot be verified beside it. Making it
+                    // through `HEAD` has git check the same: `HEAD` must be
+                    // unborn, and not on the branch that is deleted.
+                    if let (None, Some(to), Head::Unborn(_)) =
+                        (&item.expect, &item.restore, &placed)
+                    {
+                        script.push_str(&format!("update HEAD {to} {zero}\n"));
+                        continue;
+                    }
+                }
                 let (from, to) = if restore {
                     (&item.expect, &item.restore)
                 } else {
@@ -334,24 +372,21 @@ impl UndoRunner {
                 };
                 let hex = |oid: &Option<Oid>| oid.as_ref().map_or(zero.clone(), |o| o.to_string());
                 match to {
-                    Some(to) => {
-                        script.push_str(&format!("update {} {to} {}\n", item.name.0, hex(from)));
-                    }
-                    None if from.is_some() => {
-                        script.push_str(&format!("delete {} {}\n", item.name.0, hex(from)));
-                    }
+                    Some(to) => script.push_str(&format!(
+                        "option no-deref\nupdate {} {to} {}\n",
+                        item.name.0,
+                        hex(from)
+                    )),
+                    None if from.is_some() => script.push_str(&format!(
+                        "option no-deref\ndelete {} {}\n",
+                        item.name.0,
+                        hex(from)
+                    )),
                     None => {}
                 }
             }
-            script.push_str("prepare\ncommit\n");
+            script.push_str("prepare\n");
             script
-        };
-        let refs = |restore: bool| {
-            self.run(
-                &["update-ref", "--no-deref", "--stdin"],
-                &[],
-                Some(transaction(restore).as_bytes()),
-            )
         };
         if let Some(restore) = &replay.head {
             // Check every ref first, so a stale one is found before `HEAD`
@@ -386,7 +421,7 @@ impl UndoRunner {
         probe_emit!(crate::probe::ShellStep::GitSpawned {
             tag: crate::probe::RunTag::UndoReplay,
         });
-        let applied_refs = refs(true);
+        let applied_refs = self.restore_refs(&transaction(true), &placed);
         probe_emit!(crate::probe::ShellStep::GitExited {
             tag: crate::probe::RunTag::UndoReplay,
             success: applied_refs.is_ok(),
@@ -396,10 +431,7 @@ impl UndoRunner {
             // The ref transaction is all or nothing; only `HEAD` may have
             // moved, and that is put back.
             let back = replay.head.as_ref().map_or(String::new(), |restore| {
-                match self.rollback_head(restore, &replay.expect.head) {
-                    Ok(()) => "\nHEAD put back".to_owned(),
-                    Err(error) => format!("\nHEAD could NOT be put back: {error}"),
-                }
+                self.rollback_head(restore, &placed, &replay.expect.head)
             });
             return failed(ErrorClass::PreconditionChanged, format!("{details}{back}"));
         }
@@ -430,15 +462,14 @@ impl UndoRunner {
             _ => Ok(()),
         };
         if let Err(failure) = index {
-            let mut rollback = match refs(false) {
+            let script = transaction(false) + "commit\n";
+            let back = self.run(&["update-ref", "--stdin"], &[], Some(script.as_bytes()));
+            let mut rollback = match back {
                 Ok(_) => "refs rolled back".to_owned(),
                 Err(error) => format!("refs could NOT be rolled back: {error}"),
             };
             if let Some(restore) = &replay.head {
-                rollback.push_str(&match self.rollback_head(restore, &replay.expect.head) {
-                    Ok(()) => "\nHEAD put back".to_owned(),
-                    Err(error) => format!("\nHEAD could NOT be put back: {error}"),
-                });
+                rollback.push_str(&self.rollback_head(restore, &placed, &replay.expect.head));
             }
             return failed(failure.class, format!("{}\n{rollback}", failure.details));
         }
@@ -549,18 +580,165 @@ impl UndoRunner {
         .map(|_| ())
     }
 
-    /// Undoes `move_head`: back to `now`, as read before the replay.
-    fn rollback_head(&self, restore: &HeadRestore, now: &Head) -> Result<(), String> {
-        let result = match (restore, now) {
-            (HeadRestore::Symbolic(_), Head::Branch { name, .. } | Head::Unborn(name)) => {
-                self.run(&["symbolic-ref", "HEAD", &name.to_ref().0], &[], None)
-            }
-            (_, Head::Branch { name, .. } | Head::Unborn(name)) => {
-                self.run(&["switch", "--no-guess", &name.0], &[], None)
-            }
-            (_, Head::Detached(oid)) => self.run(&["switch", "--detach", oid.as_hex()], &[], None),
+    /// What `HEAD` holds once `move_head` ran and before the refs change.
+    fn head_after_move(&self, replay: &UndoReplay) -> Result<Head, String> {
+        let name = match &replay.head {
+            None => return Ok(replay.expect.head.clone()),
+            Some(HeadRestore::Detached(oid)) => return Ok(Head::Detached(oid.clone())),
+            Some(HeadRestore::Symbolic(name) | HeadRestore::Branch(name)) => name,
         };
-        result.map(|_| ())
+        self.head_on(name)
+    }
+
+    /// What `HEAD` is when it is on the branch `name`, as that is on disk.
+    fn head_on(&self, name: &BranchName) -> Result<Head, String> {
+        let name = name.clone();
+        let repo = precondition::open(&self.paths)?;
+        let found = repo
+            .try_find_reference(name.to_ref().0.as_str())
+            .map_err(|error| format!("read {}: {error}", name.0))?;
+        let Some(id) = found.as_ref().and_then(|found| found.try_id()) else {
+            return Ok(Head::Unborn(name));
+        };
+        let oid = precondition::oid(&id)?;
+        Ok(Head::Branch { name, oid })
+    }
+
+    /// Runs the ref transaction `script` (up to its `prepare`), and commits
+    /// it only if `HEAD` is as in `placed` while git holds it prepared, with
+    /// `HEAD` locked. git and its hooks may write much to stderr, so that is
+    /// read on its own thread; stdout gets one short line per phase. No path
+    /// returns before stdin is closed (git then drops its locks) and git has
+    /// ended.
+    fn restore_refs(&self, script: &str, placed: &Head) -> Result<(), String> {
+        let mut command = self.git.command(&self.paths.workdir);
+        let mut child = command
+            .args(GLOBAL_ARGS)
+            .args(["update-ref", "--stdin"])
+            .envs(self.env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("start git: {error}"))?;
+        let (stdin, stdout, stderr) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let (mut stdin, stdout, mut stderr) = (
+            stdin.expect("stdin is piped"),
+            stdout.expect("stdout is piped"),
+            stderr.expect("stderr is piped"),
+        );
+        let (moved, committed, complaint) = std::thread::scope(|scope| {
+            let complaint = scope.spawn(move || {
+                let mut text = Vec::new();
+                let _ = stderr.read_to_end(&mut text);
+                String::from_utf8_lossy(&text).trim().to_owned()
+            });
+            let mut answers = BufReader::new(stdout).lines().map_while(Result::ok);
+            // A failed write means git ended; then no answer comes either.
+            let _ = stdin.write_all(script.as_bytes());
+            let mut moved = None;
+            if answers.any(|line| line == "prepare: ok") {
+                // The repo is closed again before git renames any file.
+                let found =
+                    precondition::open(&self.paths).and_then(|repo| precondition::read_head(&repo));
+                if found.as_ref() != Ok(placed) {
+                    moved = Some(format!("HEAD moved: expected {placed:?}, found {found:?}"));
+                }
+                let end: &[u8] = if moved.is_none() {
+                    b"commit\n"
+                } else {
+                    b"abort\n"
+                };
+                let _ = stdin.write_all(end);
+            }
+            drop(stdin);
+            let committed = answers.any(|line| line == "commit: ok");
+            let complaint = complaint.join().unwrap_or_default();
+            (moved, committed, complaint)
+        });
+        let status = child
+            .wait()
+            .map_err(|error| format!("wait for git: {error}"))?;
+        match moved {
+            Some(moved) => Err(moved),
+            None if committed && status.success() => Ok(()),
+            None => Err(format!("git update-ref --stdin: {complaint}")),
+        }
+    }
+
+    /// Undoes `move_head`: back to `now`, as read before the replay. Returns
+    /// what happened, as a line for the failure. If another process moved
+    /// `HEAD` off the place `move_head` gave it (`placed`), it stays there.
+    /// If the branch of `now` is gone or moved since, `HEAD` is detached at
+    /// the commit it had, so that `HEAD`, index and files still agree.
+    fn rollback_head(&self, restore: &HeadRestore, placed: &Head, now: &Head) -> String {
+        let not_back = |error| format!("\nHEAD could NOT be put back: {error}");
+        let found =
+            match precondition::open(&self.paths).and_then(|repo| precondition::read_head(&repo)) {
+                Ok(found) => found,
+                Err(error) => return not_back(error),
+            };
+        // Only where `HEAD` points counts: a branch that moved under it did
+        // not take the user anywhere.
+        let (at, stayed) = match &found {
+            Head::Detached(oid) => (oid.to_string(), found == *placed),
+            Head::Branch { name, .. } | Head::Unborn(name) => (
+                format!("'{}'", name.0),
+                HeadTarget::of(&found) == HeadTarget::of(placed),
+            ),
+        };
+        if !stayed {
+            return format!("\nHEAD changed during the undo, so it was left on {at}");
+        }
+        let kept = match now {
+            Head::Branch { name, .. } | Head::Unborn(name) => match self.head_on(name) {
+                Ok(there) => (there == *now).then_some(name),
+                Err(error) => return not_back(error),
+            },
+            Head::Detached(_) => None,
+        };
+        // `symbolic-ref` left index and files alone, so going back must too;
+        // a `git switch` changed them, and another one changes them back.
+        let symbolic = matches!(restore, HeadRestore::Symbolic(_));
+        let (result, done) = match (kept, now) {
+            (Some(name), _) => {
+                let full = name.to_ref().0;
+                let result = if symbolic {
+                    self.run(&["symbolic-ref", "HEAD", &full], &[], None)
+                } else {
+                    self.run(&["switch", "--no-guess", &name.0], &[], None)
+                };
+                (result, "HEAD put back".to_owned())
+            }
+            (None, Head::Branch { oid, .. } | Head::Detached(oid)) => {
+                let result = if symbolic {
+                    self.run(
+                        &["update-ref", "--no-deref", "HEAD", oid.as_hex()],
+                        &[],
+                        None,
+                    )
+                } else {
+                    self.run(&["switch", "--detach", oid.as_hex()], &[], None)
+                };
+                let done = match now {
+                    Head::Branch { name, .. } => format!(
+                        "'{}' was moved or deleted during the undo, so HEAD was detached at {oid}, \
+                         the commit it had",
+                        name.0
+                    ),
+                    _ => "HEAD put back".to_owned(),
+                };
+                (result, done)
+            }
+            (None, Head::Unborn(name)) => {
+                return not_back(format!("'{}' was created during the undo", name.0));
+            }
+        };
+        match result {
+            Ok(_) => format!("\n{done}"),
+            Err(error) => not_back(error),
+        }
     }
 
     /// Undo of a stash drop: put the stash back on top of the list, if the

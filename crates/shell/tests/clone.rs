@@ -1,6 +1,8 @@
 //! Clones through `CloneRunner` against local bare repos (file:// URLs), in
 //! temp folders with system and global git config shut out. No network.
 
+mod common;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -180,20 +182,14 @@ fn cancel_mid_clone_leaves_no_folder() {
     let hook = slow.join("hook.sh");
     let started = slow.join("started");
     let finished = slow.join("finished");
-    fs::write(
+    common::write_script(
         &hook,
         format!(
             "#!/bin/sh\ntouch '{}'\nsleep 3\ntouch '{}'\nexec \"$@\"\n",
             started.display(),
             finished.display()
         ),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     let hook_path = hook.to_string_lossy().replace('\\', "/");
     let fx = Fixture::new(&format!("[uploadpack]\n\tpackObjectsHook = {hook_path}\n"));
     let url = fx.source();

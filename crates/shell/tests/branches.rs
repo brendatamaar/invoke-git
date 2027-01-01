@@ -4,6 +4,8 @@
 //! for these operations and law 8 (undo restores every ref, HEAD and the
 //! index) for create, switch, rename and delete.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
@@ -1051,6 +1053,336 @@ fn a_failed_replay_puts_head_back() {
         failure.details
     );
     assert_eq!(repo.observe(), before);
+}
+
+/// A git that runs `outside` once, right after the first command that has
+/// the words `trigger` in it (right before it for an `update-ref`): another
+/// process landing at exactly that point of an undo. `outside` must succeed.
+#[cfg(unix)]
+fn git_with_outside(repo: &TempRepo, trigger: &str, outside: &str) -> Git {
+    let script = repo.root.join("git-wrapper");
+    common::write_script(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             outside() {{\n\
+             if [ ! -e '{mark}' ]; then\n\
+             ( cd '{workdir}' && {outside} ) </dev/null >/dev/null 2>&1 && : > '{mark}'\n\
+             fi\n\
+             }}\n\
+             case \" $* \" in\n\
+             *\" {trigger} \"*) ;;\n\
+             *) exec git \"$@\" ;;\n\
+             esac\n\
+             case \"{trigger}\" in update-ref*) outside; exec git \"$@\" ;; esac\n\
+             git \"$@\" || exit $?\n\
+             outside\n\
+             exit 0\n",
+            mark = repo.root.join("outside-ran").display(),
+            workdir = repo.paths.workdir.display(),
+        ),
+    );
+    Git::detect(&script).unwrap()
+}
+
+/// Undoes with `outside` landing right after `trigger`, and expects the undo
+/// to be refused: only the refs `moves` differ from before it, and index and
+/// files match `HEAD`. Returns `HEAD`'s branch and the failure's details.
+#[cfg(unix)]
+fn refused_undo(
+    mut driver: Driver,
+    trigger: &str,
+    outside: &str,
+    moves: &[&str],
+) -> (Option<String>, String) {
+    let repo = driver.repo;
+    let before = repo.observe();
+    driver.undo = UndoRunner::new(git_with_outside(repo, trigger, outside), repo.paths.clone())
+        .with_env(repo.env.clone());
+    driver.undo();
+    assert!(repo.root.join("outside-ran").exists(), "the race never ran");
+
+    let after = repo.observe();
+    assert_eq!(
+        moved(&before, &after),
+        set(moves),
+        "{:?}",
+        driver.state.notice
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    let Some(OpOutcome::Failed(failure)) = driver.outcome() else {
+        panic!("the undo reported {:?}", driver.state.notice);
+    };
+    assert_eq!(failure.class, ErrorClass::PreconditionChanged);
+    (after.head_branch, failure.details)
+}
+
+/// [`refused_undo`], where `outside` takes `HEAD` to the branch `left_on`.
+#[cfg(unix)]
+fn undo_with_outside(driver: Driver, trigger: &str, outside: &str, left_on: &str, moves: &[&str]) {
+    let (head, details) = refused_undo(driver, trigger, outside, moves);
+    assert_eq!(head, Some(format!("refs/heads/{left_on}")));
+    if !trigger.starts_with("update-ref") {
+        let told = format!("left on '{left_on}'");
+        assert!(details.contains(&told), "{details}");
+    }
+}
+
+/// Right after the check that runs before an undo moves `HEAD`.
+#[cfg(unix)]
+const BEFORE_HEAD_MOVES: &str = "--no-deref --stdin";
+
+/// `topic` created from `main` and switched to: at the same commit (its undo
+/// moves `HEAD` with `symbolic-ref`), or at `old` (with `git switch`).
+#[cfg(unix)]
+fn on_topic(repo: &TempRepo, same_commit: bool) -> (Driver<'_>, &'static str) {
+    let mut driver = Driver::open(repo);
+    let (at, move_head) = if same_commit {
+        (BranchStart::Head, "symbolic-ref HEAD")
+    } else {
+        let old = BranchStart::Commit(oid(&repo.rev("old")));
+        (old, "switch --no-guess")
+    };
+    driver.create("topic", at, true);
+    assert!(driver.succeeded(), "{:?}", driver.state.notice);
+    (driver, move_head)
+}
+
+/// The branch the undo started on is deleted or moved in the gap. Putting
+/// `HEAD` back on it would leave `HEAD` unborn, or on a commit that index and
+/// files are not from: `HEAD` is detached at the commit it had.
+#[cfg(unix)]
+#[test]
+fn a_refused_undo_detaches_when_its_branch_is_gone_or_moved() {
+    for same_commit in [true, false] {
+        for outside in ["git branch -D topic", "git branch -f topic feature"] {
+            let repo = seeded();
+            let (driver, move_head) = on_topic(&repo, same_commit);
+            let had = repo.rev("HEAD");
+            let (head, details) = refused_undo(driver, move_head, outside, &["refs/heads/topic"]);
+            assert_eq!(head, None, "{details}");
+            assert_eq!(repo.rev("HEAD"), had);
+            assert!(details.contains(&format!("detached at {had}")), "{details}");
+            assert!(!details.contains("put back"), "{details}");
+        }
+    }
+}
+
+/// The branch the undo goes to is moved (or, for a rename, created) before
+/// `HEAD` gets there. Nobody switched, so the user is taken back.
+#[cfg(unix)]
+#[test]
+fn a_refused_undo_puts_head_back_when_its_target_moved() {
+    for case in ["same commit", "other commit", "rename"] {
+        let repo = seeded();
+        let (driver, outside, from) = if case == "rename" {
+            let mut driver = Driver::open(&repo);
+            driver.rename("main", "trunk");
+            assert!(driver.succeeded(), "{:?}", driver.state.notice);
+            (driver, "git branch main old", "refs/heads/trunk")
+        } else {
+            let (driver, _) = on_topic(&repo, case == "same commit");
+            (driver, "git branch -f main feature", "refs/heads/topic")
+        };
+        let (head, details) =
+            refused_undo(driver, BEFORE_HEAD_MOVES, outside, &["refs/heads/main"]);
+        assert_eq!(head.as_deref(), Some(from), "{case}: {details}");
+        assert!(details.contains("HEAD put back"), "{case}: {details}");
+    }
+}
+
+/// `HEAD` detached at the very commit the undo's branch holds is not on that
+/// branch: refused, and left there.
+#[cfg(unix)]
+#[test]
+fn undo_is_refused_when_head_is_detached_meanwhile() {
+    let repo = seeded();
+    let (driver, move_head) = on_topic(&repo, true);
+    let (head, details) = refused_undo(driver, move_head, "git switch --detach", &[]);
+    assert_eq!(head, None);
+    let told = format!("left on {}", repo.rev("HEAD"));
+    assert!(details.contains(&told), "{details}");
+}
+
+/// Law 9: another process switches back to the branch an undo is about to
+/// delete, after the undo moved `HEAD` away. The branch stays, also when it
+/// holds a commit that is nowhere else (made on the detached `HEAD`).
+#[cfg(unix)]
+#[test]
+fn undo_never_deletes_a_branch_checked_out_meanwhile() {
+    for start in ["detached", "main", "old"] {
+        let repo = seeded();
+        if start == "detached" {
+            repo.git(&["switch", "-q", "--detach", "old"]);
+            repo.commit_file("only.txt", "only here\n", "only on topic");
+        }
+        let mut driver = Driver::open(&repo);
+        // From `main`: at its own commit (`HEAD` goes back with
+        // `symbolic-ref`), or at another one (with `switch`).
+        let at = match start {
+            "old" => BranchStart::Commit(oid(&repo.rev("old"))),
+            _ => BranchStart::Head,
+        };
+        driver.create("topic", at, true);
+        assert!(driver.succeeded(), "{:?}", driver.state.notice);
+        let trigger = match start {
+            "detached" => "switch --detach",
+            "main" => "symbolic-ref HEAD",
+            _ => "switch --no-guess",
+        };
+        undo_with_outside(driver, trigger, "git switch topic", "topic", &[]);
+    }
+}
+
+/// The same, with the user going to a branch the undo does not touch: it is
+/// refused, and does not take the user back to `topic`.
+#[cfg(unix)]
+#[test]
+fn a_refused_undo_leaves_head_where_another_process_put_it() {
+    for detached in [true, false] {
+        let repo = seeded();
+        if detached {
+            repo.git(&["switch", "-q", "--detach", "old"]);
+        }
+        let mut driver = Driver::open(&repo);
+        driver.create("topic", BranchStart::Head, true);
+        assert!(driver.succeeded(), "{:?}", driver.state.notice);
+        let trigger = if detached {
+            "switch --detach"
+        } else {
+            "symbolic-ref HEAD"
+        };
+        undo_with_outside(driver, trigger, "git switch feature", "feature", &[]);
+    }
+}
+
+/// The undo of renaming the current branch: `HEAD` is on the old name, not
+/// made yet, when another process switches back to the new one.
+#[cfg(unix)]
+#[test]
+fn undo_of_a_rename_never_deletes_a_branch_checked_out_meanwhile() {
+    let repo = seeded();
+    let mut driver = Driver::open(&repo);
+    driver.rename("main", "trunk");
+    assert!(driver.succeeded(), "{:?}", driver.state.notice);
+    undo_with_outside(
+        driver,
+        "symbolic-ref HEAD",
+        "git switch trunk",
+        "trunk",
+        &[],
+    );
+}
+
+/// The same with another unborn branch: the old name would be made there.
+#[cfg(unix)]
+#[test]
+fn undo_of_a_rename_is_refused_on_another_unborn_branch() {
+    let repo = seeded();
+    let mut driver = Driver::open(&repo);
+    driver.rename("main", "trunk");
+    assert!(driver.succeeded(), "{:?}", driver.state.notice);
+    let outside = "git symbolic-ref HEAD refs/heads/other && git rm -rfq --cached . && rm *.txt";
+    undo_with_outside(driver, "symbolic-ref HEAD", outside, "other", &[]);
+}
+
+/// Rule 4: the branch the undo goes back to moves in the gap, and `HEAD`
+/// ends on a third branch at the commit that branch had. `HEAD` alone looks
+/// right then; the undo is still refused.
+#[cfg(unix)]
+#[test]
+fn undo_is_refused_when_the_branch_it_goes_back_to_moved_meanwhile() {
+    let repo = seeded();
+    repo.git(&["branch", "third"]);
+    let mut driver = Driver::open(&repo);
+    driver.create("topic", BranchStart::Head, true);
+    assert!(driver.succeeded(), "{:?}", driver.state.notice);
+    undo_with_outside(
+        driver,
+        "symbolic-ref HEAD",
+        "git commit -q --allow-empty -m outside && git switch third",
+        "third",
+        &["refs/heads/main"],
+    );
+}
+
+/// The race in a linked worktree, which has a `HEAD` of its own.
+#[cfg(unix)]
+#[test]
+fn undo_in_a_linked_worktree_checks_its_own_head() {
+    let mut repo = seeded();
+    let linked = repo.root.join("linked");
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "side",
+        linked.to_str().unwrap(),
+    ]);
+    repo.paths.git_dir = repo.paths.git_dir.join("worktrees/linked");
+    repo.paths.workdir = linked;
+    for outside in [None, Some("git switch topic")] {
+        let before = repo.observe();
+        let mut driver = Driver::open(&repo);
+        driver.create("topic", BranchStart::Head, true);
+        assert!(driver.succeeded(), "{:?}", driver.state.notice);
+        if let Some(outside) = outside {
+            undo_with_outside(driver, "symbolic-ref HEAD", outside, "topic", &[]);
+        } else {
+            driver.undo();
+            assert!(driver.succeeded(), "{:?}", driver.state.notice);
+            assert_eq!(repo.observe(), before);
+        }
+    }
+}
+
+/// git may write more than a pipe holds before it answers, refuse because of
+/// a hook, or die: the undo ends, and leaves no lock and no change behind.
+#[cfg(unix)]
+#[test]
+fn an_undo_survives_loud_hooks_and_a_dying_git() {
+    let loud = "i=0; while [ $i -lt 4000 ]; do \
+                echo 0123456789012345678901234567890123456789012345678901234567890 >&2; \
+                i=$((i+1)); done";
+    for (state, code) in [("prepared", 0), ("prepared", 1), ("dies", 1)] {
+        let repo = seeded();
+        let before = repo.observe();
+        let mut driver = Driver::open(&repo);
+        driver.create("topic", BranchStart::Head, false);
+        assert!(driver.succeeded(), "{:?}", driver.state.notice);
+        let created = repo.observe();
+        if state == "dies" {
+            let script = repo.root.join("git-dies");
+            let body =
+                "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*) exit 3 ;; esac\nexec git \"$@\"\n";
+            common::write_script(&script, body);
+            driver.undo = UndoRunner::new(Git::detect(&script).unwrap(), repo.paths.clone())
+                .with_env(repo.env.clone());
+        } else {
+            let hooks = repo.paths.git_dir.join("hooks");
+            fs::create_dir_all(&hooks).unwrap();
+            let body = format!("#!/bin/sh\n[ \"$1\" = {state} ] || exit 0\n{loud}\nexit {code}\n");
+            common::write_script(&hooks.join("reference-transaction"), body);
+        }
+        driver.undo();
+        assert_eq!(driver.succeeded(), code == 0, "{:?}", driver.state.notice);
+        assert_eq!(repo.observe(), if code == 0 { before } else { created });
+        assert!(!repo.paths.git_dir.join("HEAD.lock").exists());
+        assert!(!repo.paths.git_dir.join("refs/heads/topic.lock").exists());
+    }
+}
+
+/// An undo that does not move `HEAD`: another process switches to the
+/// created branch between the undo's own check and its transaction.
+#[cfg(unix)]
+#[test]
+fn undo_of_a_create_never_deletes_a_branch_checked_out_meanwhile() {
+    let repo = seeded();
+    let mut driver = Driver::open(&repo);
+    driver.create("topic", BranchStart::Head, false);
+    assert!(driver.succeeded(), "{:?}", driver.state.notice);
+    undo_with_outside(driver, "update-ref", "git switch topic", "topic", &[]);
 }
 
 // ---------------------------------------------------- refs snapshot read

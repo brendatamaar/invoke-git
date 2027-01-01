@@ -3,6 +3,8 @@
 //! carries its own metadata) and `git log --follow --format=%H`. System and
 //! global git config are shut out.
 
+mod common;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
@@ -353,18 +355,15 @@ fn cancel_stops_the_read_and_sends_nothing() {
 #[cfg(unix)]
 #[test]
 fn cancel_kills_a_slow_git() {
-    use std::os::unix::fs::PermissionsExt;
     // A fake git that sleeps: proves the child is killed on cancel and the
     // caller is released well before the child would have finished.
     let dir = std::env::temp_dir().join(format!("invoke-git-slow-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let script = dir.join("git");
-    fs::write(
+    common::write_script(
         &script,
         "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'git version 2.45.0'; exit 0; fi\nsleep 30\n",
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let git = Git::detect(&script).unwrap();
     let paths = RepoPaths {
         workdir: dir.clone(),

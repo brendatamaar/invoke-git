@@ -5,6 +5,8 @@
 //! in. Tests must pass both when `git-lfs` is installed and when it is NOT
 //! installed.
 
+mod common;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1494,7 +1496,6 @@ fn write_fake_git_script(dir: &Path, name: &str, mode: FakeGitMode) -> PathBuf {
     }
     #[cfg(not(windows))]
     {
-        use std::os::unix::fs::PermissionsExt;
         let script = dir.join(name);
         let real = real_git.to_string_lossy();
         let body = match mode {
@@ -1513,10 +1514,7 @@ fn write_fake_git_script(dir: &Path, name: &str, mode: FakeGitMode) -> PathBuf {
                 pull_sentinel.display(),
             ),
         };
-        fs::write(&script, body).unwrap();
-        let mut perms = fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&script, perms).unwrap();
+        common::write_script(&script, body);
         script
     }
 }

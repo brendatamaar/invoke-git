@@ -1,6 +1,8 @@
 //! The runner against real git in generated temp repos. System and global
 //! git config are shut out, so the user's setup never leaks in.
 
+mod common;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
@@ -107,16 +109,10 @@ impl TempRepo {
         let hooks = self.paths.git_dir.join("hooks");
         fs::create_dir_all(&hooks).unwrap();
         let hook = hooks.join("pre-commit");
-        fs::write(
+        common::write_script(
             &hook,
             "#!/bin/sh\ntouch hook-started\nsleep 3\ntouch hook-finished\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        );
     }
 
     fn exists(&self, path: &str) -> bool {
@@ -344,8 +340,6 @@ fn unknown_ops_ignore_cancel() {
 #[cfg(unix)]
 #[test]
 fn f5_3_fetch_cancelled_after_updating_tracking_ref_reports_succeeded() {
-    use std::os::unix::fs::PermissionsExt;
-
     let repo = TempRepo::new();
     repo.write("a.txt", "base\n");
     repo.git(&["add", "a.txt"]);
@@ -388,15 +382,13 @@ fn f5_3_fetch_cancelled_after_updating_tracking_ref_reports_succeeded() {
     // — modelling a cancel that lost the race to the ref publish (F5-3).
     let sentinel = repo.root.join("fetch-landed");
     let wrapper = repo.root.join("git-slow-fetch.sh");
-    fs::write(
+    common::write_script(
         &wrapper,
         format!(
             "#!/bin/sh\ngit \"$@\" || exit $?\nfor a in \"$@\"; do\n  if [ \"$a\" = \"fetch\" ]; then\n    touch '{}'\n    sleep 20\n  fi\ndone\n",
             sentinel.to_string_lossy()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let runner = GitRunner::new(Git::detect(&wrapper).unwrap(), repo.paths.clone())
         .with_env(repo.env.clone());
@@ -429,8 +421,6 @@ fn f5_3_fetch_cancelled_after_updating_tracking_ref_reports_succeeded() {
 #[cfg(unix)]
 #[test]
 fn f5_3_set_upstream_and_worktree_add_cancelled_after_landing_report_succeeded() {
-    use std::os::unix::fs::PermissionsExt;
-
     let repo = TempRepo::new();
     repo.write("a.txt", "base\n");
     repo.git(&["add", "a.txt"]);
@@ -452,15 +442,13 @@ fn f5_3_set_upstream_and_worktree_add_cancelled_after_landing_report_succeeded()
     // 1. SetUpstream: git sets upstream, touches sentinel, then sleeps until killed.
     let sentinel_up = repo.root.join("upstream-landed");
     let wrapper_up = repo.root.join("git-slow-upstream.sh");
-    fs::write(
+    common::write_script(
         &wrapper_up,
         format!(
             "#!/bin/sh\ngit \"$@\" || exit $?\nfor a in \"$@\"; do\n  if [ \"$a\" = \"branch\" ]; then\n    touch '{}'\n    sleep 20\n  fi\ndone\n",
             sentinel_up.to_string_lossy()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper_up, fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let runner_up = GitRunner::new(Git::detect(&wrapper_up).unwrap(), repo.paths.clone())
         .with_env(repo.env.clone());
@@ -496,15 +484,13 @@ fn f5_3_set_upstream_and_worktree_add_cancelled_after_landing_report_succeeded()
     fs::create_dir_all(&wt_dir).unwrap();
     let sentinel_wt = repo.root.join("wt-landed");
     let wrapper_wt = repo.root.join("git-slow-wt.sh");
-    fs::write(
+    common::write_script(
         &wrapper_wt,
         format!(
             "#!/bin/sh\ngit \"$@\" || exit $?\nfor a in \"$@\"; do\n  if [ \"$a\" = \"worktree\" ]; then\n    touch '{}'\n    sleep 20\n  fi\ndone\n",
             sentinel_wt.to_string_lossy()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper_wt, fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let runner_wt = GitRunner::new(Git::detect(&wrapper_wt).unwrap(), repo.paths.clone())
         .with_env(repo.env.clone());

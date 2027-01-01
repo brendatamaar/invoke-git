@@ -3,6 +3,8 @@
 //! shut out, so the user's setup never leaks in. Owns law 8 (undo restores
 //! refs and the index exactly) and law 9 (no other branch moves).
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
@@ -501,12 +503,7 @@ fn a_failed_commit_leaves_nothing_behind() {
     let hooks = repo.paths.git_dir.join("hooks");
     fs::create_dir_all(&hooks).unwrap();
     let hook = hooks.join("pre-commit");
-    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    common::write_script(&hook, "#!/bin/sh\nexit 1\n");
     repo.stage("a.txt", "two\n");
     driver.outside_change();
     driver.deliver(Event::CommitRequested {
@@ -677,16 +674,10 @@ fn slow_hook(repo: &TempRepo, name: &str) -> PathBuf {
     fs::create_dir_all(&hooks).unwrap();
     let started = repo.paths.git_dir.join("hook-started");
     let hook = hooks.join(name);
-    fs::write(
+    common::write_script(
         &hook,
         "#!/bin/sh\ntouch \"$(git rev-parse --git-dir)/hook-started\"\nsleep 3\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     started
 }
 
