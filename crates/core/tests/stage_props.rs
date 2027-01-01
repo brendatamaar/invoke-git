@@ -745,6 +745,48 @@ fn a_diff_is_current_only_when_settled_on_its_own_index() {
     assert!(!state.diff_is_current(&index('c')));
 }
 
+/// Our own work (a long fetch, a request in the queue) does not make the
+/// diff old, so the app must not say so; a repo that moved, or a read that is
+/// still to land, does while nothing of ours runs.
+#[test]
+fn only_an_idle_app_calls_a_diff_older() {
+    let based_on = expect(index('b'));
+    let basis = |state: &RepoState| state.patch_basis(Some(&based_on));
+
+    let idle = ready(disk(index('b'), LockState::Free));
+    assert_eq!(basis(&idle), PatchBasis::Current);
+    assert_eq!(idle.patch_basis(None), PatchBasis::Older, "no diff loaded");
+
+    let (fetching, _) = step(
+        idle.clone(),
+        Event::FetchRequested {
+            remote: "origin".into(),
+        },
+    );
+    assert!(fetching.ops.running.is_some());
+    assert_eq!(basis(&fetching), PatchBasis::Busy);
+    assert_eq!(fetching.patch_basis(None), PatchBasis::Busy);
+
+    let locked = ready(disk(index('b'), LockState::HeldByOther));
+    assert_eq!(basis(&locked), PatchBasis::Current);
+    let (queued, _) = step(locked, Event::StageRequested(request("a", index('b'))));
+    assert!(queued.ops.running.is_none() && queued.ops.queued.len() == 1);
+    assert_eq!(basis(&queued), PatchBasis::Busy);
+
+    for head in moved_heads() {
+        assert_eq!(basis(&ready(head_moved(head))), PatchBasis::Older);
+    }
+    let index_moved = ready(disk(index('c'), LockState::Free));
+    assert_eq!(basis(&index_moved), PatchBasis::Older);
+
+    let (reading, commands) = step(idle, Event::RefreshRequested);
+    assert_eq!(basis(&reading), PatchBasis::Older, "read still to land");
+    let read = read_asked(&commands).expect("a read");
+    let disk = disk(index('b'), LockState::Free);
+    let (read_back, _) = step(reading, Event::StateRead { read, disk });
+    assert_eq!(basis(&read_back), PatchBasis::Current);
+}
+
 /// What the user does, one step at a time, with no outside process.
 #[derive(Clone, Debug)]
 enum UserStep {

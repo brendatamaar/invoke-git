@@ -69,9 +69,9 @@ pub use remote::{
 pub use stash::StashEntry;
 pub use state::{
     Action, AutoStashPull, BranchRefusal, CommitRefusal, Conflicts, DiskState, FileChange,
-    Freshness, Head, LockRemoval, LockState, Notice, OpPhase, OpQueue, Phase, PrCheckoutRefusal,
-    QueuedOp, Reads, RefsSnapshot, Refusal, RepoState, RunningOp, Sequence, Snapshot, StatusEntry,
-    StatusSnapshot, TagInfo, TagRefusal, Tracking, UndoMoved, Upstream,
+    Freshness, Head, LockRemoval, LockState, Notice, OpPhase, OpQueue, PatchBasis, Phase,
+    PrCheckoutRefusal, QueuedOp, Reads, RefsSnapshot, Refusal, RepoState, RunningOp, Sequence,
+    Snapshot, StatusEntry, StatusSnapshot, TagInfo, TagRefusal, Tracking, UndoMoved, Upstream,
 };
 pub use step::{open, step};
 pub use undo::{
